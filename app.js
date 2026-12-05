@@ -4,6 +4,11 @@
 const cfg = window.APP_CONFIG || {};
 const root = document.getElementById("app");
 const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+const LAPSED_DAYS = 14;          // "not seen" warning after this many days
+const CURRENCY = "AUD";
+const METHODS = ["Bank transfer", "Cash", "Card", "Other"];
+const LEAD_STATUS = [["new","New enquiry"],["booked","Trial booked"],["trialled","Trialled"],["joined","Joined"],["lost","Lost"]];
+const SOURCES = ["Website","Walk-in","Phone","Facebook","Instagram","Google","Referral","Other"];
 
 /* ---------- helpers ---------- */
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -12,10 +17,12 @@ const todayIso = () => iso(new Date());
 const nullIfEmpty = v => (v === undefined || v === null || String(v).trim() === "") ? null : String(v).trim();
 const view = () => document.getElementById("view");
 const fmtTime = t => { const [h,m] = String(t).split(":").map(Number); return ((h % 12) || 12) + ":" + String(m).padStart(2,"0") + (h < 12 ? "am" : "pm"); };
-const fmtDate = d => d ? new Date(d + "T00:00:00").toLocaleDateString(undefined, {day:"numeric", month:"short", year:"numeric"}) : "";
-const daysAgo = d => Math.floor((new Date(todayIso() + "T00:00:00") - new Date(d + "T00:00:00")) / 864e5);
+const fmtDate = d => d ? new Date(String(d).slice(0,10) + "T00:00:00").toLocaleDateString(undefined, {day:"numeric", month:"short", year:"numeric"}) : "";
+const daysAgo = d => Math.floor((new Date(todayIso() + "T00:00:00") - new Date(String(d).slice(0,10) + "T00:00:00")) / 864e5);
 const fullName = s => (s.first_name + " " + (s.last_name || "")).trim();
 const beltText = s => (s.belt || "No belt") + (s.stripes ? ` (${s.stripes} stripe${s.stripes > 1 ? "s" : ""})` : "");
+const loading = () => { view().innerHTML = `<p class="muted">Loading…</p>`; return view(); };
+const opt = (value, label, sel) => `<option value="${esc(value)}" ${String(value) === String(sel ?? "") ? "selected" : ""}>${esc(label)}</option>`;
 
 function toast(msg, bad) {
   const t = document.createElement("div");
@@ -32,6 +39,161 @@ async function q(promise) {
   return data;
 }
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { console.error(e); toast("Error: " + (e && e.message ? e.message : e), true); } };
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast("Copied"); }
+  catch { prompt("Copy this:", text); }
+}
+
+/* ---------- money, invoices, messages ---------- */
+const money = n => new Intl.NumberFormat("en-AU", { style: "currency", currency: CURRENCY }).format(Number(n) || 0);
+const invNo = i => "INV-" + String(i.number).padStart(4, "0");
+const invStatus = i => i.paid_on ? "paid" : (i.due_on < todayIso() ? "overdue" : "due");
+const statusTag = i => ({
+  paid: `<span class="tag ok">Paid</span>`,
+  overdue: `<span class="tag warn">Overdue</span>`,
+  due: `<span class="tag">Due ${fmtDate(i.due_on)}</span>`
+})[invStatus(i)];
+const addDays = (d, n) => { const x = new Date(d + "T00:00:00"); x.setDate(x.getDate() + n); return iso(x); };
+const thisMonth = () => new Date().toLocaleDateString("en-AU", { month: "long", year: "numeric" });
+const sum = rows => rows.reduce((t, i) => t + Number(i.amount || 0), 0);
+const INV_SEL = "*, students(id,first_name,last_name,email), families(id,name,payer_name,payer_email)";
+const mailHref = (to, subject, body) => `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+const smsHref = (phone, body) => `sms:${String(phone).replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
+const firstWord = s => String(s || "").trim().split(/\s+/)[0] || "";
+
+// Who an invoice is addressed to: a family (parent pays) or a single student.
+function payerOf(i) {
+  if (i.families) {
+    const f = i.families, name = f.payer_name || f.name;
+    return { key: "f_" + f.id, href: "#/family/" + f.id, name, sub: f.payer_name ? f.name : "", first_name: firstWord(name), email: f.payer_email };
+  }
+  if (i.students) {
+    const s = i.students;
+    return { key: "s_" + s.id, href: "#/student/" + s.id, name: fullName(s), sub: "", first_name: s.first_name, email: s.email };
+  }
+  return { key: "", href: "#/payments", name: "Deleted", sub: "", first_name: "", email: null };
+}
+
+function invoiceMailto(inv, payer) {
+  const school = ctx.school;
+  const lines = [
+    `Hi ${payer.first_name},`, "",
+    `Here is your invoice from ${school.name}.`, "",
+    `Invoice: ${invNo(inv)}`,
+    `For: ${inv.description}`,
+    `Amount: ${money(inv.amount)}`,
+    `Due: ${fmtDate(inv.due_on)}`
+  ];
+  if (inv.notes) lines.push(`Note: ${inv.notes}`);
+  if (school.payment_details) lines.push("", "How to pay:", school.payment_details);
+  lines.push("", `Please use ${invNo(inv)} as your payment reference.`, "", "Thank you,", school.name);
+  return mailHref(payer.email, `Invoice ${invNo(inv)} from ${school.name}`, lines.join("\r\n"));
+}
+
+// Students with an unpaid, overdue invoice (their own or their family's).
+async function overdueCheck() {
+  const { data, error } = await sb.from("invoices").select("student_id,family_id").is("paid_on", null).lt("due_on", todayIso());
+  const s = new Set(), f = new Set();
+  (error ? [] : data).forEach(r => { if (r.student_id) s.add(r.student_id); if (r.family_id) f.add(r.family_id); });
+  return st => s.has(st.id) || (!!st.family_id && f.has(st.family_id));
+}
+
+// Best way to reach a student: their own details, or their family's.
+function contactFor(s) {
+  const fam = s.families || null;
+  const own = !!(s.email || s.phone);
+  return {
+    email: s.email || fam?.payer_email || null,
+    phone: s.phone || fam?.payer_phone || null,
+    viaParent: !own && !!fam,
+    first: !own && fam ? firstWord(fam.payer_name || fam.name) : s.first_name
+  };
+}
+function missYouText(s) {
+  const c = contactFor(s), school = ctx.school.name;
+  return c.viaParent
+    ? `Hi ${c.first}, we've missed ${s.first_name} at ${school} lately! Hope all is well. Classes are running as usual and we'd love to see ${s.first_name} back on the mat. Let us know if there's anything we can help with.`
+    : `Hi ${s.first_name}, we've missed you at ${school} lately! Hope all is well. Classes are running as usual and we'd love to see you back on the mat. Let us know if there's anything we can help with.`;
+}
+function nudgeButtons(s) {
+  const c = contactFor(s), t = missYouText(s);
+  const html = (c.email ? `<a class="btn ghost small" data-nudge="${s.id}" href="${esc(mailHref(c.email, `We miss you at ${ctx.school.name}`, t))}">Email</a>` : "")
+    + (c.phone ? `<a class="btn ghost small" data-nudge="${s.id}" href="${esc(smsHref(c.phone, t))}">Text</a>` : "");
+  return html || `<span class="note">No email or phone on file</span>`;
+}
+// Records that a student was messaged (so you don't message them twice).
+async function markContacted(id) {
+  await q(sb.from("students").update({ last_contacted: todayIso() }).eq("id", id));
+}
+
+/* ---------- plans and billing ---------- */
+async function loadPlans() {
+  return q(sb.from("plans").select("*").eq("active", true).order("amount"));
+}
+const planLabel = p => `${p.name} – ${money(p.amount)}${p.per_family ? " (whole family)" : ""}`;
+
+// Works out who gets billed and how much: one invoice per family, one per student not in a family.
+function billingRun(students, families, plans) {
+  const P = new Map(plans.map(p => [p.id, p])), fee = ctx.school.default_fee;
+  const indiv = s => s.plan_id && P.has(s.plan_id) ? Number(P.get(s.plan_id).amount) : (fee == null ? null : Number(fee));
+  const active = students.filter(s => s.active), famIds = new Set(families.map(f => f.id)), out = [];
+  for (const f of families) {
+    const kids = active.filter(s => s.family_id === f.id);
+    if (!kids.length) continue;
+    let amount;
+    if (f.plan_id && P.has(f.plan_id)) amount = Number(P.get(f.plan_id).amount);
+    else { const parts = kids.map(indiv); amount = parts.some(x => x == null) ? null : parts.reduce((a, b) => a + b, 0); }
+    out.push({ key: "f_" + f.id, family_id: f.id, student_id: null, name: f.name, names: kids.map(k => k.first_name), amount, autopay: f.autopay === "active" });
+  }
+  for (const s of active.filter(s => !s.family_id || !famIds.has(s.family_id)))
+    out.push({ key: "s_" + s.id, family_id: null, student_id: s.id, name: fullName(s), names: [s.first_name], amount: indiv(s), autopay: s.autopay === "active" });
+  return { payers: out, indiv };
+}
+
+// Autopay box for a family or a student who isn't in a family.
+function autopayCard(p, plans) {
+  const linked = plans.filter(x => x.stripe_link);
+  const tag = { active: `<span class="tag ok">Autopay on</span>`, past_due: `<span class="tag warn">Autopay payment failed</span>`, cancelled: `<span class="tag off">Autopay cancelled</span>` }[p.autopay] || `<span class="tag off">Autopay off</span>`;
+  if (p.autopay === "active" || p.autopay === "past_due")
+    return `<div class="card"><p>${tag}</p><p class="note">Stripe charges them automatically and each payment shows up in Payments. ${p.autopay === "past_due" ? "Stripe will retry the payment. " : ""}Change or cancel it in your Stripe dashboard.</p></div>`;
+  if (!linked.length)
+    return `<div class="card"><p>${tag}</p><p class="note">To offer autopay, add a Stripe payment link to a plan in <a href="#/settings">Settings</a>.</p></div>`;
+  if (!p.email)
+    return `<div class="card"><p>${tag}</p><p class="note">Add an email address to send them an autopay link.</p></div>`;
+  return `<div class="card autopay"><p>${tag}</p>
+    <label style="margin-top:10px">Plan to pay automatically<select class="ap-plan">${linked.map(x => opt(x.id, planLabel(x), p.plan_id)).join("")}</select></label>
+    <div class="actions"><a class="btn small ap-mail" href="#">Email autopay link</a><button class="btn ghost small ap-copy" type="button">Copy link</button></div>
+    <p class="note">They enter their card or bank account on Stripe's secure page. Once done, this switches to "Autopay on" by itself.</p></div>`;
+}
+function bindAutopay(p, plans) {
+  const card = document.querySelector(".card.autopay"); if (!card) return;
+  const sel = card.querySelector(".ap-plan"), mail = card.querySelector(".ap-mail");
+  const plan = () => plans.find(x => x.id === sel.value);
+  const url = () => plan().stripe_link + (plan().stripe_link.includes("?") ? "&" : "?")
+    + "client_reference_id=" + p.kind + "_" + p.id + "&prefilled_email=" + encodeURIComponent(p.email);
+  const update = () => {
+    const school = ctx.school.name;
+    mail.href = mailHref(p.email, `Set up automatic payments – ${school}`, [
+      `Hi ${p.first_name},`, "",
+      `You can now pay your ${school} fees automatically (${plan().name}, ${money(plan().amount)}). It takes about two minutes with a card or bank account:`, "",
+      url(), "",
+      "Once it's set up, fees are paid automatically and you won't need to pay invoices by hand.", "",
+      "Thank you,", school].join("\r\n"));
+  };
+  sel.onchange = update; update();
+  card.querySelector(".ap-copy").onclick = () => copy(url());
+}
+
+/* ---------- grading ---------- */
+function gradingProgress(s, att, lastGrading) {
+  const since = lastGrading || s.joined;
+  const classes = att.filter(a => a.student_id === s.id && a.class_date >= since).length;
+  const months = Math.floor(daysAgo(since) / 30.44);
+  const needC = ctx.school.grading_min_classes ?? 30, needM = ctx.school.grading_min_months ?? 3;
+  const ready = classes >= needC && months >= needM;
+  const pct = Math.min(1, needC ? classes / needC : 1) * 0.7 + Math.min(1, needM ? months / needM : 1) * 0.3;
+  return { since, classes, months, needC, needM, ready, pct };
+}
 
 /* ---------- state ---------- */
 let sb = null, ctx = null, uid = null;
@@ -55,18 +217,26 @@ function init() {
 
 async function route() {
   try {
+    const [page, id, extra] = (location.hash || "#/checkin").slice(2).split("/");
+    // Public pages: no login needed.
+    if (page === "signup") return viewSignup(id);
+    if (page === "trial") return viewTrial(id);
+
     const { data: { session } } = await sb.auth.getSession();
     uid = session?.user?.id || null;
     if (!session) return viewAuth();
     if (!ctx || ctx.uid !== uid) {
-      const { data, error } = await sb.from("staff").select("school_id, schools(id,name,belts)").maybeSingle();
+      const { data, error } = await sb.from("staff").select("school_id, schools(*)").maybeSingle();
       if (error) { toast(error.message, true); return viewAuth("Could not load your school. Did you run schema.sql?"); }
       if (!data || !data.schools) return viewSetup();
       ctx = { uid, school: data.schools };
     }
-    const [page, id] = (location.hash || "#/checkin").slice(2).split("/");
-    shell(page === "student" ? "students" : page);
-    ({ checkin: viewCheckin, students: viewStudents, student: () => viewStudent(id), classes: viewClasses, settings: viewSettings }[page] || viewCheckin)();
+    if (!("waiver_text" in ctx.school)) return viewNeedUpgrade();
+    const area = { student: "students", families: "students", family: "students", grading: "students", leads: "students", lead: "students", invoice: "payments" }[page] || page;
+    shell(area);
+    ({ checkin: viewCheckin, students: viewStudents, student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
+       grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
+       invoice: () => viewInvoice(id, extra), settings: viewSettings }[page] || viewCheckin)();
   } catch (e) {
     console.error(e);
     root.innerHTML = `<div class="auth"><h1>Something went wrong</h1><p class="muted">${esc(e.message || e)}</p><p style="margin-top:14px"><button class="btn ghost" onclick="location.reload()">Reload</button></p></div>`;
@@ -74,10 +244,18 @@ async function route() {
 }
 
 function shell(active) {
-  const tabs = [["checkin","Check-in"],["students","Students"],["classes","Classes"],["settings","Settings"]];
+  const tabs = [["checkin","Check-in"],["students","People"],["classes","Classes"],["payments","Payments"],["settings","Settings"]];
   root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong></header>
     <main id="view"></main>
     <nav class="tabs" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
+}
+const subnav = active => `<nav class="seg" aria-label="People">${[["students","Students"],["families","Families"],["grading","Grading"],["leads","Leads"]]
+  .map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
+
+function viewNeedUpgrade() {
+  root.innerHTML = `<div class="auth"><h1>One more step</h1><p class="muted">This version needs a database update. In Supabase open SQL Editor &gt; New query, paste in all of <b>upgrade.sql</b> and press Run. Then reload this page.</p>
+    <div class="actions" style="margin-top:16px"><button class="btn" onclick="location.reload()">Reload</button><button class="btn ghost" id="out">Sign out</button></div></div>`;
+  document.getElementById("out").onclick = () => sb.auth.signOut();
 }
 
 /* ---------- sign in / set up ---------- */
@@ -86,7 +264,7 @@ function viewAuth(msg) {
     <form id="f"><label>Email<input type="email" name="email" required autocomplete="email"></label>
     <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
     <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="up">Create account</button></div>
-    <p id="msg" style="margin-top:14px;color:#ff8a93;font-weight:700">${esc(msg || "")}</p></form><p class="muted" style="margin-top:24px;font-size:13px">Build 3</p></div>`;
+    <p id="msg" style="margin-top:14px;color:#ff8a93;font-weight:700">${esc(msg || "")}</p></form><p class="muted" style="margin-top:24px;font-size:13px">Build 5</p></div>`;
   const f = document.getElementById("f"), m = document.getElementById("msg");
   f.onsubmit = guard(async e => {
     e.preventDefault();
@@ -117,11 +295,11 @@ function viewSetup() {
 
 /* ---------- check-in ---------- */
 async function viewCheckin() {
-  const v = view();
-  v.innerHTML = `<p class="muted">Loading…</p>`;
-  const [classes, students] = await Promise.all([
+  const v = loading();
+  const [classes, students, isOverdue] = await Promise.all([
     q(sb.from("classes").select("*").eq("active", true)),
-    q(sb.from("students").select("id,first_name,last_name,belt,stripes").eq("active", true).order("first_name"))
+    q(sb.from("students").select("id,first_name,last_name,belt,stripes,family_id").eq("active", true).order("first_name")),
+    overdueCheck()
   ]);
   if (!classes.length) {
     v.innerHTML = `<div class="empty"><h2>Add your classes first</h2><p>Check-in works one class at a time.</p><a class="btn" href="#/classes">Add classes</a></div>`;
@@ -149,7 +327,7 @@ async function viewCheckin() {
     document.getElementById("ci-count").textContent = `${present.size} in class`;
     if (!students.length) { list.innerHTML = `<div class="empty"><h2>No students yet</h2><p>Add your first student to start checking people in.</p><a class="btn" href="#/student/new">Add student</a></div>`; return; }
     list.innerHTML = rows.map(s => `<button class="row checkin ${present.has(s.id)?"on":""}" data-id="${s.id}" aria-pressed="${present.has(s.id)}">
-      <span><strong>${esc(fullName(s))}</strong><span class="sub">${esc(beltText(s))}</span></span><span class="tick">${present.has(s.id)?"✓":""}</span></button>`).join("")
+      <span><strong>${esc(fullName(s))}</strong>${isOverdue(s) ? ` <span class="tag warn">Payment overdue</span>` : ""}<span class="sub">${esc(beltText(s))}</span></span><span class="tick">${present.has(s.id)?"✓":""}</span></button>`).join("")
       || `<p class="muted">No match.</p>`;
   }
   async function loadAtt() {
@@ -181,61 +359,108 @@ async function viewCheckin() {
 
 /* ---------- students list ---------- */
 async function viewStudents() {
-  const v = view();
-  v.innerHTML = `<p class="muted">Loading…</p>`;
-  const [students, att] = await Promise.all([
-    q(sb.from("students").select("id,first_name,last_name,belt,stripes,active,joined").order("first_name")),
-    q(sb.from("attendance").select("student_id,class_date").order("class_date", { ascending: false }).limit(5000))
+  const v = loading();
+  const [students, att, isOverdue, plans] = await Promise.all([
+    q(sb.from("students").select("id,first_name,last_name,email,phone,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted, families(name,payer_name,payer_email,payer_phone)").order("first_name")),
+    q(sb.from("attendance").select("student_id,class_date").order("class_date", { ascending: false }).limit(5000)),
+    overdueCheck(), loadPlans()
   ]);
+  const P = new Map(plans.map(p => [p.id, p]));
   const last = new Map();
   att.forEach(a => { if (!last.has(a.student_id)) last.set(a.student_id, a.class_date); });
-  let term = "", showOff = false;
-  v.innerHTML = `<div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><a class="btn" href="#/student/new">Add</a></div>
-    <label style="margin-bottom:10px"><input type="checkbox" id="s-off">Show archived</label>
+  const away = s => { const l = last.get(s.id); return l ? daysAgo(l) : daysAgo(s.joined); };
+  const isLapsed = s => s.active && away(s) > LAPSED_DAYS;
+  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],["overdue","Overdue"],["archived","Archived"]];
+  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), archived: s => !s.active };
+  const counts = Object.fromEntries(FILTERS.map(([k]) => [k, students.filter(match[k]).length]));
+  let term = "", filter = counts.review ? "review" : "active";
+
+  v.innerHTML = `${subnav("students")}
+    <div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><a class="btn" href="#/student/new">Add</a></div>
+    <div class="seg" id="s-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}${counts[k] && k !== "active" && k !== "archived" ? ` <b>${counts[k]}</b>` : ""}</button>`).join("")}</div>
     <div class="stat" id="s-stat"></div><div class="list" id="s-list"></div>`;
   const list = document.getElementById("s-list");
   function draw() {
-    const rows = students.filter(s => (showOff || s.active) && fullName(s).toLowerCase().includes(term.toLowerCase()));
-    const act = students.filter(s => s.active);
-    const lapsed = act.filter(s => { const l = last.get(s.id); return (l ? daysAgo(l) : daysAgo(s.joined)) > 14; }).length;
-    document.getElementById("s-stat").innerHTML = `<b>${act.length}</b> active, <b>${lapsed}</b> not seen in 14+ days`;
-    if (!students.length) { list.innerHTML = `<div class="empty"><h2>No students yet</h2><p>Add your first student.</p><a class="btn" href="#/student/new">Add student</a></div>`; return; }
+    document.querySelectorAll("#s-seg button").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
+    const t = term.toLowerCase();
+    const rows = students.filter(match[filter]).filter(s => fullName(s).toLowerCase().includes(t));
+    document.getElementById("s-stat").innerHTML = {
+      active: `<b>${counts.active}</b> active students`,
+      lapsed: `<b>${counts.lapsed}</b> not seen in ${LAPSED_DAYS}+ days. A quick message brings a lot of people back.`,
+      review: `<b>${counts.review}</b> signed up online. Open each one to check their details.`,
+      overdue: `<b>${counts.overdue}</b> with an overdue payment`,
+      archived: `<b>${counts.archived}</b> archived`
+    }[filter];
+    if (!students.length) { list.innerHTML = `<div class="empty"><h2>No students yet</h2><p>Add your first student, or share your online sign-up form from Settings.</p><a class="btn" href="#/student/new">Add student</a></div>`; return; }
     list.innerHTML = rows.map(s => {
       const l = last.get(s.id);
       const seen = l ? (daysAgo(l) === 0 ? "Today" : daysAgo(l) + " days ago") : "Never attended";
-      const flag = s.active && (l ? daysAgo(l) : daysAgo(s.joined)) > 14 ? ` <span class="tag warn">Lapsed</span>` : "";
-      return `<a class="row" href="#/student/${s.id}"><span><strong>${esc(fullName(s))}</strong>${s.active ? "" : ' <span class="tag off">Archived</span>'}${flag}
-        <span class="sub">${esc(beltText(s))}, last seen: ${seen}</span></span><span aria-hidden="true">›</span></a>`;
-    }).join("") || `<p class="muted">No match.</p>`;
+      const tags = (s.active ? "" : ' <span class="tag off">Archived</span>')
+        + (s.needs_review ? ' <span class="tag new">New sign-up</span>' : "")
+        + (isLapsed(s) && filter !== "lapsed" ? ' <span class="tag warn">Not seen</span>' : "")
+        + (isOverdue(s) ? ' <span class="tag warn">Payment overdue</span>' : "");
+      const plan = s.plan_id && P.get(s.plan_id) ? ", " + P.get(s.plan_id).name : "";
+      const fam = s.families ? ", " + s.families.name : "";
+      const nudge = filter === "lapsed" ? `<div class="actions">${nudgeButtons(s)}${s.last_contacted ? `<span class="note">Messaged ${daysAgo(s.last_contacted) === 0 ? "today" : daysAgo(s.last_contacted) + " days ago"}</span>` : ""}</div>` : "";
+      return `<div class="inv"><a href="#/student/${s.id}"><strong>${esc(fullName(s))}</strong>${tags}
+        <span class="sub">${esc(beltText(s))}${esc(plan)}${esc(fam)}</span><span class="sub">Last seen: ${seen}</span></a>${nudge}</div>`;
+    }).join("") || `<p class="muted">Nobody here.</p>`;
   }
   document.getElementById("s-q").oninput = e => { term = e.target.value; draw(); };
-  document.getElementById("s-off").onchange = e => { showOff = e.target.checked; draw(); };
+  document.getElementById("s-seg").onclick = e => { const b = e.target.closest("[data-f]"); if (b) { filter = b.dataset.f; draw(); } };
+  list.onclick = guard(async e => {
+    const n = e.target.closest("[data-nudge]"); if (!n) return;
+    const s = students.find(x => x.id === n.dataset.nudge);
+    await markContacted(s.id); s.last_contacted = todayIso(); setTimeout(draw, 300);
+  });
   draw();
 }
 
 /* ---------- one student ---------- */
-async function viewStudent(id) {
-  const v = view(), isNew = !id || id === "new", belts = ctx.school.belts || [];
-  v.innerHTML = `<p class="muted">Loading…</p>`;
-  let s = { first_name:"", last_name:"", email:"", phone:"", dob:"", emergency_name:"", emergency_phone:"", belt: belts[0] || "", stripes:0, notes:"", active:true, joined: todayIso() };
-  let att = [], grades = [], classMap = new Map();
+async function viewStudent(id, leadId) {
+  const v = loading(), isNew = !id || id === "new", belts = ctx.school.belts || [];
+  let s = { first_name:"", last_name:"", email:"", phone:"", dob:"", emergency_name:"", emergency_phone:"", belt: belts[0] || "", stripes:0, notes:"", active:true, joined: todayIso(), plan_id: null, family_id: null };
+  let att = [], grades = [], classMap = new Map(), invs = [], waivers = [], lead = null;
+  const [plans, families] = await Promise.all([loadPlans(), q(sb.from("families").select("id,name").order("name"))]);
+  if (isNew && leadId) {
+    lead = await q(sb.from("leads").select("*").eq("id", leadId).maybeSingle());
+    if (lead) {
+      const who = (lead.student_name || lead.name).trim().split(/\s+/);
+      s.first_name = who[0] || ""; s.last_name = who.slice(1).join(" ");
+      s.email = lead.email || ""; s.phone = lead.phone || "";
+      s.notes = [lead.student_name && lead.student_name !== lead.name ? `Parent/contact: ${lead.name}` : "", lead.notes || ""].filter(Boolean).join("\n");
+    }
+  }
   if (!isNew) {
     const [row, a, g, cl] = await Promise.all([
-      q(sb.from("students").select("*").eq("id", id).maybeSingle()),
-      q(sb.from("attendance").select("id,class_id,class_date").eq("student_id", id).order("class_date", { ascending: false }).limit(1000)),
+      q(sb.from("students").select("*, families(*)").eq("id", id).maybeSingle()),
+      q(sb.from("attendance").select("id,student_id,class_id,class_date").eq("student_id", id).order("class_date", { ascending: false }).limit(1000)),
       q(sb.from("gradings").select("*").eq("student_id", id).order("graded_on", { ascending: false })),
       q(sb.from("classes").select("id,name"))
     ]);
     if (!row) { v.innerHTML = `<div class="empty"><h2>Student not found</h2><a class="btn" href="#/students">Back</a></div>`; return; }
     s = row; att = a; grades = g; cl.forEach(c => classMap.set(c.id, c.name));
+    const invQ = sb.from("invoices").select("*").order("issued_on", { ascending: false }).limit(100);
+    [invs, waivers] = await Promise.all([
+      q(s.family_id ? invQ.or(`student_id.eq.${id},family_id.eq.${s.family_id}`) : invQ.eq("student_id", id)),
+      q(sb.from("waivers").select("*").eq("student_id", id).order("signed_at", { ascending: false }))
+    ]);
   }
   const beltOpts = (sel) => { const list = [...belts]; if (sel && !list.includes(sel)) list.unshift(sel);
     return list.map(b => `<option ${b===sel?"selected":""}>${esc(b)}</option>`).join(""); };
-  const since = grades[0]?.graded_on || s.joined;
-  const sinceCount = att.filter(a => a.class_date >= since).length;
+  const gp = isNew ? null : gradingProgress(s, att, grades[0]?.graded_on);
+  const owed = sum(invs.filter(i => !i.paid_on));
+  const lastSeen = att[0]?.class_date;
+  const awayDays = isNew ? 0 : (lastSeen ? daysAgo(lastSeen) : daysAgo(s.joined));
+  const fam = s.families;
 
   v.innerHTML = `<a class="link" href="#/students" style="margin-top:0">‹ All students</a>
     <h2>${isNew ? "New student" : esc(fullName(s))}</h2>
+    ${lead ? `<p class="note" style="margin-bottom:12px">From the enquiry by ${esc(lead.name)}. Saving marks it as joined.</p>` : ""}
+    ${s.needs_review ? `<div class="card notice"><p><strong>Signed up online ${fmtDate(s.created_at)}.</strong> Check their details, belt and plan below, then mark as checked.</p>
+      <button class="btn small" id="reviewed" style="margin-top:10px">Mark as checked</button></div>` : ""}
+    ${!isNew && s.active && awayDays > LAPSED_DAYS ? `<div class="card notice"><p><strong>Not seen for ${awayDays} days.</strong>${s.last_contacted ? ` Messaged ${fmtDate(s.last_contacted)}.` : ""}</p>
+      <div class="actions" id="nudge">${nudgeButtons(s)}</div></div>` : ""}
     <form id="sf" class="card">
       <div class="grid2"><label>First name<input name="first_name" required value="${esc(s.first_name)}"></label>
       <label>Last name<input name="last_name" value="${esc(s.last_name)}"></label></div>
@@ -245,6 +470,8 @@ async function viewStudent(id) {
       <label>Joined<input type="date" name="joined" required value="${esc(s.joined)}"></label></div>
       <div class="grid2"><label>Emergency contact<input name="emergency_name" value="${esc(s.emergency_name)}"></label>
       <label>Emergency phone<input type="tel" name="emergency_phone" value="${esc(s.emergency_phone)}"></label></div>
+      <div class="grid2"><label>Plan<select name="plan_id">${opt("", plans.length ? "No plan (usual fee)" : "No plans yet", s.plan_id)}${plans.map(p => opt(p.id, planLabel(p), s.plan_id)).join("")}</select></label>
+      <label>Family<select name="family_id">${opt("", "Not in a family", s.family_id)}${families.map(f => opt(f.id, f.name, s.family_id)).join("")}</select></label></div>
       ${isNew ? `<div class="grid2"><label>Belt<select name="belt">${beltOpts(s.belt)}</select></label>
       <label>Stripes<select name="stripes">${[0,1,2,3,4].map(n=>`<option ${n===s.stripes?"selected":""}>${n}</option>`).join("")}</select></label></div>` : ""}
       <label>Notes (injuries, goals, anything useful)<textarea name="notes">${esc(s.notes)}</textarea></label>
@@ -252,8 +479,8 @@ async function viewStudent(id) {
     </form>
     ${isNew ? "" : `
     <h3>Belt and grading</h3>
-    <div class="card"><p><strong>${esc(beltText(s))}</strong></p>
-      <p class="stat">Classes since ${grades[0] ? "last grading" : "joining"} (${fmtDate(since)}): <b>${sinceCount}</b></p>
+    <div class="card"><p><strong>${esc(beltText(s))}</strong> ${gp.ready ? `<span class="tag ok">Ready to grade</span>` : ""}</p>
+      <p class="stat">Since ${grades[0] ? "last grading" : "joining"} (${fmtDate(gp.since)}): <b>${gp.classes}</b> of ${gp.needC} classes, <b>${gp.months}</b> of ${gp.needM} months</p>
       <form id="gf"><div class="grid2"><label>New belt<select name="belt">${beltOpts(s.belt)}</select></label>
         <label>Stripes<select name="stripes">${[0,1,2,3,4].map(n=>`<option ${n===s.stripes?"selected":""}>${n}</option>`).join("")}</select></label></div>
         <div class="grid2"><label>Date<input type="date" name="graded_on" value="${todayIso()}" required></label>
@@ -261,6 +488,14 @@ async function viewStudent(id) {
         <button class="btn small" type="submit">Record grading</button></form>
       ${grades.length ? `<h3>History</h3>${grades.map(g => `<div class="hist"><span>${esc(g.belt)}${g.stripes ? ` (${g.stripes} stripe${g.stripes>1?"s":""})` : ""}${g.notes ? ` – ${esc(g.notes)}` : ""}</span><span class="muted">${fmtDate(g.graded_on)}</span></div>`).join("")}` : ""}
     </div>
+    <h3>Payments</h3>
+    <div class="card"><p class="stat">${owed ? `Owing: <b>${money(owed)}</b>` : "Nothing owing"}${fam ? ` · Billed with the <a href="#/family/${fam.id}">${esc(fam.name)}</a>` : (s.email ? "" : ` · <span style="color:var(--warn)">Add an email to send invoices</span>`)}</p>
+      ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
+      <a class="btn small" href="#/invoice/new/${fam ? "f_" + fam.id : "s_" + s.id}" style="margin-top:12px">New invoice</a></div>
+    ${fam ? "" : autopayCard({ kind: "s", id: s.id, autopay: s.autopay, email: s.email, first_name: s.first_name, plan_id: s.plan_id }, plans)}
+    ${waivers.length ? `<h3>Waiver</h3><div class="card">${waivers.map(w => `<p>Signed by <b>${esc(w.signed_name)}</b> on ${fmtDate(w.signed_at)}</p>
+      <img class="sig" src="${esc(w.signature)}" alt="Signature of ${esc(w.signed_name)}">
+      <details><summary class="note">Waiver text they agreed to</summary><p class="note" style="white-space:pre-line">${esc(w.waiver_text)}</p></details>`).join("<hr>")}</div>` : ""}
     <h3>Attendance (${att.length} total)</h3>
     <div class="card">${att.length ? att.slice(0, 40).map(a => `<div class="hist"><span>${esc(classMap.get(a.class_id) || "Class")}</span><span class="muted">${fmtDate(a.class_date)}</span></div>`).join("") + (att.length > 40 ? `<p class="muted" style="margin-top:8px">Showing the latest 40.</p>` : "") : `<p class="muted">No classes attended yet.</p>`}</div>
     <h3>Manage</h3>
@@ -274,11 +509,13 @@ async function viewStudent(id) {
       first_name: f.first_name.value.trim(), last_name: f.last_name.value.trim(),
       email: nullIfEmpty(f.email.value), phone: nullIfEmpty(f.phone.value), dob: nullIfEmpty(f.dob.value),
       joined: f.joined.value, emergency_name: nullIfEmpty(f.emergency_name.value),
-      emergency_phone: nullIfEmpty(f.emergency_phone.value), notes: nullIfEmpty(f.notes.value)
+      emergency_phone: nullIfEmpty(f.emergency_phone.value), notes: nullIfEmpty(f.notes.value),
+      plan_id: nullIfEmpty(f.plan_id.value), family_id: nullIfEmpty(f.family_id.value)
     };
     if (isNew) {
       rec.belt = f.belt.value; rec.stripes = Number(f.stripes.value);
       const row = await q(sb.from("students").insert(rec).select("id").single());
+      if (lead) await q(sb.from("leads").update({ status: "joined", student_id: row.id }).eq("id", lead.id));
       toast("Student added"); location.hash = "#/student/" + row.id;
     } else {
       await q(sb.from("students").update(rec).eq("id", id));
@@ -286,6 +523,11 @@ async function viewStudent(id) {
     }
   });
   if (isNew) return;
+  bindAutopay({ kind: "s", id: s.id, email: s.email, first_name: s.first_name }, plans);
+  const rv = document.getElementById("reviewed");
+  if (rv) rv.onclick = guard(async () => { await q(sb.from("students").update({ needs_review: false }).eq("id", id)); toast("Marked as checked"); route(); });
+  const nudge = document.getElementById("nudge");
+  if (nudge) nudge.onclick = guard(async e => { if (e.target.closest("[data-nudge]")) await markContacted(id); });
   document.getElementById("gf").onsubmit = guard(async e => {
     e.preventDefault();
     const f = e.target, belt = f.belt.value, stripes = Number(f.stripes.value);
@@ -298,23 +540,248 @@ async function viewStudent(id) {
     toast(s.active ? "Archived" : "Restored"); route();
   });
   document.getElementById("del").onclick = guard(async () => {
-    if (!confirm(`Permanently delete ${fullName(s)} and all their attendance and grading history? This cannot be undone.`)) return;
+    if (!confirm(`Permanently delete ${fullName(s)} and all their attendance, grading, waiver and invoice history? This cannot be undone.`)) return;
     await q(sb.from("students").delete().eq("id", id));
     toast("Deleted"); location.hash = "#/students";
   });
 }
 
+/* ---------- families ---------- */
+async function viewFamilies() {
+  const v = loading();
+  const [families, plans, unpaid] = await Promise.all([
+    q(sb.from("families").select("*, students(id,first_name,last_name,active)").order("name")),
+    loadPlans(),
+    q(sb.from("invoices").select("family_id,amount").is("paid_on", null).not("family_id", "is", null))
+  ]);
+  const P = new Map(plans.map(p => [p.id, p]));
+  const owing = new Map(); unpaid.forEach(i => owing.set(i.family_id, (owing.get(i.family_id) || 0) + Number(i.amount)));
+  v.innerHTML = `${subnav("families")}
+    <p class="stat">One parent pays for, and gets the invoices and emails for, everyone in the family.</p>
+    <details class="card"><summary><strong>New family</strong></summary>
+      <form id="nf" style="margin-top:12px">
+        <label>Family name<input name="name" required maxlength="80" placeholder="e.g. Smith family"></label>
+        <label>Parent or guardian who pays<input name="payer_name" maxlength="100"></label>
+        <div class="grid2"><label>Their email<input type="email" name="payer_email"></label><label>Their phone<input type="tel" name="payer_phone"></label></div>
+        <button class="btn" type="submit">Create family</button></form></details>
+    <div class="list">${families.map(f => {
+      const kids = (f.students || []).filter(s => s.active);
+      return `<a class="row" href="#/family/${f.id}"><span><strong>${esc(f.name)}</strong>${f.autopay === "active" ? ' <span class="tag ok">Autopay</span>' : ""}${owing.get(f.id) ? ` <span class="tag warn">Owes ${money(owing.get(f.id))}</span>` : ""}
+        <span class="sub">${kids.length ? esc(kids.map(k => k.first_name).join(", ")) : "No active members"}${f.plan_id && P.get(f.plan_id) ? " · " + esc(P.get(f.plan_id).name) : ""}</span>
+        <span class="sub">${esc(f.payer_name || "")}${f.payer_email ? " · " + esc(f.payer_email) : ""}</span></span><span aria-hidden="true">›</span></a>`;
+    }).join("") || `<div class="empty"><h2>No families yet</h2><p>Families created by the online sign-up form appear here too.</p></div>`}</div>`;
+  document.getElementById("nf").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target;
+    const row = await q(sb.from("families").insert({ name: f.name.value.trim(), payer_name: nullIfEmpty(f.payer_name.value),
+      payer_email: nullIfEmpty(f.payer_email.value), payer_phone: nullIfEmpty(f.payer_phone.value) }).select("id").single());
+    toast("Family created"); location.hash = "#/family/" + row.id;
+  });
+}
+
+async function viewFamily(id) {
+  const v = loading();
+  const [f, plans, loose] = await Promise.all([
+    q(sb.from("families").select("*, students(id,first_name,last_name,belt,stripes,active,plan_id)").eq("id", id).maybeSingle()),
+    loadPlans(),
+    q(sb.from("students").select("id,first_name,last_name").is("family_id", null).eq("active", true).order("first_name"))
+  ]);
+  if (!f) { v.innerHTML = `<div class="empty"><h2>Family not found</h2><a class="btn" href="#/families">Back</a></div>`; return; }
+  const invs = await q(sb.from("invoices").select("*").eq("family_id", id).order("issued_on", { ascending: false }).limit(100));
+  const P = new Map(plans.map(p => [p.id, p]));
+  const members = f.students || [];
+  const owed = sum(invs.filter(i => !i.paid_on));
+
+  v.innerHTML = `<a class="link" href="#/families" style="margin-top:0">‹ All families</a>
+    <h2>${esc(f.name)}</h2>
+    <h3 style="margin-top:4px">Members</h3>
+    <div class="card">${members.map(m => `<div class="hist"><a href="#/student/${m.id}">${esc(fullName(m))}</a>
+        <span class="muted">${m.active ? "" : "Archived · "}${m.plan_id && P.get(m.plan_id) ? esc(P.get(m.plan_id).name) : esc(beltText(m))}
+        <button class="btn ghost small" data-rm="${m.id}" style="margin-left:8px">Remove</button></span></div>`).join("") || `<p class="muted">Nobody yet.</p>`}
+      ${loose.length ? `<form id="af" class="bar" style="margin-top:12px"><select name="sid" aria-label="Student to add" style="margin-top:0">${loose.map(s => opt(s.id, fullName(s))).join("")}</select><button class="btn small" type="submit">Add</button></form>` : ""}</div>
+    <form id="ff" class="card">
+      <label>Family name<input name="name" required maxlength="80" value="${esc(f.name)}"></label>
+      <label>Parent or guardian who pays<input name="payer_name" maxlength="100" value="${esc(f.payer_name)}"></label>
+      <div class="grid2"><label>Their email<input type="email" name="payer_email" value="${esc(f.payer_email)}"></label>
+      <label>Their phone<input type="tel" name="payer_phone" value="${esc(f.payer_phone)}"></label></div>
+      <label>Family plan<select name="plan_id">${opt("", "None: add up each member's plan", f.plan_id)}${plans.map(p => opt(p.id, planLabel(p), f.plan_id)).join("")}</select></label>
+      <label>Notes<textarea name="notes" rows="2">${esc(f.notes)}</textarea></label>
+      <button class="btn" type="submit">Save family</button></form>
+    <h3>Payments</h3>
+    <div class="card"><p class="stat">${owed ? `Owing: <b>${money(owed)}</b>` : "Nothing owing"}</p>
+      ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
+      <a class="btn small" href="#/invoice/new/f_${f.id}" style="margin-top:12px">New invoice</a></div>
+    ${autopayCard({ kind: "f", id: f.id, autopay: f.autopay, email: f.payer_email, first_name: firstWord(f.payer_name || f.name), plan_id: f.plan_id }, plans)}
+    <h3>Manage</h3>
+    <button class="btn danger" id="del">Delete family</button>`;
+
+  bindAutopay({ kind: "f", id: f.id, email: f.payer_email, first_name: firstWord(f.payer_name || f.name) }, plans);
+  document.getElementById("ff").onsubmit = guard(async e => {
+    e.preventDefault(); const x = e.target;
+    await q(sb.from("families").update({ name: x.name.value.trim(), payer_name: nullIfEmpty(x.payer_name.value), payer_email: nullIfEmpty(x.payer_email.value),
+      payer_phone: nullIfEmpty(x.payer_phone.value), plan_id: nullIfEmpty(x.plan_id.value), notes: nullIfEmpty(x.notes.value) }).eq("id", id));
+    toast("Saved"); route();
+  });
+  const af = document.getElementById("af");
+  if (af) af.onsubmit = guard(async e => {
+    e.preventDefault();
+    await q(sb.from("students").update({ family_id: af.sid.value }).eq("id", af.sid.value));
+    toast("Added to family"); route();
+  });
+  v.onclick = guard(async e => {
+    const b = e.target.closest("[data-rm]"); if (!b) return;
+    await q(sb.from("students").update({ family_id: null }).eq("id", b.dataset.rm));
+    toast("Removed from family"); route();
+  });
+  document.getElementById("del").onclick = guard(async () => {
+    if (!confirm(`Delete ${f.name}? Members stay as students, but the family's ${invs.length} invoice(s) are deleted too. This cannot be undone.`)) return;
+    await q(sb.from("families").delete().eq("id", id));
+    toast("Family deleted"); location.hash = "#/families";
+  });
+}
+
+/* ---------- grading readiness ---------- */
+async function viewGrading() {
+  const v = loading();
+  const [students, gradings] = await Promise.all([
+    q(sb.from("students").select("id,first_name,last_name,belt,stripes,joined").eq("active", true).order("first_name")),
+    q(sb.from("gradings").select("student_id,graded_on").order("graded_on", { ascending: false }).limit(20000))
+  ]);
+  const lastG = new Map(); gradings.forEach(g => { if (!lastG.has(g.student_id)) lastG.set(g.student_id, g.graded_on); });
+  const oldest = students.reduce((m, s) => { const d = lastG.get(s.id) || s.joined; return d < m ? d : m; }, todayIso());
+  const att = await q(sb.from("attendance").select("student_id,class_date").gte("class_date", oldest).limit(100000));
+  const belts = ctx.school.belts || [];
+  const rows = students.map(s => ({ s, g: gradingProgress(s, att, lastG.get(s.id)) }))
+    .sort((a, b) => (b.g.ready - a.g.ready) || (b.g.pct - a.g.pct));
+  const ready = rows.filter(r => r.g.ready).length;
+  let onlyReady = false;
+
+  v.innerHTML = `${subnav("grading")}
+    <p class="stat"><b>${ready}</b> of ${rows.length} students are ready: at least <b>${ctx.school.grading_min_classes}</b> classes and <b>${ctx.school.grading_min_months}</b> months since their last grading. <a href="#/settings">Change</a></p>
+    <label><input type="checkbox" id="g-only">Only show students who are ready</label>
+    <div class="list" id="g-list"></div>`;
+  function draw() {
+    document.getElementById("g-list").innerHTML = rows.filter(r => !onlyReady || r.g.ready).map(({ s, g }) => {
+      const i = belts.indexOf(s.belt), next = i >= 0 && i < belts.length - 1 ? belts[i + 1] : null;
+      return `<a class="row" href="#/student/${s.id}"><span style="flex:1"><strong>${esc(fullName(s))}</strong> ${g.ready ? '<span class="tag ok">Ready</span>' : ""}
+        <span class="sub">${esc(beltText(s))}${next ? " → " + esc(next) : ""} · ${g.classes}/${g.needC} classes · ${g.months}/${g.needM} months</span>
+        <span class="meter" aria-hidden="true"><span style="width:${Math.round(g.pct * 100)}%"></span></span></span><span aria-hidden="true">›</span></a>`;
+    }).join("") || `<p class="muted">Nobody ready yet.</p>`;
+  }
+  document.getElementById("g-only").onchange = e => { onlyReady = e.target.checked; draw(); };
+  draw();
+}
+
+/* ---------- leads (enquiries and trials) ---------- */
+const leadTag = st => `<span class="tag ${st === "joined" ? "ok" : st === "lost" ? "off" : st === "new" ? "new" : ""}">${esc((LEAD_STATUS.find(x => x[0] === st) || [, st])[1])}</span>`;
+
+async function viewLeads() {
+  const v = loading();
+  const [leads, classes] = await Promise.all([
+    q(sb.from("leads").select("*").order("created_at", { ascending: false }).limit(2000)),
+    q(sb.from("classes").select("name").eq("active", true))
+  ]);
+  const OPEN = ["new", "booked", "trialled"];
+  const FILTERS = [["open","To follow up"], ...LEAD_STATUS, ["all","All"]];
+  const counts = Object.fromEntries(LEAD_STATUS.map(([k]) => [k, leads.filter(l => l.status === k).length]));
+  counts.open = OPEN.reduce((t, k) => t + counts[k], 0);
+  const yearAgo = addDays(todayIso(), -365);
+  const recent = leads.filter(l => l.created_at.slice(0, 10) >= yearAgo);
+  const joined = recent.filter(l => l.status === "joined").length;
+  let filter = "open";
+
+  v.innerHTML = `${subnav("leads")}
+    <p class="stat">Last 12 months: <b>${recent.length}</b> enquiries, <b>${joined}</b> joined${recent.length ? ` (<b>${Math.round(joined / recent.length * 100)}%</b>)` : ""}. Trial bookings from your website land here.</p>
+    <div class="seg" id="l-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}${counts[k] ? ` <b>${counts[k]}</b>` : ""}</button>`).join("")}</div>
+    <details class="card"><summary><strong>Add an enquiry</strong></summary>
+      <form id="lf" style="margin-top:12px">
+        <div class="grid2"><label>Contact name<input name="name" required maxlength="100"></label><label>Who's training (if different)<input name="student_name" maxlength="100" placeholder="e.g. their child"></label></div>
+        <div class="grid2"><label>Email<input type="email" name="email"></label><label>Phone<input type="tel" name="phone"></label></div>
+        <div class="grid2"><label>Age<input name="student_age" maxlength="20"></label><label>How they found you<select name="source">${SOURCES.map(x => opt(x, x, "Walk-in")).join("")}</select></label></div>
+        <div class="grid2"><label>Interested in<select name="interest">${opt("", "Not sure")}${[...new Set(classes.map(c => c.name))].map(n => opt(n, n)).join("")}</select></label><label>Trial date<input type="date" name="trial_date"></label></div>
+        <label>Notes<input name="notes" maxlength="500"></label>
+        <button class="btn" type="submit">Add enquiry</button></form></details>
+    <div class="list" id="l-list"></div>`;
+  function draw() {
+    document.querySelectorAll("#l-seg button").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
+    const rows = leads.filter(l => filter === "all" || (filter === "open" ? OPEN.includes(l.status) : l.status === filter));
+    document.getElementById("l-list").innerHTML = rows.map(l => `<a class="row" href="#/lead/${l.id}"><span><strong>${esc(l.student_name || l.name)}</strong> ${leadTag(l.status)}
+      <span class="sub">${l.student_name && l.student_name !== l.name ? "Contact: " + esc(l.name) + " · " : ""}${l.student_age ? "Age " + esc(l.student_age) + " · " : ""}${esc(l.source || "")}</span>
+      <span class="sub">${l.trial_date ? `Trial ${fmtDate(l.trial_date)}${l.trial_date === todayIso() ? " (today)" : ""}` : `Enquired ${daysAgo(l.created_at) === 0 ? "today" : daysAgo(l.created_at) + " days ago"}`}${l.interest ? " · " + esc(l.interest) : ""}</span></span><span aria-hidden="true">›</span></a>`).join("")
+      || `<div class="empty"><h2>Nothing here</h2><p>Share your trial booking link from Settings to collect enquiries automatically.</p></div>`;
+  }
+  document.getElementById("l-seg").onclick = e => { const b = e.target.closest("[data-f]"); if (b) { filter = b.dataset.f; draw(); } };
+  document.getElementById("lf").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target;
+    if (!f.email.value.trim() && !f.phone.value.trim()) { toast("Add an email or phone", true); return; }
+    const trial = nullIfEmpty(f.trial_date.value);
+    await q(sb.from("leads").insert({ name: f.name.value.trim(), student_name: nullIfEmpty(f.student_name.value), email: nullIfEmpty(f.email.value),
+      phone: nullIfEmpty(f.phone.value), student_age: nullIfEmpty(f.student_age.value), source: f.source.value, interest: nullIfEmpty(f.interest.value),
+      trial_date: trial, status: trial ? "booked" : "new", notes: nullIfEmpty(f.notes.value) }));
+    toast("Enquiry added"); route();
+  });
+  draw();
+}
+
+async function viewLead(id) {
+  const v = loading();
+  const [l, classes] = await Promise.all([
+    q(sb.from("leads").select("*").eq("id", id).maybeSingle()),
+    q(sb.from("classes").select("name").eq("active", true))
+  ]);
+  if (!l) { v.innerHTML = `<div class="empty"><h2>Enquiry not found</h2><a class="btn" href="#/leads">Back</a></div>`; return; }
+  const who = l.student_name || l.name, first = firstWord(l.name), school = ctx.school.name;
+  const msg = l.status === "trialled"
+    ? `Hi ${first}, thanks for coming to try a class at ${school}! We'd love to have ${l.student_name && l.student_name !== l.name ? firstWord(l.student_name) : "you"} join us. Reply here if you have any questions or want to sign up.`
+    : `Hi ${first}, thanks for getting in touch with ${school}! ${l.trial_date ? `Just confirming your free trial on ${fmtDate(l.trial_date)}.` : "When would suit you for a free trial class?"} Wear comfortable clothes and bring a water bottle. See you on the mat!`;
+  const classNames = [...new Set(classes.map(c => c.name))];
+  if (l.interest && !classNames.includes(l.interest)) classNames.unshift(l.interest);
+  const sources = SOURCES.includes(l.source) || !l.source ? SOURCES : [l.source, ...SOURCES];
+
+  v.innerHTML = `<a class="link" href="#/leads" style="margin-top:0">‹ Leads</a>
+    <h2>${esc(who)} ${leadTag(l.status)}</h2>
+    <p class="stat">Enquired ${fmtDate(l.created_at)}${l.source ? " via " + esc(l.source) : ""}</p>
+    <div class="actions" style="margin-bottom:14px">
+      ${l.status !== "joined" ? (l.student_id ? "" : `<a class="btn" href="#/student/new/${l.id}">Convert to student</a>`) : (l.student_id ? `<a class="btn ghost" href="#/student/${l.student_id}">Open student</a>` : "")}
+      ${l.status === "booked" ? `<button class="btn ghost" data-st="trialled">They came to the trial</button>` : ""}
+      ${l.status !== "lost" && l.status !== "joined" ? `<button class="btn ghost" data-st="lost">Mark as lost</button>` : ""}</div>
+    ${l.email || l.phone ? `<div class="card"><p class="note" style="margin:0 0 8px">Follow up</p><div class="actions">
+      ${l.email ? `<a class="btn ghost small" href="${esc(mailHref(l.email, school, msg))}">Email</a>` : ""}
+      ${l.phone ? `<a class="btn ghost small" href="${esc(smsHref(l.phone, msg))}">Text</a><a class="btn ghost small" href="tel:${esc(l.phone.replace(/[^\d+]/g, ""))}">Call</a>` : ""}</div></div>` : ""}
+    <form id="lf" class="card">
+      <div class="grid2"><label>Contact name<input name="name" required maxlength="100" value="${esc(l.name)}"></label><label>Who's training<input name="student_name" maxlength="100" value="${esc(l.student_name)}"></label></div>
+      <div class="grid2"><label>Email<input type="email" name="email" value="${esc(l.email)}"></label><label>Phone<input type="tel" name="phone" value="${esc(l.phone)}"></label></div>
+      <div class="grid2"><label>Age<input name="student_age" maxlength="20" value="${esc(l.student_age)}"></label><label>Source<select name="source">${sources.map(x => opt(x, x, l.source)).join("")}</select></label></div>
+      <div class="grid2"><label>Interested in<select name="interest">${opt("", "Not sure", l.interest)}${classNames.map(n => opt(n, n, l.interest)).join("")}</select></label><label>Trial date<input type="date" name="trial_date" value="${esc(l.trial_date)}"></label></div>
+      <label>Status<select name="status">${LEAD_STATUS.map(([k, t]) => opt(k, t, l.status)).join("")}</select></label>
+      <label>Notes<textarea name="notes" rows="3">${esc(l.notes)}</textarea></label>
+      <div class="actions"><button class="btn" type="submit">Save</button><button class="btn danger" type="button" id="del">Delete</button></div></form>`;
+
+  v.querySelectorAll("[data-st]").forEach(b => b.onclick = guard(async () => {
+    await q(sb.from("leads").update({ status: b.dataset.st }).eq("id", id)); toast("Updated"); route();
+  }));
+  document.getElementById("lf").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target;
+    await q(sb.from("leads").update({ name: f.name.value.trim(), student_name: nullIfEmpty(f.student_name.value), email: nullIfEmpty(f.email.value),
+      phone: nullIfEmpty(f.phone.value), student_age: nullIfEmpty(f.student_age.value), source: f.source.value, interest: nullIfEmpty(f.interest.value),
+      trial_date: nullIfEmpty(f.trial_date.value), status: f.status.value, notes: nullIfEmpty(f.notes.value) }).eq("id", id));
+    toast("Saved"); route();
+  });
+  document.getElementById("del").onclick = guard(async () => {
+    if (!confirm("Delete this enquiry?")) return;
+    await q(sb.from("leads").delete().eq("id", id)); toast("Deleted"); location.hash = "#/leads";
+  });
+}
+
 /* ---------- classes ---------- */
 async function viewClasses() {
-  const v = view();
-  v.innerHTML = `<p class="muted">Loading…</p>`;
+  const v = loading();
   const classes = await q(sb.from("classes").select("*").eq("active", true));
   classes.sort((a, b) => a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
   v.innerHTML = `<h2>Weekly classes</h2>
     <div class="list" style="margin-bottom:16px">${classes.map(c => `<div class="row"><span><strong>${esc(c.name)}</strong><span class="sub">${DAYS[c.weekday]} ${fmtTime(c.start_time)}</span></span>
       <button class="btn danger small" data-rm="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></div>`).join("") || `<p class="muted">No classes yet.</p>`}</div>
     <form id="cf" class="card"><h3 style="margin-top:0">Add a class</h3>
-      <label>Name<input name="name" required maxlength="80" placeholder="e.g. Kids BJJ"></label>
+      <label>Name<input name="name" required maxlength="80" placeholder="e.g. Kids Karate"></label>
       <div class="grid2"><label>Day<select name="weekday">${DAYS.map((d,i)=>`<option value="${i}">${d}</option>`).join("")}</select></label>
       <label>Start time<input type="time" name="start_time" required value="17:00"></label></div>
       <button class="btn" type="submit">Add class</button></form>`;
@@ -331,33 +798,302 @@ async function viewClasses() {
   });
 }
 
+/* ---------- payments ---------- */
+async function viewPayments() {
+  const v = loading();
+  const [invs, students, families, plans] = await Promise.all([
+    q(sb.from("invoices").select(INV_SEL).order("issued_on", { ascending: false }).order("number", { ascending: false }).limit(3000)),
+    q(sb.from("students").select("id,first_name,last_name,active,family_id,plan_id,autopay")),
+    q(sb.from("families").select("id,name,plan_id,autopay")),
+    loadPlans()
+  ]);
+  const today = todayIso(), monthStart = today.slice(0, 8) + "01";
+  const { payers } = billingRun(students, families, plans);
+  let filter = "unpaid", term = "";
+  const FILTERS = [["unpaid","Unpaid"],["overdue","Overdue"],["unsent","Not emailed"],["paid","Paid"],["all","All"]];
+  const match = {
+    unpaid: i => !i.paid_on, overdue: i => invStatus(i) === "overdue",
+    unsent: i => !i.paid_on && !i.emailed_at, paid: i => !!i.paid_on, all: () => true
+  };
+
+  v.innerHTML = `<div class="stat" id="p-stat"></div>
+    <div class="seg" id="p-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}</button>`).join("")}</div>
+    <div class="bar"><input type="search" id="p-q" placeholder="Search name or invoice" aria-label="Search invoices"><a class="btn" href="#/invoice/new">New</a></div>
+    <details class="card"><summary><strong>Bill everyone for the month</strong></summary>
+      <form id="bulk" style="margin-top:12px">
+        <p class="note" style="margin:0 0 12px">One invoice per family, and one per student who isn't in a family. Amounts come from their plans${ctx.school.default_fee != null ? `, or your usual fee of ${money(ctx.school.default_fee)}` : ""}. Families and students on autopay are skipped because Stripe bills them.</p>
+        <label>Description<input name="description" required maxlength="100" value="${esc("Membership fee – " + thisMonth())}"></label>
+        <label>Due date<input name="due_on" type="date" required value="${addDays(today, 14)}"></label>
+        <p class="stat" id="bulk-preview"></p>
+        <button class="btn" type="submit">Create invoices</button></form></details>
+    <div class="list" id="p-list"></div>`;
+
+  const list = document.getElementById("p-list"), bulk = document.getElementById("bulk");
+  function plan() {
+    const base = bulk.description.value.trim(), low = base.toLowerCase();
+    const has = new Set(invs.filter(i => i.description.toLowerCase().startsWith(low)).map(i => payerOf(i).key));
+    const r = { todo: [], autopay: 0, noPrice: [], zero: 0, dup: 0 };
+    payers.forEach(p => {
+      if (p.autopay) r.autopay++;
+      else if (has.has(p.key)) r.dup++;
+      else if (p.amount == null) r.noPrice.push(p.name);
+      else if (p.amount <= 0) r.zero++;
+      else r.todo.push({ ...p, description: p.family_id ? `${base} (${p.names.join(", ")})` : base });
+    });
+    return r;
+  }
+  function preview() {
+    const r = plan();
+    document.getElementById("bulk-preview").innerHTML = `Will create <b>${r.todo.length}</b> invoices totalling <b>${money(sum(r.todo))}</b>.`
+      + (r.autopay ? ` ${r.autopay} on autopay skipped.` : "") + (r.dup ? ` ${r.dup} already billed skipped.` : "") + (r.zero ? ` ${r.zero} on free plans skipped.` : "")
+      + (r.noPrice.length ? `<br><span style="color:var(--warn)">${r.noPrice.length} have no plan and there's no usual fee set: ${esc(r.noPrice.slice(0, 5).join(", "))}${r.noPrice.length > 5 ? "…" : ""}</span>` : "");
+  }
+  function draw() {
+    const unpaid = invs.filter(i => !i.paid_on);
+    const overdue = unpaid.filter(i => invStatus(i) === "overdue");
+    const got = invs.filter(i => i.paid_on && i.paid_on >= monthStart);
+    document.getElementById("p-stat").innerHTML =
+      `Owing <b>${money(sum(unpaid))}</b> (${unpaid.length}) · Overdue <b>${money(sum(overdue))}</b> (${overdue.length}) · Received this month <b>${money(sum(got))}</b>`;
+    document.querySelectorAll("#p-seg button").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
+    const t = term.toLowerCase();
+    const rows = invs.filter(match[filter]).filter(i => { const p = payerOf(i);
+      return !t || (p.name + " " + p.sub).toLowerCase().includes(t) || invNo(i).toLowerCase().includes(t) || i.description.toLowerCase().includes(t); });
+    if (!invs.length) { list.innerHTML = `<div class="empty"><h2>No invoices yet</h2><p>Create one, or bill everyone at once above.</p><a class="btn" href="#/invoice/new">New invoice</a></div>`; return; }
+    list.innerHTML = rows.map(i => {
+      const p = payerOf(i);
+      const sent = i.emailed_at ? `Emailed ${fmtDate(i.emailed_at)}` : "Not emailed";
+      return `<div class="inv"><a href="#/invoice/${i.id}"><span class="inv-top"><strong>${esc(p.name)}</strong><strong>${money(i.amount)}</strong></span>
+          <span class="sub">${invNo(i)} · ${esc(i.description)}</span>
+          <span class="sub">${statusTag(i)}${i.paid_on ? ` ${fmtDate(i.paid_on)}${i.method ? ", " + esc(i.method) : ""}` : ` · ${sent}`}</span></a>
+        ${i.paid_on ? "" : `<div class="actions">
+          ${p.email ? `<a class="btn ghost small" href="${esc(invoiceMailto(i, p))}" data-mail="${i.id}">${i.emailed_at ? "Email again" : "Email"}</a>` : `<span class="note">No email on file</span>`}
+          <button class="btn ghost small" data-paid="${i.id}">Mark paid</button></div>`}</div>`;
+    }).join("") || `<p class="muted">Nothing here.</p>`;
+  }
+  document.getElementById("p-seg").onclick = e => { const b = e.target.closest("[data-f]"); if (b) { filter = b.dataset.f; draw(); } };
+  document.getElementById("p-q").oninput = e => { term = e.target.value; draw(); };
+  bulk.description.oninput = preview;
+  list.onclick = guard(async e => {
+    const m = e.target.closest("[data-mail]");
+    if (m) { // the mail app opens; record that it was sent
+      const i = invs.find(x => x.id === m.dataset.mail);
+      const row = await q(sb.from("invoices").update({ emailed_at: new Date().toISOString() }).eq("id", i.id).select("emailed_at").single());
+      i.emailed_at = row.emailed_at; setTimeout(draw, 300); return;
+    }
+    const pb = e.target.closest("[data-paid]"); if (!pb) return;
+    const i = invs.find(x => x.id === pb.dataset.paid);
+    const method = prompt(`Mark ${invNo(i)} (${money(i.amount)}) as paid today.\nHow was it paid? (${METHODS.join(", ")})`, METHODS[0]);
+    if (method === null) return;
+    await q(sb.from("invoices").update({ paid_on: todayIso(), method: nullIfEmpty(method) }).eq("id", i.id));
+    i.paid_on = todayIso(); i.method = nullIfEmpty(method); toast("Marked as paid"); draw();
+  });
+  bulk.onsubmit = guard(async e => {
+    e.preventDefault();
+    const r = plan();
+    if (!r.todo.length) { toast("Nobody to bill", true); return; }
+    if (!confirm(`Create ${r.todo.length} invoices totalling ${money(sum(r.todo))}?`)) return;
+    await q(sb.from("invoices").insert(r.todo.map(p => ({ student_id: p.student_id, family_id: p.family_id, description: p.description, amount: p.amount, due_on: bulk.due_on.value }))));
+    toast(`${r.todo.length} invoices created. Use "Not emailed" to send them.`); route();
+  });
+  draw(); preview();
+}
+
+/* ---------- one invoice ---------- */
+async function viewInvoice(id, payerKey) {
+  const v = loading(), isNew = !id || id === "new";
+  if (isNew) {
+    const [students, families, plans] = await Promise.all([
+      q(sb.from("students").select("id,first_name,last_name,email,active,family_id,plan_id,autopay").eq("active", true).order("first_name")),
+      q(sb.from("families").select("id,name,plan_id,autopay,payer_email").order("name")),
+      loadPlans()
+    ]);
+    if (!students.length) { v.innerHTML = `<div class="empty"><h2>No students yet</h2><a class="btn" href="#/student/new">Add student</a></div>`; return; }
+    const { payers, indiv } = billingRun(students, families, plans);
+    const famAmt = new Map(payers.filter(p => p.family_id).map(p => [p.family_id, p.amount]));
+    v.innerHTML = `<a class="link" href="#/payments" style="margin-top:0">‹ Payments</a><h2>New invoice</h2>
+      <form id="nf" class="card">
+        <label>Bill to<select name="payer" required>
+          ${families.length ? `<optgroup label="Families">${families.map(f => `<option value="f_${f.id}" data-amt="${famAmt.get(f.id) ?? ""}" ${payerKey === "f_" + f.id ? "selected" : ""}>${esc(f.name)}${f.payer_email ? "" : " (no email)"}</option>`).join("")}</optgroup>` : ""}
+          <optgroup label="Students">${students.map(s => `<option value="s_${s.id}" data-amt="${indiv(s) ?? ""}" ${payerKey === "s_" + s.id ? "selected" : ""}>${esc(fullName(s))}${s.email ? "" : " (no email)"}</option>`).join("")}</optgroup></select></label>
+        <label>Description<input name="description" required maxlength="120" value="${esc("Membership fee – " + thisMonth())}"></label>
+        <div class="grid2"><label>Amount<input name="amount" type="number" min="0" step="0.01" required></label>
+        <label>Due date<input name="due_on" type="date" required value="${addDays(todayIso(), 14)}"></label></div>
+        <label>Note on invoice (optional)<input name="notes" maxlength="200"></label>
+        <button class="btn" type="submit">Create invoice</button></form>`;
+    const f = document.getElementById("nf");
+    const fill = () => { f.amount.value = f.payer.selectedOptions[0]?.dataset.amt || ""; };
+    f.payer.onchange = fill; fill();
+    f.onsubmit = guard(async e => {
+      e.preventDefault();
+      const [kind, pid] = [f.payer.value.slice(0, 1), f.payer.value.slice(2)];
+      const row = await q(sb.from("invoices").insert({ student_id: kind === "s" ? pid : null, family_id: kind === "f" ? pid : null,
+        description: f.description.value.trim(), amount: Number(f.amount.value), due_on: f.due_on.value, notes: nullIfEmpty(f.notes.value) }).select("id").single());
+      toast("Invoice created"); location.hash = "#/invoice/" + row.id;
+    });
+    return;
+  }
+
+  const i = await q(sb.from("invoices").select(INV_SEL).eq("id", id).maybeSingle());
+  if (!i) { v.innerHTML = `<div class="empty"><h2>Invoice not found</h2><a class="btn" href="#/payments">Back</a></div>`; return; }
+  const p = payerOf(i), school = ctx.school;
+
+  v.innerHTML = `<a class="link no-print" href="#/payments" style="margin-top:0">‹ Payments</a>
+    <div class="paper">
+      <div class="paper-head"><div><h2>${esc(school.name)}</h2><p>Invoice</p></div>
+        <div style="text-align:right"><strong>${invNo(i)}</strong><p>Issued ${fmtDate(i.issued_on)}</p><p>Due ${fmtDate(i.due_on)}</p></div></div>
+      <p class="paper-label">Bill to</p><p><strong>${esc(p.name)}</strong>${p.sub ? `<br>${esc(p.sub)}` : ""}${p.email ? `<br>${esc(p.email)}` : ""}</p>
+      <div class="paper-line"><span>${esc(i.description)}</span><strong>${money(i.amount)}</strong></div>
+      <div class="paper-line total"><span>Total</span><strong>${money(i.amount)}</strong></div>
+      ${i.notes ? `<p>${esc(i.notes)}</p>` : ""}
+      ${i.paid_on ? `<p class="paid-stamp">PAID ${fmtDate(i.paid_on)}</p>`
+        : (school.payment_details ? `<p class="paper-label">How to pay</p><p style="white-space:pre-line">${esc(school.payment_details)}</p><p>Reference: <strong>${invNo(i)}</strong></p>` : "")}
+    </div>
+    <div class="actions no-print" style="margin-bottom:6px">
+      ${p.email ? `<a class="btn" id="mail" href="${esc(invoiceMailto(i, p))}">${i.emailed_at ? "Email again" : "Email invoice"}</a>` : `<a class="btn ghost" href="${p.href}">Add an email to send</a>`}
+      <button class="btn ghost" id="print">Print / save PDF</button></div>
+    <p class="note no-print">${i.emailed_at ? "Last emailed " + fmtDate(i.emailed_at) : "Not emailed yet"}. Emails open in your own mail app, ready to send.${i.stripe_invoice_id ? " Created by Stripe autopay." : ""}</p>
+    <div class="no-print">
+    <h3>Payment</h3>
+    <div class="card">${i.paid_on
+      ? `<p style="margin-bottom:12px">Paid on <b>${fmtDate(i.paid_on)}</b>${i.method ? ` by ${esc(i.method)}` : ""}.</p><button class="btn ghost small" id="unpay">Mark as unpaid</button>`
+      : `<form id="pf"><div class="grid2"><label>Date paid<input type="date" name="paid_on" required value="${todayIso()}"></label>
+          <label>Method<select name="method">${METHODS.map(m => `<option>${m}</option>`).join("")}</select></label></div>
+          <button class="btn" type="submit">Record payment</button></form>`}</div>
+    <p><a class="link" href="${p.href}">Open ${esc(p.sub || p.name)}</a></p>
+    <details class="card"><summary><strong>Edit invoice</strong></summary>
+      <form id="ef" style="margin-top:12px">
+        <label>Description<input name="description" required maxlength="120" value="${esc(i.description)}"></label>
+        <div class="grid2"><label>Amount<input name="amount" type="number" min="0" step="0.01" required value="${i.amount}"></label>
+        <label>Due date<input name="due_on" type="date" required value="${i.due_on}"></label></div>
+        <label>Note on invoice<input name="notes" maxlength="200" value="${esc(i.notes)}"></label>
+        <div class="actions"><button class="btn" type="submit">Save changes</button><button class="btn danger" type="button" id="del">Delete invoice</button></div></form></details>
+    </div>`;
+
+  document.getElementById("print").onclick = () => window.print();
+  const mail = document.getElementById("mail");
+  if (mail) mail.onclick = guard(async () => {
+    await q(sb.from("invoices").update({ emailed_at: new Date().toISOString() }).eq("id", id));
+    setTimeout(route, 400);
+  });
+  const pf = document.getElementById("pf");
+  if (pf) pf.onsubmit = guard(async e => {
+    e.preventDefault();
+    await q(sb.from("invoices").update({ paid_on: pf.paid_on.value, method: pf.method.value }).eq("id", id));
+    toast("Payment recorded"); route();
+  });
+  const unpay = document.getElementById("unpay");
+  if (unpay) unpay.onclick = guard(async () => {
+    await q(sb.from("invoices").update({ paid_on: null, method: null }).eq("id", id));
+    toast("Marked as unpaid"); route();
+  });
+  document.getElementById("ef").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target;
+    await q(sb.from("invoices").update({ description: f.description.value.trim(), amount: Number(f.amount.value),
+      due_on: f.due_on.value, notes: nullIfEmpty(f.notes.value) }).eq("id", id));
+    toast("Saved"); route();
+  });
+  document.getElementById("del").onclick = guard(async () => {
+    if (!confirm(`Delete ${invNo(i)}? This cannot be undone.`)) return;
+    await q(sb.from("invoices").delete().eq("id", id));
+    toast("Invoice deleted"); location.hash = "#/payments";
+  });
+}
+
 /* ---------- settings ---------- */
-function viewSettings() {
-  const v = view();
+async function viewSettings() {
+  const v = loading(), school = ctx.school;
+  const plans = await loadPlans();
+  const base = location.origin + location.pathname;
+  const signupUrl = `${base}#/signup/${school.id}`, trialUrl = `${base}#/trial/${school.id}`;
+  const embed = `<iframe src="${trialUrl}" title="Book a free trial" style="width:100%;height:1100px;border:0"></iframe>`;
+
   v.innerHTML = `<h2>Settings</h2>
-    <form id="sf" class="card"><label>School name<input name="name" required maxlength="100" value="${esc(ctx.school.name)}"></label>
-      <label>Belt ranks, one per line, lowest first<textarea name="belts" rows="7">${esc((ctx.school.belts || []).join("\n"))}</textarea></label>
+    <form id="sf" class="card"><label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
+      <label>Belt ranks, one per line, lowest first<textarea name="belts" rows="7">${esc((school.belts || []).join("\n"))}</textarea></label>
+      <h3>Grading readiness</h3>
+      <div class="grid2"><label>Classes needed since last grading<input name="grading_min_classes" type="number" min="0" required value="${school.grading_min_classes ?? 30}"></label>
+      <label>Months needed since last grading<input name="grading_min_months" type="number" min="0" required value="${school.grading_min_months ?? 3}"></label></div>
+      <h3>Invoices</h3>
+      <label>Usual fee, for students without a plan<input name="default_fee" type="number" min="0" step="0.01" value="${school.default_fee ?? ""}" placeholder="e.g. 90"></label>
+      <label>How to pay (shown on every invoice: bank name, BSB, account, ABN if you have one)<textarea name="payment_details" rows="4" placeholder="Bank transfer to: Your Dojo Name&#10;BSB 000-000  Account 12345678">${esc(school.payment_details)}</textarea></label>
+      <h3>Waiver</h3>
+      <label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>
       <button class="btn" type="submit">Save settings</button></form>
+
+    <h3>Plans</h3>
+    <div class="card"><p class="note" style="margin:0 0 10px">Give each student or family a plan so invoices fill in the right amount. Add a Stripe payment link to a plan to offer autopay.</p>
+      ${plans.map(p => `<details class="plan"><summary><strong>${esc(p.name)}</strong> ${money(p.amount)}${p.per_family ? ' <span class="tag">Whole family</span>' : ""}${p.stripe_link ? ' <span class="tag ok">Autopay</span>' : ""}</summary>
+        <form data-plan="${p.id}" style="margin-top:10px">${planFields(p)}<div class="actions"><button class="btn small" type="submit">Save plan</button><button class="btn danger small" type="button" data-rmplan="${p.id}">Remove</button></div></form></details>`).join("") || `<p class="muted">No plans yet.</p>`}
+      <details class="plan"><summary><strong>+ Add a plan</strong></summary><form data-plan="new" style="margin-top:10px">${planFields({})}<button class="btn small" type="submit">Add plan</button></form></details></div>
+
+    <h3>Online forms</h3>
+    <div class="card">
+      <p><strong>Sign-up form with waiver</strong></p><p class="note">New members fill in their details and sign. Their student record (and family) is created and shows under People › New sign-ups.</p>
+      <div class="actions" style="margin-bottom:16px"><button class="btn ghost small" data-copy="${esc(signupUrl)}">Copy link</button><a class="btn ghost small" href="${esc(signupUrl)}" target="_blank" rel="noopener">Open</a></div>
+      <p><strong>Free trial booking form</strong></p><p class="note">Enquiries land in People › Leads. Link to it from your website's "Book a trial" button, or paste the code below into a page.</p>
+      <div class="actions"><button class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button></div></div>
+
     <h3>Back up your data</h3>
     <div class="card"><p class="muted" style="margin-bottom:12px">Download spreadsheets you can open in Excel or Google Sheets. Do this regularly.</p>
-      <div class="actions"><button class="btn ghost" id="ex-s">Download students</button><button class="btn ghost" id="ex-a">Download attendance</button></div></div>
+      <div class="actions"><button class="btn ghost" id="ex-s">Students</button><button class="btn ghost" id="ex-a">Attendance</button><button class="btn ghost" id="ex-p">Payments</button><button class="btn ghost" id="ex-l">Leads</button></div></div>
     <h3>Account</h3><button class="btn ghost" id="out">Sign out</button>`;
+
   document.getElementById("sf").onsubmit = guard(async e => {
     e.preventDefault(); const f = e.target;
     const belts = f.belts.value.split("\n").map(b => b.trim()).filter(Boolean);
     if (!belts.length) { toast("Add at least one belt rank", true); return; }
-    await q(sb.from("schools").update({ name: f.name.value.trim(), belts }).eq("id", ctx.school.id));
+    await q(sb.from("schools").update({ name: f.name.value.trim(), belts,
+      grading_min_classes: Number(f.grading_min_classes.value), grading_min_months: Number(f.grading_min_months.value),
+      default_fee: f.default_fee.value === "" ? null : Number(f.default_fee.value),
+      payment_details: nullIfEmpty(f.payment_details.value), waiver_text: f.waiver_text.value.trim() }).eq("id", school.id));
     ctx = null; toast("Settings saved"); route();
+  });
+  v.querySelectorAll("form[data-plan]").forEach(f => f.onsubmit = guard(async e => {
+    e.preventDefault();
+    const link = nullIfEmpty(f.stripe_link.value);
+    if (link && !/^https:\/\/(buy\.stripe\.com|checkout\.stripe\.com)\//.test(link)) { toast("That doesn't look like a Stripe payment link (https://buy.stripe.com/…)", true); return; }
+    const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link };
+    if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
+    else await q(sb.from("plans").update(rec).eq("id", f.dataset.plan));
+    toast("Plan saved"); route();
+  }));
+  v.onclick = guard(async e => {
+    const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy);
+    const r = e.target.closest("[data-rmplan]"); if (!r) return;
+    if (!confirm("Remove this plan? Students on it keep their history but will use the usual fee until you pick a new plan.")) return;
+    await q(sb.from("plans").update({ active: false }).eq("id", r.dataset.rmplan));
+    await q(sb.from("students").update({ plan_id: null }).eq("plan_id", r.dataset.rmplan));
+    await q(sb.from("families").update({ plan_id: null }).eq("plan_id", r.dataset.rmplan));
+    toast("Plan removed"); route();
   });
   document.getElementById("out").onclick = () => sb.auth.signOut();
   document.getElementById("ex-s").onclick = guard(async () => {
-    const rows = await q(sb.from("students").select("*").order("first_name"));
-    download("students.csv", ["first_name","last_name","email","phone","dob","joined","belt","stripes","emergency_name","emergency_phone","active","notes"], rows);
+    const rows = await q(sb.from("students").select("*, families(name), plans(name)").order("first_name"));
+    download("students.csv", ["first_name","last_name","email","phone","dob","joined","belt","stripes","family","plan","emergency_name","emergency_phone","active","notes"],
+      rows.map(r => ({ ...r, family: r.families?.name || "", plan: r.plans?.name || "" })));
   });
   document.getElementById("ex-a").onclick = guard(async () => {
     const rows = await q(sb.from("attendance").select("class_date, students(first_name,last_name), classes(name)").order("class_date", { ascending: false }).limit(50000));
     download("attendance.csv", ["date","student","class"], rows.map(r => ({ date: r.class_date, student: r.students ? fullName(r.students) : "", class: r.classes?.name || "" })));
   });
+  document.getElementById("ex-p").onclick = guard(async () => {
+    const rows = await q(sb.from("invoices").select(INV_SEL).order("issued_on", { ascending: false }).limit(50000));
+    download("payments.csv", ["invoice","bill_to","email","description","amount","issued","due","status","paid_on","method","emailed"],
+      rows.map(i => { const p = payerOf(i); return { invoice: invNo(i), bill_to: p.sub ? `${p.name} (${p.sub})` : p.name, email: p.email || "",
+        description: i.description, amount: Number(i.amount).toFixed(2), issued: i.issued_on, due: i.due_on, status: invStatus(i),
+        paid_on: i.paid_on || "", method: i.method || "", emailed: i.emailed_at ? i.emailed_at.slice(0, 10) : "" }; }));
+  });
+  document.getElementById("ex-l").onclick = guard(async () => {
+    const rows = await q(sb.from("leads").select("*").order("created_at", { ascending: false }).limit(50000));
+    download("leads.csv", ["created","name","student_name","student_age","email","phone","source","interest","status","trial_date","notes"],
+      rows.map(r => ({ ...r, created: r.created_at.slice(0, 10) })));
+  });
+}
+function planFields(p) {
+  return `<div class="grid2"><label>Name<input name="pname" required maxlength="60" value="${esc(p.name)}" placeholder="e.g. Kids 2x week"></label>
+    <label>Amount per invoice<input name="amount" type="number" min="0" step="0.01" required value="${p.amount ?? ""}"></label></div>
+    <label><input type="checkbox" name="per_family" ${p.per_family ? "checked" : ""}>One price covers the whole family</label>
+    <label>Stripe payment link for autopay (optional)<input name="stripe_link" type="url" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/…"></label>`;
 }
 
 function download(name, cols, rows) {
@@ -366,6 +1102,140 @@ function download(name, cols, rows) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+
+/* ---------- public pages (no login) ---------- */
+async function publicPage(schoolId, build) {
+  root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`;
+  const { data, error } = await sb.rpc("public_school", { p_school: schoolId });
+  const box = root.firstElementChild;
+  if (error || !data) { box.innerHTML = `<h1>Form not found</h1><p class="muted">Please check the link with your dojo.</p>`; return; }
+  build(box, data);
+}
+const honeypot = `<div class="hp" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div>`;
+const publicError = (box, msg) => {
+  const m = box.querySelector(".form-msg"); m.textContent = msg; m.scrollIntoView({ block: "center" });
+  box.querySelector("form").addEventListener("input", () => { m.textContent = ""; }, { once: true });
+};
+
+function viewTrial(schoolId) {
+  return publicPage(schoolId, (box, school) => {
+    const classes = school.classes || [];
+    box.innerHTML = `<h1>Book a free trial</h1><p class="muted" style="margin-bottom:18px">${esc(school.name)}</p>
+      <form id="tf">
+        <div class="grid2"><label>Your name<input name="name" required maxlength="100" autocomplete="name"></label>
+        <label>Who's training? (if not you)<input name="student_name" maxlength="100" placeholder="e.g. your child's name"></label></div>
+        <div class="grid2"><label>Email<input type="email" name="email" maxlength="200" autocomplete="email"></label>
+        <label>Phone<input type="tel" name="phone" maxlength="40" autocomplete="tel"></label></div>
+        <div class="grid2"><label>Their age<input name="student_age" maxlength="20" inputmode="numeric"></label>
+        <label>Class you're interested in<select name="interest">${opt("", "Not sure yet")}${classes.map(c => { const t = `${c.name} – ${DAYS[c.weekday]} ${fmtTime(c.start_time)}`; return opt(t, t); }).join("")}</select></label></div>
+        <div class="grid2"><label>Preferred trial date<input type="date" name="trial_date" min="${todayIso()}"></label>
+        <label>How did you hear about us?<select name="source">${opt("", "Choose…")}${SOURCES.filter(s => s !== "Walk-in" && s !== "Phone").map(s => opt(s, s)).join("")}</select></label></div>
+        <label>Anything we should know? (optional)<textarea name="notes" rows="3" maxlength="1000"></textarea></label>
+        ${honeypot}
+        <p class="form-msg"></p>
+        <button class="btn" type="submit">Book my free trial</button></form>`;
+    const f = document.getElementById("tf");
+    f.onsubmit = async e => {
+      e.preventDefault();
+      if (!f.email.value.trim() && !f.phone.value.trim()) return publicError(box, "Please give us an email or phone number so we can confirm.");
+      const btn = f.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "Sending…";
+      const p = Object.fromEntries(new FormData(f));
+      if (p.source === "") p.source = "Website";
+      const { error } = await sb.rpc("submit_lead", { p_school: schoolId, p });
+      if (error) { btn.disabled = false; btn.textContent = "Book my free trial"; return publicError(box, error.message); }
+      box.innerHTML = `<h1>Thanks, you're booked in!</h1><p class="muted">${esc(school.name)} will be in touch to confirm your trial. Wear comfortable clothes and bring a water bottle.</p>`;
+      window.scrollTo(0, 0);
+    };
+  });
+}
+
+function viewSignup(schoolId) {
+  return publicPage(schoolId, (box, school) => {
+    const plans = school.plans || [];
+    const personRow = n => `<div class="person card" data-n="${n}"><div class="grid2"><label>First name<input name="first_name" required maxlength="60"></label>
+      <label>Last name<input name="last_name" maxlength="60"></label></div>
+      <div class="grid2"><label>Date of birth<input type="date" name="dob" max="${todayIso()}"></label>${n ? `<div style="align-self:end;margin-bottom:12px"><button type="button" class="btn ghost small rm-person">Remove</button></div>` : ""}</div></div>`;
+    box.innerHTML = `<h1>Join ${esc(school.name)}</h1><p class="muted" style="margin-bottom:18px">Takes about 3 minutes. Parents: you can sign up all your children at once.</p>
+      <form id="jf" novalidate>
+        <h3>Who's training?</h3>
+        <label><input type="checkbox" name="self">I'm an adult signing up myself only</label>
+        <div id="people">${personRow(0)}</div>
+        <button type="button" class="btn ghost small" id="add-person">+ Add another person</button>
+        <h3 id="payer-h">Parent or guardian</h3>
+        <label>Full name<input name="payer_name" required maxlength="100" autocomplete="name"></label>
+        <div class="grid2"><label>Email<input type="email" name="email" required maxlength="200" autocomplete="email"></label>
+        <label>Mobile<input type="tel" name="phone" maxlength="40" autocomplete="tel"></label></div>
+        <h3>Emergency contact</h3>
+        <div class="grid2"><label>Name<input name="emergency_name" maxlength="100"></label><label>Phone<input type="tel" name="emergency_phone" maxlength="40"></label></div>
+        <label>Injuries or medical conditions we should know about<textarea name="medical" rows="3" maxlength="1000"></textarea></label>
+        ${plans.length ? `<label>Membership plan<select name="plan_id">${opt("", "Not sure yet")}${plans.map(p => opt(p.id, planLabel(p))).join("")}</select></label>` : ""}
+        <h3>Waiver</h3>
+        <div class="waiver">${esc(school.waiver_text)}</div>
+        <p class="note">Sign with your finger or mouse</p>
+        <canvas id="sig" class="sigpad" aria-label="Signature box"></canvas>
+        <button type="button" class="btn ghost small" id="sig-clear">Clear signature</button>
+        <label style="margin-top:12px">Type your full name<input name="signed_name" required maxlength="100"></label>
+        <label><input type="checkbox" name="agree">I have read and agree to the waiver above</label>
+        ${honeypot}
+        <p class="form-msg"></p>
+        <button class="btn" type="submit">Sign up</button></form>`;
+    const f = document.getElementById("jf"), people = document.getElementById("people");
+    const pad = sigPad(document.getElementById("sig"));
+    let n = 1;
+    const sync = () => {
+      const self = f.self.checked;
+      document.getElementById("payer-h").textContent = self ? "Your details" : "Parent or guardian";
+      document.getElementById("add-person").hidden = self;
+      if (self) people.querySelectorAll(".person:not(:first-child)").forEach(p => p.remove());
+    };
+    f.self.onchange = sync;
+    document.getElementById("add-person").onclick = () => {
+      if (people.children.length >= 6) return;
+      people.insertAdjacentHTML("beforeend", personRow(n++));
+    };
+    people.onclick = e => { const b = e.target.closest(".rm-person"); if (b) b.closest(".person").remove(); };
+    document.getElementById("sig-clear").onclick = () => pad.clear();
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const rows = [...people.querySelectorAll(".person")].map(p => ({
+        first_name: p.querySelector("[name=first_name]").value.trim(), last_name: p.querySelector("[name=last_name]").value.trim(), dob: p.querySelector("[name=dob]").value }));
+      if (rows.some(r => !r.first_name)) return publicError(box, "Please enter a first name for everyone training.");
+      if (!f.payer_name.value.trim()) return publicError(box, "Please enter your full name.");
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email.value.trim())) return publicError(box, "Please enter a valid email address.");
+      if (!pad.has()) return publicError(box, "Please sign in the signature box.");
+      if (!f.signed_name.value.trim()) return publicError(box, "Please type your full name under your signature.");
+      if (!f.agree.checked) return publicError(box, "Please tick the box to agree to the waiver.");
+      const btn = f.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "Sending…";
+      const p = {
+        people: rows, self: f.self.checked, payer_name: f.payer_name.value, email: f.email.value, phone: f.phone.value,
+        emergency_name: f.emergency_name.value, emergency_phone: f.emergency_phone.value, medical: f.medical.value,
+        plan_id: f.plan_id ? f.plan_id.value : "", signed_name: f.signed_name.value, agree: true, signature: pad.data(), website: f.website.value
+      };
+      const { error } = await sb.rpc("submit_signup", { p_school: schoolId, p });
+      if (error) { btn.disabled = false; btn.textContent = "Sign up"; return publicError(box, error.message); }
+      box.innerHTML = `<h1>Welcome to ${esc(school.name)}!</h1><p class="muted">You're signed up. We'll be in touch with anything else we need. See you on the mat!</p>`;
+      window.scrollTo(0, 0);
+    };
+  });
+}
+
+// Simple finger/mouse signature box.
+function sigPad(canvas) {
+  const c = canvas.getContext("2d");
+  let drawing = false, has = false, last = null;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const r = canvas.getBoundingClientRect();
+  canvas.width = Math.round(r.width * ratio); canvas.height = Math.round(r.height * ratio);
+  c.scale(ratio, ratio); c.lineWidth = 2.5; c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = "#111";
+  const pos = e => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  canvas.onpointerdown = e => { drawing = true; last = pos(e); canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = e => {
+    if (!drawing) return;
+    const p = pos(e); c.beginPath(); c.moveTo(last[0], last[1]); c.lineTo(p[0], p[1]); c.stroke(); last = p; has = true;
+  };
+  canvas.onpointerup = canvas.onpointercancel = () => { drawing = false; };
+  return { clear() { c.clearRect(0, 0, canvas.width, canvas.height); has = false; }, has: () => has, data: () => canvas.toDataURL("image/png") };
 }
 
 init();
