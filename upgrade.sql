@@ -147,6 +147,28 @@ alter table public.gradings
 alter table public.schools add column if not exists schema_version int not null default 4;
 update public.schools set schema_version = 4 where schema_version < 4;
 
+-- Version 5: grading fee, and per-student totals worked out by the database
+-- (the app can only fetch 1,000 rows at a time, so totals are calculated here instead).
+alter table public.schools add column if not exists grading_fee numeric(10,2);
+
+create or replace view public.student_stats with (security_invoker = true) as
+select s.id as student_id,
+  max(a.class_date) as last_seen,
+  count(a.id)::int as total_classes,
+  g.last_graded,
+  (count(a.id) filter (where a.class_date >= coalesce(g.last_graded, s.joined)))::int as classes_since_grading,
+  coalesce(sum(extract(epoch from (c.end_time - c.start_time)) / 60) filter (where c.end_time > c.start_time), 0)::int as minutes_trained
+from public.students s
+left join public.attendance a on a.student_id = s.id
+left join public.classes c on c.id = a.class_id
+left join lateral (select max(gr.graded_on) as last_graded from public.gradings gr where gr.student_id = s.id) g on true
+group by s.id, s.joined, g.last_graded;
+revoke all on public.student_stats from anon;
+grant select on public.student_stats to authenticated;
+
+alter table public.schools alter column schema_version set default 5;
+update public.schools set schema_version = 5 where schema_version < 5;
+
 -- 9. Public forms (no login): trial booking and sign-up -----------------------
 -- These are the ONLY things the public can do. They can't read any data.
 

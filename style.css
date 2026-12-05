@@ -134,3 +134,17 @@ details.row.cls>summary::-webkit-details-marker{display:none}
 .hist .btn.small{min-height:32px;padding:4px 10px;font-size:13px;margin-left:6px}
 .grid2>*,.controls>*{min-width:0}
 input,select{min-width:0}
+/* version 5 */
+.chips{display:flex;gap:8px;overflow-x:auto;margin-bottom:12px;padding-bottom:2px}
+.chip{flex:none;display:inline-block;padding:8px 12px;border-radius:99px;background:#173049;color:#cfe6ff;font-size:14px;font-weight:600;text-decoration:none;border:1px solid #23476b;white-space:nowrap}
+.chip.warn{background:#4a3a14;color:var(--warn);border-color:#6b5420}
+label.inline-check{display:flex;align-items:center;flex-wrap:wrap;gap:6px;color:var(--text);font-size:15px;margin-bottom:12px}
+label.inline-check input[type=checkbox]{margin-right:4px}
+.fee-input{display:inline-block;width:110px;margin:0;min-height:40px;padding:8px 10px}
+.sortby{display:flex;align-items:center;gap:6px;margin:0;white-space:nowrap}
+.sortby select{margin:0;min-height:40px;padding:6px 8px;width:auto;max-width:170px;font-size:14px}
+[hidden]{display:none!important}
+label.inline-check{flex-wrap:nowrap;align-items:flex-start}
+label.inline-check input[type=checkbox]{flex:none}
+label.inline-check.fee{flex-wrap:wrap;align-items:center}
+@media (max-width:480px){.controls{grid-template-columns:1fr;gap:10px}}

@@ -1,4 +1,4 @@
-# Dojo Tracker (version 4)
+# Dojo Tracker (version 5)
 
 Students, families, classes, check-in, belts and grading readiness, payments and invoices, automatic billing with Stripe, leads and trials, online sign-up with a signed waiver. Plain HTML/CSS/JS, no build step.
 
@@ -15,7 +15,13 @@ Students, families, classes, check-in, belts and grading readiness, payments and
 ## Upgrading from an earlier version
 Run `upgrade.sql` again in Supabase > SQL Editor (safe to run again; existing data is kept), then push the new files to GitHub. Delete `payments.sql` from the repo if it's there.
 
+## Put it on your phone's home screen
+Open the site on your phone, sign in, then: **iPhone** Share > Add to Home Screen; **Android** Chrome menu > Add to Home screen / Install app. It opens full screen like an app.
+
 ## What's where
+- **Check-in:** a Today strip (trials today, birthdays this week, new sign-ups, overdue payments). Regulars of the chosen class are listed first (switch to A–Z any time). Birthday and class-milestone tags (10th, 25th, 50th, 100th class…).
+- **Billing selected students:** People > Students > Select > Create invoice. Use each student's plan, or one amount for everyone (gradings, camps, uniforms). Brothers and sisters can be combined into one family invoice.
+- **Grading fees:** set one in Settings and it's offered (ticked) whenever you record a grading; it's billed to the family if they have one.
 - **Select (multi-select):** on People > Students, Grading and Payments, tap **Select**, tick people or invoices (or "Select all shown"), then use the bar at the bottom: record grading, set plan, family, add attendance, email (BCC), archive; or mark invoices paid, change due dates, send reminders, delete.
 - **Classes:** tap a class to edit it. Add finish times so each student's total training time adds up.
 - **People > Students:** filters for Not seen (with Email/Text buttons to bring people back), New sign-ups (check and mark as checked), Overdue, Archived.
