@@ -6,7 +6,7 @@
 create table public.schools (
   id uuid primary key default gen_random_uuid(),
   name text not null,
-  belts text[] not null default array['White','Blue','Purple','Brown','Black'],
+  belts jsonb not null default '["White","Blue","Purple","Brown","Black"]'::jsonb,
   created_at timestamptz not null default now()
 );
 
