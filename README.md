@@ -1,4 +1,4 @@
-# Dojo Tracker (version 3)
+# Dojo Tracker (version 4)
 
 Students, families, classes, check-in, belts and grading readiness, payments and invoices, automatic billing with Stripe, leads and trials, online sign-up with a signed waiver. Plain HTML/CSS/JS, no build step.
 
@@ -12,10 +12,12 @@ Students, families, classes, check-in, belts and grading readiness, payments and
 7. **First use:** open the site, Create account, name your school. Then in Supabase go to Authentication > Sign In / Providers and turn OFF "Allow new users to sign up" so strangers can't create accounts on your project. (The public sign-up and trial forms still work; they don't create logins.)
 8. Add your classes, then fill in **Settings**: plans, usual fee, how to pay, grading rules, waiver.
 
-## Upgrading from version 1
-Run `upgrade.sql` once in Supabase > SQL Editor (safe to run again; existing data is kept), then push the new files to GitHub. Delete `payments.sql` from the repo if it's there.
+## Upgrading from an earlier version
+Run `upgrade.sql` again in Supabase > SQL Editor (safe to run again; existing data is kept), then push the new files to GitHub. Delete `payments.sql` from the repo if it's there.
 
 ## What's where
+- **Select (multi-select):** on People > Students, Grading and Payments, tap **Select**, tick people or invoices (or "Select all shown"), then use the bar at the bottom: record grading, set plan, family, add attendance, email (BCC), archive; or mark invoices paid, change due dates, send reminders, delete.
+- **Classes:** tap a class to edit it. Add finish times so each student's total training time adds up.
 - **People > Students:** filters for Not seen (with Email/Text buttons to bring people back), New sign-ups (check and mark as checked), Overdue, Archived.
 - **People > Families:** one parent pays for and gets emails for several kids. Give a family a "whole family" plan, or leave it empty to add up each child's plan.
 - **People > Grading:** who has enough classes and months since their last grading. Change the rules in Settings.

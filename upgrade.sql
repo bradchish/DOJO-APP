@@ -134,6 +134,19 @@ drop policy if exists "school access" on public.waivers;
 create policy "school access" on public.waivers for all to authenticated
   using (school_id = public.my_school()) with check (school_id = public.my_school());
 
+-- Let signed-in staff use the new tables (newer Supabase projects don't grant this automatically).
+-- Row level security above still limits each school to its own rows. The public gets no table access.
+grant select, insert, update, delete on public.plans, public.families, public.invoices, public.leads, public.waivers to authenticated;
+grant usage on all sequences in schema public to authenticated;
+
+-- Version 4: class finish times, undoable gradings, version marker
+alter table public.classes add column if not exists end_time time;
+alter table public.gradings
+  add column if not exists prev_belt text,
+  add column if not exists prev_stripes int;
+alter table public.schools add column if not exists schema_version int not null default 4;
+update public.schools set schema_version = 4 where schema_version < 4;
+
 -- 9. Public forms (no login): trial booking and sign-up -----------------------
 -- These are the ONLY things the public can do. They can't read any data.
 
