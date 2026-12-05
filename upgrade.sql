@@ -169,6 +169,146 @@ grant select on public.student_stats to authenticated;
 alter table public.schools alter column schema_version set default 5;
 update public.schools set schema_version = 5 where schema_version < 5;
 
+-- Version 6: selling to many dojos (subscriptions) and the parents' members page ----------
+
+-- 6a. Subscription status for each dojo. Existing dojos are "comped" (free), e.g. your own.
+alter table public.schools
+  add column if not exists subscription_status text not null default 'trialing',  -- trialing | active | past_due | cancelled
+  add column if not exists trial_ends date not null default (current_date + 14),
+  add column if not exists comped boolean not null default false,
+  add column if not exists stripe_customer text,
+  add column if not exists stripe_subscription text,
+  add column if not exists current_period_end timestamptz;
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schools' and column_name = 'v6_done') then
+    update public.schools set comped = true;            -- dojos that existed before selling started
+    alter table public.schools add column v6_done boolean not null default true;
+  end if;
+end $$;
+
+-- Can the signed-in user's dojo make changes? (free trial, paying, payment retrying, or comped)
+create or replace function public.school_active(p_school uuid default public.my_school()) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.schools s where s.id = p_school and (
+    s.comped or s.subscription_status in ('active', 'past_due')
+    or (s.subscription_status = 'trialing' and s.trial_ends >= current_date)))
+$$;
+revoke all on function public.school_active(uuid) from public, anon;
+grant execute on function public.school_active(uuid) to authenticated;
+
+-- Owners may edit their settings, but never their own subscription fields.
+revoke update on public.schools from authenticated;
+grant update (name, belts, default_fee, payment_details, grading_min_classes, grading_min_months, waiver_text, grading_fee)
+  on public.schools to authenticated;
+drop policy if exists "update own school" on public.schools;
+create policy "update own school" on public.schools for update to authenticated
+  using (id = public.my_school() and public.school_active()) with check (id = public.my_school());
+
+-- 6b. Parent logins: the dojo adds a parent's email to a family (or to one student).
+create table if not exists public.guardians (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  email text not null check (email = lower(trim(email)) and email like '%_@_%'),
+  family_id uuid references public.families(id) on delete cascade,
+  student_id uuid references public.students(id) on delete cascade,
+  last_seen timestamptz,
+  created_at timestamptz not null default now(),
+  check (family_id is not null or student_id is not null)
+);
+create unique index if not exists guardians_unique on public.guardians (school_id, email, family_id, student_id) nulls not distinct;
+create index if not exists guardians_email on public.guardians (email);
+alter table public.guardians enable row level security;
+grant select, insert, update, delete on public.guardians to authenticated;
+
+-- 6c. Everyone reads their own dojo's data; changes need an active subscription.
+do $$ declare t text; begin
+  foreach t in array array['students','classes','attendance','gradings','plans','families','invoices','leads','waivers','guardians'] loop
+    execute format('drop policy if exists "school access" on public.%I', t);
+    execute format('drop policy if exists "school read" on public.%I', t);
+    execute format('drop policy if exists "school insert" on public.%I', t);
+    execute format('drop policy if exists "school update" on public.%I', t);
+    execute format('drop policy if exists "school delete" on public.%I', t);
+    execute format('create policy "school read" on public.%I for select to authenticated using (school_id = public.my_school())', t);
+    execute format('create policy "school insert" on public.%I for insert to authenticated with check (school_id = public.my_school() and public.school_active())', t);
+    execute format('create policy "school update" on public.%I for update to authenticated using (school_id = public.my_school() and public.school_active()) with check (school_id = public.my_school())', t);
+    execute format('create policy "school delete" on public.%I for delete to authenticated using (school_id = public.my_school() and public.school_active())', t);
+  end loop;
+end $$;
+
+-- 6d. What a signed-in parent can see. Only through these functions: parents get no
+-- direct table access, so instructor notes, other families and settings stay private.
+-- The login email must be verified (the emailed code does that).
+create or replace function public.guardian_email() returns text
+language sql stable security definer set search_path = public, auth as $$
+  select lower(u.email) from auth.users u where u.id = auth.uid() and u.email_confirmed_at is not null
+$$;
+
+create or replace function public.guardian_overview() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v_email text := public.guardian_email(); v jsonb;
+begin
+  if v_email is null then return jsonb_build_object('students', '[]'::jsonb, 'invoices', '[]'::jsonb, 'families', '[]'::jsonb); end if;
+  update public.guardians set last_seen = now() where email = v_email;
+  with g as (select * from public.guardians where email = v_email),
+  kids as (
+    select distinct s.* from public.students s join g on g.school_id = s.school_id
+      and (g.student_id = s.id or (g.family_id is not null and s.family_id = g.family_id))
+    where s.active),
+  fams as (select distinct f.* from public.families f join g on g.family_id = f.id)
+  select jsonb_build_object(
+    'students', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', k.id, 'first_name', k.first_name, 'last_name', k.last_name, 'belt', k.belt, 'stripes', k.stripes,
+        'dob', k.dob, 'joined', k.joined, 'phone', k.phone, 'emergency_name', k.emergency_name, 'emergency_phone', k.emergency_phone,
+        'family_id', k.family_id,
+        'school', (select jsonb_build_object('id', sc.id, 'name', sc.name, 'belts', sc.belts, 'grading_min_classes', sc.grading_min_classes,
+                     'grading_min_months', sc.grading_min_months, 'payment_details', sc.payment_details) from public.schools sc where sc.id = k.school_id),
+        'stats', (select to_jsonb(st) from public.student_stats st where st.student_id = k.id),
+        'gradings', coalesce((select jsonb_agg(jsonb_build_object('belt', gr.belt, 'stripes', gr.stripes, 'graded_on', gr.graded_on) order by gr.graded_on desc)
+                     from public.gradings gr where gr.student_id = k.id), '[]'::jsonb),
+        'attendance', coalesce((select jsonb_agg(x order by x->>'class_date' desc) from (
+                     select jsonb_build_object('class_date', a.class_date, 'class', c.name) as x
+                     from public.attendance a join public.classes c on c.id = a.class_id
+                     where a.student_id = k.id order by a.class_date desc limit 20) z), '[]'::jsonb)
+      ) order by k.first_name) from kids k), '[]'::jsonb),
+    'families', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'payer_name', f.payer_name, 'payer_phone', f.payer_phone)) from fams f), '[]'::jsonb),
+    'invoices', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'number', i.number, 'description', i.description, 'amount', i.amount,
+        'issued_on', i.issued_on, 'due_on', i.due_on, 'paid_on', i.paid_on, 'school_id', i.school_id) order by i.issued_on desc, i.number desc)
+      from public.invoices i where i.family_id in (select id from fams) or i.student_id in (select id from kids)), '[]'::jsonb)
+  ) into v;
+  return v;
+end $$;
+
+-- Parents can update phone numbers and emergency contacts, nothing else.
+create or replace function public.guardian_update_contact(p jsonb) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare v_email text := public.guardian_email(); r jsonb;
+begin
+  if v_email is null then raise exception 'Please sign in again'; end if;
+  for r in select * from jsonb_array_elements(coalesce(p->'students', '[]'::jsonb)) loop
+    update public.students s set
+      phone = nullif(left(trim(coalesce(r->>'phone', '')), 40), ''),
+      emergency_name = nullif(left(trim(coalesce(r->>'emergency_name', '')), 100), ''),
+      emergency_phone = nullif(left(trim(coalesce(r->>'emergency_phone', '')), 40), '')
+    where s.id = (r->>'id')::uuid and exists (select 1 from public.guardians g where g.email = v_email and g.school_id = s.school_id
+      and (g.student_id = s.id or (g.family_id is not null and g.family_id = s.family_id)));
+  end loop;
+  for r in select * from jsonb_array_elements(coalesce(p->'families', '[]'::jsonb)) loop
+    update public.families f set payer_phone = nullif(left(trim(coalesce(r->>'payer_phone', '')), 40), '')
+    where f.id = (r->>'id')::uuid and exists (select 1 from public.guardians g where g.email = v_email and g.family_id = f.id);
+  end loop;
+  return true;
+end $$;
+
+revoke all on function public.guardian_email() from public, anon;
+revoke all on function public.guardian_overview() from public, anon;
+revoke all on function public.guardian_update_contact(jsonb) from public, anon;
+grant execute on function public.guardian_email() to authenticated;
+grant execute on function public.guardian_overview() to authenticated;
+grant execute on function public.guardian_update_contact(jsonb) to authenticated;
+
+alter table public.schools alter column schema_version set default 6;
+update public.schools set schema_version = 6 where schema_version < 6;
+
 -- 9. Public forms (no login): trial booking and sign-up -----------------------
 -- These are the ONLY things the public can do. They can't read any data.
 

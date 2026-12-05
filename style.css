@@ -148,3 +148,20 @@ label.inline-check{flex-wrap:nowrap;align-items:flex-start}
 label.inline-check input[type=checkbox]{flex:none}
 label.inline-check.fee{flex-wrap:wrap;align-items:center}
 @media (max-width:480px){.controls{grid-template-columns:1fr;gap:10px}}
+/* version 6: selling + members page */
+.auth .logo{display:block;border-radius:16px;margin-bottom:10px}
+.auth .seg button{flex:1}
+.trialbar{background:#173049;color:#cfe6ff;padding:8px 16px;font-size:14px;text-align:center}
+.trialbar a{color:#fff;font-weight:700}
+.trialbar.warn{background:#4a3a14;color:var(--warn)}
+main.members{max-width:640px;margin:0 auto;padding:16px}
+.members .card h2{font-size:20px}
+.beltline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+.beltchip{display:inline-block;padding:6px 12px;border-radius:8px;background:var(--text);color:var(--bg);font-weight:800}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0 4px}
+.kpis div{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}
+.kpis b{display:block;font-size:18px}
+.kpis span{font-size:13px;color:var(--muted)}
+.kidfs{border:1px solid var(--line);border-radius:10px;padding:10px 12px 0;margin:0 0 12px}
+.kidfs legend{padding:0 6px;font-weight:700}
+.hist .sub{display:block;font-size:13px}

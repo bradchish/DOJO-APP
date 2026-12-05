@@ -152,6 +152,7 @@ function billingRun(students, families, plans) {
 
 // Autopay box for a family or a student who isn't in a family.
 function autopayCard(p, plans) {
+  if (!cfg.MEMBER_AUTOPAY) return "";
   const linked = plans.filter(x => x.stripe_link);
   const tag = { active: `<span class="tag ok">Autopay on</span>`, past_due: `<span class="tag warn">Autopay payment failed</span>`, cancelled: `<span class="tag off">Autopay cancelled</span>` }[p.autopay] || `<span class="tag off">Autopay off</span>`;
   if (p.autopay === "active" || p.autopay === "past_due")
@@ -211,11 +212,11 @@ const isBirthday = (dob, on) => !!dob && dob.slice(5, 10) === on.slice(5, 10);
 const birthdayIn = (dob, within = 7) => { for (let i = 0; i <= within; i++) if (isBirthday(dob, addDays(todayIso(), i))) return i; return -1; };
 
 /* ---------- grading ---------- */
-function gradingProgress(s, st) {
+function gradingProgress(s, st, rules = ctx.school) {
   const since = st?.last_graded || s.joined;
   const classes = st?.classes_since_grading ?? 0;
   const months = Math.floor(daysAgo(since) / 30.44);
-  const needC = ctx.school.grading_min_classes ?? 30, needM = ctx.school.grading_min_months ?? 3;
+  const needC = rules.grading_min_classes ?? 30, needM = rules.grading_min_months ?? 3;
   const ready = classes >= needC && months >= needM;
   const pct = Math.min(1, needC ? classes / needC : 1) * 0.7 + Math.min(1, needM ? months / needM : 1) * 0.3;
   return { since, classes, months, needC, needM, ready, pct };
@@ -454,6 +455,30 @@ async function undoGrading(g, grades, student) {
 /* ---------- state ---------- */
 let sb = null, ctx = null, uid = null;
 const ci = { classId: null, date: null, touched: false };
+const APP = cfg.APP_NAME || "Dojo Tracker";
+const appUrl = () => location.origin + location.pathname;
+
+// Inside the Google Play app we never show prices or subscribe buttons (Play's payments policy:
+// the Android app is "consumption only"; dojos subscribe on the website).
+const IN_ANDROID_APP = (() => {
+  try {
+    if (new URLSearchParams(location.search).get("app") === "android" || document.referrer.startsWith("android-app://")) sessionStorage.setItem("android-app", "1");
+    return sessionStorage.getItem("android-app") === "1";
+  } catch { return false; }
+})();
+const schoolActive = sc => !!sc && (sc.comped || ["active", "past_due"].includes(sc.subscription_status)
+  || (sc.subscription_status === "trialing" && sc.trial_ends >= todayIso()));
+const trialDaysLeft = sc => sc && !sc.comped && sc.subscription_status === "trialing" ? Math.max(0, -daysAgo(sc.trial_ends)) : null;
+
+// Opens Stripe (web only): "checkout" to subscribe, "portal" to manage billing.
+async function openBilling(action) {
+  if (IN_ANDROID_APP) return;
+  const { data, error } = await sb.functions.invoke("billing", { body: { action, return_url: appUrl() + "#/settings" } });
+  let msg = data?.error;
+  if (error) { try { msg = (await error.context.json()).error; } catch { msg = msg || "Billing isn't set up yet. See the launch guide."; } }
+  if (!data?.url) { toast(msg || "Couldn't open billing", true); return; }
+  location.href = data.url;
+}
 
 /* ---------- start ---------- */
 function init() {
@@ -463,7 +488,8 @@ function init() {
     return;
   }
   sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
-  sb.auth.onAuthStateChange((_e, session) => {
+  sb.auth.onAuthStateChange((event, session) => {
+    if (event === "PASSWORD_RECOVERY") { setTimeout(viewNewPassword, 0); return; }
     const id = session?.user?.id || null;
     if (id !== uid) { uid = id; ctx = null; setTimeout(route, 0); }
   });
@@ -473,6 +499,7 @@ function init() {
     const i = e.target.closest('input[type="date"], input[type="time"]');
     if (i && !i.disabled && !i.readOnly && typeof i.showPicker === "function") { try { i.showPicker(); } catch { /* some browsers only allow it on direct taps */ } }
   });
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => { /* optional */ });
   route();
 }
 
@@ -488,26 +515,45 @@ async function route() {
     if (!session) return viewAuth();
     if (!ctx || ctx.uid !== uid) {
       const { data, error } = await sb.from("staff").select("school_id, schools(*)").maybeSingle();
-      if (error) { toast(error.message, true); return viewAuth("Could not load your school. Did you run schema.sql?"); }
-      if (!data || !data.schools) return viewSetup();
-      ctx = { uid, school: data.schools };
+      if (error) { toast(error.message, true); return viewAuth("staff", "Could not load your account. Has the database been set up (schema.sql and upgrade.sql)?"); }
+      if (data && data.schools) ctx = { uid, email: session.user.email, school: data.schools };
+      else {
+        // Not dojo staff: a parent, or someone about to set up a dojo.
+        const pd = await sb.rpc("guardian_overview");
+        if (pd.error) return viewNeedUpgrade();
+        ctx = { uid, email: session.user.email, parent: pd.data };
+      }
     }
-    if ((ctx.school.schema_version || 0) < 5) return viewNeedUpgrade();
     document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());
+    if (ctx.parent) {
+      if (page === "new-dojo") return viewSetup();
+      return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent) : viewWelcome();
+    }
+    if ((ctx.school.schema_version || 0) < 6) return viewNeedUpgrade();
+    if (page === "members") return viewParent(null);
+    if (!schoolActive(ctx.school)) return viewPaywall();
     const area = { student: "students", families: "students", family: "students", grading: "students", leads: "students", lead: "students", invoice: "payments" }[page] || page;
     shell(area);
+    if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ checkin: viewCheckin, students: viewStudents, student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        invoice: () => viewInvoice(id, extra), settings: viewSettings }[page] || viewCheckin)();
   } catch (e) {
     console.error(e);
-    root.innerHTML = `<div class="auth"><h1>Something went wrong</h1><p class="muted">${esc(e.message || e)}</p><p style="margin-top:14px"><button class="btn ghost" onclick="location.reload()">Reload</button></p></div>`;
+    const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
+    root.innerHTML = offline
+      ? `<div class="auth"><h1>You're offline</h1><p class="muted">${esc(APP)} needs an internet connection. Check your Wi-Fi or mobile data, then try again.</p><p style="margin-top:14px"><button class="btn" onclick="location.reload()">Try again</button></p></div>`
+      : `<div class="auth"><h1>Something went wrong</h1><p class="muted">${esc(e.message || e)}</p><p style="margin-top:14px"><button class="btn ghost" onclick="location.reload()">Reload</button></p></div>`;
   }
 }
 
 function shell(active) {
   const tabs = [["checkin","Check-in"],["students","People"],["classes","Classes"],["payments","Payments"],["settings","Settings"]];
-  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong></header>
+  const left = trialDaysLeft(ctx.school);
+  const banner = left == null ? "" : `<div class="trialbar">Free trial: <b>${left} day${left === 1 ? "" : "s"} left</b>${IN_ANDROID_APP ? "" : ` · <a href="#/settings">Subscribe</a>`}</div>`;
+  const pastDue = ctx.school.subscription_status === "past_due" && !ctx.school.comped
+    ? `<div class="trialbar warn">Your last subscription payment didn't go through.${IN_ANDROID_APP ? "" : ` <a href="#/settings">Update billing</a>`}</div>` : "";
+  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong></header>${banner}${pastDue}
     <main id="view"></main>
     <nav class="tabs" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
 }
@@ -520,39 +566,237 @@ function viewNeedUpgrade() {
   document.getElementById("out").onclick = () => sb.auth.signOut();
 }
 
-/* ---------- sign in / set up ---------- */
-function viewAuth(msg) {
-  root.innerHTML = `<div class="auth"><h1>Dojo Tracker</h1><p class="muted" style="margin-bottom:18px">Sign in to manage your school.</p>
-    <form id="f"><label>Email<input type="email" name="email" required autocomplete="email"></label>
-    <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
-    <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="up">Create account</button></div>
-    <p id="msg" style="margin-top:14px;color:#ff8a93;font-weight:700">${esc(msg || "")}</p></form><p class="muted" style="margin-top:24px;font-size:13px">Build 7</p></div>`;
-  const f = document.getElementById("f"), m = document.getElementById("msg");
-  f.onsubmit = guard(async e => {
+/* ---------- sign in ---------- */
+// Two doors: dojo staff (email + password) and parents (emailed 6-digit code, no password).
+function viewAuth(mode, msg) {
+  try { mode = mode || localStorage.getItem("login-mode") || "staff"; } catch { mode = mode || "staff"; }
+  const trialLine = IN_ANDROID_APP ? "" : `<p class="note">${cfg.TRIAL_DAYS || 14} days free, then ${esc(cfg.PRICE_TEXT || "a monthly subscription")}. No card needed to start.</p>`;
+  root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>${esc(APP)}</h1>
+    <div class="seg" role="tablist" style="margin:14px 0 18px">
+      <button type="button" role="tab" data-mode="staff" aria-selected="${mode === "staff"}" class="${mode === "staff" ? "on" : ""}">Dojo staff</button>
+      <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
+    <div id="auth-body"></div>
+    <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 8</p></div>`;
+  const body = document.getElementById("auth-body"), m = document.getElementById("msg");
+  root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
+
+  if (mode === "staff") {
+    body.innerHTML = `<form id="f"><label>Email<input type="email" name="email" required autocomplete="email"></label>
+      <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
+      <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="up">Start a free trial</button></div>
+      <button type="button" class="linkbtn" id="forgot" style="margin-top:12px">Forgot password?</button>${trialLine}</form>`;
+    const f = document.getElementById("f");
+    f.onsubmit = guard(async e => {
+      e.preventDefault(); m.textContent = "";
+      const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
+      if (error) m.textContent = error.message === "Email not confirmed" ? "Please confirm your email first: check your inbox for our link." : error.message;
+      else { ctx = null; await route(); }
+    });
+    document.getElementById("up").onclick = guard(async () => {
+      m.textContent = "";
+      if (!f.reportValidity()) { m.textContent = "Enter your email and choose a password (8+ characters), then tap Start a free trial."; return; }
+      const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value, options: { emailRedirectTo: appUrl() + "#/new-dojo" } });
+      if (error) m.textContent = error.message;
+      else if (!data.session) { m.style.color = "var(--ok)"; m.textContent = `Nearly there! We've emailed ${f.email.value.trim()} a link. Tap it to confirm your email, then you'll name your dojo.`; }
+      else { ctx = null; location.hash = "#/new-dojo"; await route(); }
+    });
+    document.getElementById("forgot").onclick = guard(async () => {
+      const email = f.email.value.trim();
+      if (!email) { m.textContent = "Type your email above first, then tap Forgot password."; return; }
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: appUrl() });
+      m.style.color = error ? "" : "var(--ok)";
+      m.textContent = error ? error.message : `If ${email} has an account, we've emailed a link to set a new password.`;
+    });
+  } else {
+    body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance and invoices. Use the email address your dojo has on file. No password needed.</p>
+      <form id="pf"><label>Your email<input type="email" name="email" required autocomplete="email"></label>
+      <button class="btn" type="submit">Email me a code</button></form>
+      <form id="cf" hidden><label>6-digit code from your email<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10"></label>
+      <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="again">Use a different email</button></div></form>`;
+    const pf = document.getElementById("pf"), cf = document.getElementById("cf");
+    let email = "";
+    pf.onsubmit = guard(async e => {
+      e.preventDefault(); m.textContent = "";
+      email = pf.email.value.trim().toLowerCase();
+      const btn = pf.querySelector("button"); btn.disabled = true;
+      const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+      btn.disabled = false;
+      if (error) { m.textContent = error.message; return; }
+      pf.hidden = true; cf.hidden = false; cf.code.focus();
+      m.style.color = "var(--ok)"; m.textContent = `We've emailed a code to ${email}. It can take a minute; check your spam folder too.`;
+    });
+    cf.onsubmit = guard(async e => {
+      e.preventDefault(); m.style.color = ""; m.textContent = "";
+      const { error } = await sb.auth.verifyOtp({ email, token: cf.code.value.trim(), type: "email" });
+      if (error) m.textContent = "That code didn't work. Check it, or ask for a new one.";
+      else { ctx = null; await route(); }
+    });
+    document.getElementById("again").onclick = () => viewAuth("parent");
+  }
+}
+
+function viewNewPassword() {
+  root.innerHTML = `<div class="auth"><h1>Choose a new password</h1>
+    <form id="f"><label>New password<input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+    <button class="btn" type="submit">Save password</button></form><p id="msg" class="form-msg"></p></div>`;
+  document.getElementById("f").onsubmit = guard(async e => {
     e.preventDefault();
-    const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
-    if (error) m.textContent = error.message;
-    else { m.textContent = "Signed in. Loading…"; await route(); }
-  });
-  document.getElementById("up").onclick = guard(async () => {
-    if (!f.reportValidity()) return;
-    const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value });
-    if (error) m.textContent = error.message;
-    else if (!data.session) m.textContent = "Account created, but Supabase still wants email confirmation. Turn off Confirm email in Supabase, delete this user, and try again.";
-    else { m.textContent = "Account created. Loading…"; await route(); }
+    const { error } = await sb.auth.updateUser({ password: e.target.password.value });
+    if (error) { document.getElementById("msg").textContent = error.message; return; }
+    toast("Password updated"); ctx = null; location.hash = "#/checkin"; route();
   });
 }
 
+// Signed in, but not dojo staff and no children linked yet.
+function viewWelcome() {
+  root.innerHTML = `<div class="auth"><h1>Welcome</h1><p class="muted">Signed in as <b>${esc(ctx.email)}</b>.</p>
+    <div class="card" style="margin-top:18px"><h3 style="margin-top:0">Are you a parent?</h3>
+      <p class="note">We couldn't find any students linked to this email yet. Ask your dojo to add <b>${esc(ctx.email)}</b> under Parent access, then tap Check again.</p>
+      <div class="actions"><button class="btn" id="again">Check again</button></div></div>
+    <div class="card"><h3 style="margin-top:0">Do you run a dojo?</h3>
+      <p class="note">Set up your dojo to manage students, classes, gradings and payments.${IN_ANDROID_APP ? "" : ` ${cfg.TRIAL_DAYS || 14} days free.`}</p>
+      <a class="btn ghost" href="#/new-dojo">Set up my dojo</a></div>
+    <button class="btn ghost" id="out">Sign out</button></div>`;
+  document.getElementById("again").onclick = () => { ctx = null; route(); };
+  document.getElementById("out").onclick = () => sb.auth.signOut();
+}
+
 function viewSetup() {
-  root.innerHTML = `<div class="auth"><h1>Name your school</h1><p class="muted" style="margin-bottom:18px">You can change this later in Settings.</p>
-    <form id="f"><label>School name<input name="name" required maxlength="100" placeholder="e.g. Northside Martial Arts"></label>
-    <button class="btn" type="submit">Create school</button> <button class="btn ghost" type="button" id="out">Sign out</button></form></div>`;
+  root.innerHTML = `<div class="auth"><h1>Name your dojo</h1><p class="muted" style="margin-bottom:18px">You can change this later in Settings.${IN_ANDROID_APP ? "" : ` Your ${cfg.TRIAL_DAYS || 14}-day free trial starts now.`}</p>
+    <form id="f"><label>Dojo name<input name="name" required maxlength="100" placeholder="e.g. Northside Martial Arts"></label>
+    <button class="btn" type="submit">Create my dojo</button> <button class="btn ghost" type="button" id="out">Sign out</button></form></div>`;
   document.getElementById("f").onsubmit = guard(async e => {
     e.preventDefault();
     await q(sb.rpc("create_school", { school_name: e.target.name.value }));
-    ctx = null; route();
+    ctx = null; location.hash = "#/classes"; toast("Welcome! Start by adding your weekly classes."); route();
   });
   document.getElementById("out").onclick = () => sb.auth.signOut();
+}
+
+// Trial over or subscription cancelled: data is kept (and readable), changes are paused.
+function viewPaywall() {
+  const sc = ctx.school, ended = sc.subscription_status === "trialing" ? "Your free trial has ended." : "Your subscription isn't active.";
+  root.innerHTML = `<div class="auth"><h1>${esc(sc.name)}</h1>
+    ${IN_ANDROID_APP
+      ? `<p class="muted">This dojo's account isn't active at the moment. Your data is safe.</p>`
+      : `<p class="muted">${ended} Subscribe for ${esc(cfg.PRICE_TEXT || "a monthly fee")} to keep using ${esc(APP)}. Your students, attendance and payments are all safe; nothing has been deleted.</p>
+         <div class="actions" style="margin-top:16px"><button class="btn" id="sub">Subscribe</button>${sc.stripe_customer ? `<button class="btn ghost" id="portal">Manage billing</button>` : ""}</div>`}
+    <div class="actions" style="margin-top:12px"><button class="btn ghost" id="out">Sign out</button></div>
+    ${cfg.SUPPORT_EMAIL ? `<p class="note" style="margin-top:18px">Questions? <a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">${esc(cfg.SUPPORT_EMAIL)}</a></p>` : ""}</div>`;
+  const sub = document.getElementById("sub"), portal = document.getElementById("portal");
+  if (sub) sub.onclick = guard(() => openBilling("checkout"));
+  if (portal) portal.onclick = guard(() => openBilling("portal"));
+  document.getElementById("out").onclick = () => sb.auth.signOut();
+}
+
+function subscriptionSummary(sc) {
+  if (sc.comped) return `<p>Free account: no subscription needed.</p>`;
+  const left = trialDaysLeft(sc), st = sc.subscription_status;
+  const line = st === "trialing" ? `Free trial: <b>${left} day${left === 1 ? "" : "s"} left</b> (ends ${fmtDate(sc.trial_ends)}).`
+    : st === "active" ? `Subscription active${sc.current_period_end ? `, renews ${fmtDate(sc.current_period_end)}` : ""}.`
+    : st === "past_due" ? `<span style="color:var(--warn)">Your last payment didn't go through. Stripe will retry; please check your card.</span>`
+    : `Subscription cancelled.`;
+  if (IN_ANDROID_APP) return `<p>${line}</p>`;
+  const buttons = (st === "trialing" || st === "cancelled" ? `<button class="btn small" id="sub-go">Subscribe: ${esc(cfg.PRICE_TEXT || "monthly")}</button>` : "")
+    + (sc.stripe_customer ? `<button class="btn ghost small" id="sub-portal">Manage billing &amp; invoices</button>` : "");
+  return `<p>${line}</p>${buttons ? `<div class="actions" style="margin-top:10px">${buttons}</div>` : ""}`;
+}
+
+/* ---------- members page (parents) ---------- */
+// data = guardian_overview() result. Staff can preview it at #/members (shows families linked to their own login email).
+async function viewParent(data) {
+  if (!data) { root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`; data = await q(sb.rpc("guardian_overview")); }
+  const kids = data.students || [], invs = data.invoices || [], fams = data.families || [];
+  const schools = [...new Map(kids.map(k => [k.school.id, k.school])).values()];
+  const schoolName = schools.map(x => x.name).join(" & ") || APP;
+  const unpaid = invs.filter(i => !i.paid_on), owing = sum(unpaid);
+  const pay = schools.find(x => x.payment_details)?.payment_details;
+  const isStaff = !!ctx.school;
+  const card = k => {
+    const g = gradingProgress(k, k.stats || {}, k.school), belts = k.school.belts || [];
+    const i = belts.indexOf(k.belt), next = i >= 0 && i < belts.length - 1 ? belts[i + 1] : null;
+    const att = k.attendance || [], st = k.stats || {};
+    return `<section class="card kid">
+      <h2 style="margin-bottom:2px">${esc(fullName(k))}</h2>
+      <p class="stat">${k.dob ? `Age ${ageOn(k.dob)}${isBirthday(k.dob, todayIso()) ? " 🎂 Happy birthday!" : ""} · ` : ""}Training since ${fmtDate(k.joined)}</p>
+      <div class="beltline"><span class="beltchip">${esc(beltText(k))}</span>${next ? `<span class="muted">next: ${esc(next)}</span>` : ""}${g.ready ? ` <span class="tag ok">Ready for grading</span>` : ""}</div>
+      ${next ? `<p class="stat" style="margin-top:10px">Towards next grading: <b>${g.classes}</b> of ${g.needC} classes · <b>${g.months}</b> of ${g.needM} months</p>
+      <span class="meter" aria-hidden="true"><span style="width:${Math.round(g.pct * 100)}%"></span></span>` : ""}
+      <div class="kpis"><div><b>${st.total_classes || 0}</b><span>${st.total_classes === 1 ? "class" : "classes"}</span></div><div><b>${fmtHours(st.minutes_trained || 0)}</b><span>training</span></div>
+        <div><b>${st.last_seen ? (daysAgo(st.last_seen) === 0 ? "Today" : fmtDate(st.last_seen).replace(/, \d{4}$/, "")) : "–"}</b><span>last class</span></div></div>
+      ${(k.gradings || []).length ? `<h3>Gradings</h3>${k.gradings.map(x => `<div class="hist"><span>${esc(x.belt)}${x.stripes ? ` (${x.stripes} stripe${x.stripes > 1 ? "s" : ""})` : ""}</span><span class="muted">${fmtDate(x.graded_on)}</span></div>`).join("")}` : ""}
+      ${att.length ? `<h3>Recent classes</h3>${att.slice(0, 5).map(a => `<div class="hist"><span>${esc(a.class)}</span><span class="muted">${fmtDate(a.class_date)}</span></div>`).join("")}
+        ${att.length > 5 ? `<details><summary class="note">Show more</summary>${att.slice(5).map(a => `<div class="hist"><span>${esc(a.class)}</span><span class="muted">${fmtDate(a.class_date)}</span></div>`).join("")}</details>` : ""}` : ""}
+    </section>`;
+  };
+  root.innerHTML = `<header class="top"><strong>${esc(schoolName)}</strong></header>
+    <main class="members">
+      ${isStaff ? `<p class="note" style="margin:0 0 12px">Preview of the members page for <b>${esc(ctx.email)}</b>. <a href="#/settings">Back to ${esc(ctx.school.name)}</a></p>` : ""}
+      ${!kids.length && !invs.length ? `<div class="empty"><h2>Nothing linked yet</h2><p>${isStaff ? "Add your own email under Parent access on a family to preview what parents see." : "Ask your dojo to add this email."}</p></div>` : ""}
+      ${kids.map(card).join("")}
+      ${invs.length ? `<section class="card"><h2>Payments</h2>
+        <p class="stat">${owing ? `Owing <b>${money(owing)}</b>` : "All paid up. Thank you!"}</p>
+        ${invs.slice(0, 12).map(i => `<div class="hist"><span>${esc(i.description)} ${statusTag(i)}<span class="sub muted">${invNo(i)}${i.paid_on ? " · paid " + fmtDate(i.paid_on) : ""}</span></span><strong>${money(i.amount)}</strong></div>`).join("")}
+        ${owing && pay ? `<h3>How to pay</h3><p style="white-space:pre-line">${esc(pay)}</p><p class="note">Please use the invoice number (e.g. ${invNo(unpaid[0])}) as your payment reference.</p>` : ""}</section>` : ""}
+      ${kids.length ? `<section class="card"><h2>Contact details</h2><p class="note" style="margin-top:0">Keep these up to date so the dojo can reach you.</p>
+        <form id="contact" style="margin-top:12px">
+          ${fams.map(f => `<label>${esc(f.payer_name || "Parent")} phone<input type="tel" data-fam="${f.id}" name="payer_phone" value="${esc(f.payer_phone)}" maxlength="40"></label>`).join("")}
+          ${kids.map(k => `<fieldset class="kidfs"><legend>${esc(k.first_name)}</legend>
+            ${k.family_id ? "" : `<label>Mobile<input type="tel" data-kid="${k.id}" name="phone" value="${esc(k.phone)}" maxlength="40"></label>`}
+            <div class="grid2"><label>Emergency contact<input data-kid="${k.id}" name="emergency_name" value="${esc(k.emergency_name)}" maxlength="100"></label>
+            <label>Emergency phone<input type="tel" data-kid="${k.id}" name="emergency_phone" value="${esc(k.emergency_phone)}" maxlength="40"></label></div></fieldset>`).join("")}
+          <button class="btn" type="submit">Save details</button></form></section>` : ""}
+      <div class="actions" style="margin:8px 0 30px"><button class="btn ghost" id="out">Sign out</button></div>
+    </main>`;
+  document.getElementById("out").onclick = () => sb.auth.signOut();
+  const form = document.getElementById("contact");
+  if (form) form.onsubmit = guard(async e => {
+    e.preventDefault();
+    const students = kids.map(k => {
+      const get = n => form.querySelector(`[data-kid="${k.id}"][name="${n}"]`);
+      return { id: k.id, phone: get("phone") ? get("phone").value : k.phone, emergency_name: get("emergency_name").value, emergency_phone: get("emergency_phone").value };
+    });
+    const families = fams.map(f => ({ id: f.id, payer_phone: form.querySelector(`[data-fam="${f.id}"]`).value }));
+    await q(sb.rpc("guardian_update_contact", { p: { students, families } }));
+    toast("Details saved. Thank you!");
+  });
+}
+
+/* ---------- parent access (operator side) ---------- */
+// A box on family and student pages: which parent emails can log in to see these students.
+function parentAccessBox() {
+  return `<h3>Parent access</h3><div class="card" id="pa"><p class="muted">Loading…</p></div>`;
+}
+async function bindParentAccess({ familyId = null, studentId = null, defaultEmail = "", names = [] }) {
+  const box = document.getElementById("pa"); if (!box) return;
+  const col = familyId ? "family_id" : "student_id", val = familyId || studentId;
+  const rows = await q(sb.from("guardians").select("*").eq(col, val).order("created_at"));
+  const who = names.length ? names.join(" and ") : "your child";
+  const instructions = email => mailHref(email, `See ${who}'s progress at ${ctx.school.name}`, [
+    "Hi,", "",
+    `You can now see ${who}'s belt progress, attendance and invoices at ${ctx.school.name} online.`, "",
+    `1. Open ${appUrl()}${cfg.ANDROID_APP_URL ? ` (on Android you can also install the ${APP} app: ${cfg.ANDROID_APP_URL})` : ""}`,
+    `2. Tap "Parents" and enter this email address: ${email}`,
+    "3. We'll email you a 6-digit code to sign in. No password needed.", "",
+    "Thanks,", ctx.school.name].join("\r\n"));
+  const suggest = defaultEmail && !rows.some(r => r.email === defaultEmail.toLowerCase()) ? defaultEmail : "";
+  box.innerHTML = `<p class="note" style="margin-top:0">Parents added here can sign in to the members page to see ${esc(who)}'s progress, attendance and invoices, and update contact details. They can't see anyone else or your notes.</p>
+    ${rows.map(r => `<div class="hist"><span>${esc(r.email)}<span class="sub muted">${r.last_seen ? "Last visit " + fmtDate(r.last_seen) : "Not signed in yet"}</span></span>
+      <span><a class="btn ghost small" href="${esc(instructions(r.email))}">Send login steps</a><button type="button" class="btn ghost small" data-rmg="${r.id}">Remove</button></span></div>`).join("") || ""}
+    <form id="pa-add" class="bar" style="margin-top:12px"><input type="email" name="email" required placeholder="parent@email.com" aria-label="Parent email" value="${esc(suggest)}" style="margin-top:0"><button class="btn small" type="submit">Give access</button></form>`;
+  box.querySelector("#pa-add").onsubmit = guard(async e => {
+    e.preventDefault();
+    const email = e.target.email.value.trim().toLowerCase();
+    await q(sb.from("guardians").insert({ email, family_id: familyId, student_id: familyId ? null : studentId }));
+    toast("Access added. Now tap Send login steps."); bindParentAccess({ familyId, studentId, defaultEmail, names });
+  });
+  box.onclick = guard(async e => {
+    const b = e.target.closest("[data-rmg]"); if (!b) return;
+    if (!confirm("Remove this parent's access? They won't be able to see the members page any more.")) return;
+    await q(sb.from("guardians").delete().eq("id", b.dataset.rmg));
+    toast("Access removed"); bindParentAccess({ familyId, studentId, defaultEmail, names });
+  });
 }
 
 /* ---------- check-in ---------- */
@@ -831,6 +1075,7 @@ async function viewStudent(id, leadId) {
       ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
       <a class="btn small" href="#/invoice/new/${fam ? "f_" + fam.id : "s_" + s.id}" style="margin-top:12px">New invoice</a></div>
     ${fam ? "" : autopayCard({ kind: "s", id: s.id, autopay: s.autopay, email: s.email, first_name: s.first_name, plan_id: s.plan_id }, plans)}
+    ${fam ? `<h3>Parent access</h3><div class="card"><p class="note" style="margin:0">Parents get access through the <a href="#/family/${fam.id}">${esc(fam.name)}</a> page.</p></div>` : parentAccessBox()}
     ${waivers.length ? `<h3>Waiver</h3><div class="card">${waivers.map(w => `<p>Signed by <b>${esc(w.signed_name)}</b> on ${fmtDate(w.signed_at)}</p>
       <img class="sig" src="${esc(w.signature)}" alt="Signature of ${esc(w.signed_name)}">
       <details><summary class="note">Waiver text they agreed to</summary><p class="note" style="white-space:pre-line">${esc(w.waiver_text)}</p></details>`).join("<hr>")}</div>` : ""}
@@ -865,6 +1110,7 @@ async function viewStudent(id, leadId) {
   });
   if (isNew) return;
   bindAutopay({ kind: "s", id: s.id, email: s.email, first_name: s.first_name }, plans);
+  if (!fam) bindParentAccess({ studentId: s.id, defaultEmail: s.email || "", names: [s.first_name] });
   v.querySelectorAll("[data-ungrade]").forEach(b => b.onclick = guard(() => undoGrading(grades.find(g => g.id === b.dataset.ungrade), grades, s)));
   const more = document.getElementById("att-show");
   if (more) more.onclick = () => { document.getElementById("att-more").hidden = false; more.remove(); };
@@ -959,10 +1205,12 @@ async function viewFamily(id) {
       ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
       <a class="btn small" href="#/invoice/new/f_${f.id}" style="margin-top:12px">New invoice</a></div>
     ${autopayCard({ kind: "f", id: f.id, autopay: f.autopay, email: f.payer_email, first_name: firstWord(f.payer_name || f.name), plan_id: f.plan_id }, plans)}
+    ${parentAccessBox()}
     <h3>Manage</h3>
     <button class="btn danger" id="del">Delete family</button>`;
 
   bindAutopay({ kind: "f", id: f.id, email: f.payer_email, first_name: firstWord(f.payer_name || f.name) }, plans);
+  bindParentAccess({ familyId: f.id, defaultEmail: f.payer_email || "", names: members.filter(m => m.active).map(m => m.first_name) });
   document.getElementById("ff").onsubmit = guard(async e => {
     e.preventDefault(); const x = e.target;
     await q(sb.from("families").update({ name: x.name.value.trim(), payer_name: nullIfEmpty(x.payer_name.value), payer_email: nullIfEmpty(x.payer_email.value),
@@ -1467,7 +1715,15 @@ async function viewSettings() {
     <h3>Back up your data</h3>
     <div class="card"><p class="muted" style="margin-bottom:12px">Download spreadsheets you can open in Excel or Google Sheets. Do this regularly.</p>
       <div class="actions"><button class="btn ghost" id="ex-s">Students</button><button class="btn ghost" id="ex-a">Attendance</button><button class="btn ghost" id="ex-p">Payments</button><button class="btn ghost" id="ex-l">Leads</button></div></div>
-    <h3>Account</h3><button class="btn ghost" id="out">Sign out</button>`;
+    <h3>Members page for parents</h3>
+    <div class="card"><p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with an emailed code. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
+      <div class="actions"><button class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div></div>
+    <h3>Subscription</h3>
+    <div class="card" id="subcard">${subscriptionSummary(school)}</div>
+    <h3>Account</h3><p class="note" style="margin-top:0">Signed in as ${esc(ctx.email || "")}</p><button class="btn ghost" id="out">Sign out</button>`;
+  const subBtn = document.getElementById("sub-go"), portalBtn = document.getElementById("sub-portal");
+  if (subBtn) subBtn.onclick = guard(() => openBilling("checkout"));
+  if (portalBtn) portalBtn.onclick = guard(() => openBilling("portal"));
 
   document.getElementById("sf").onsubmit = guard(async e => {
     e.preventDefault(); const f = e.target;
@@ -1482,7 +1738,7 @@ async function viewSettings() {
   });
   v.querySelectorAll("form[data-plan]").forEach(f => f.onsubmit = guard(async e => {
     e.preventDefault();
-    const link = nullIfEmpty(f.stripe_link.value);
+    const link = f.stripe_link ? nullIfEmpty(f.stripe_link.value) : (plans.find(x => x.id === f.dataset.plan)?.stripe_link ?? null);
     if (link && !/^https:\/\/(buy\.stripe\.com|checkout\.stripe\.com)\//.test(link)) { toast("That doesn't look like a Stripe payment link (https://buy.stripe.com/…)", true); return; }
     const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link };
     if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
@@ -1525,7 +1781,7 @@ function planFields(p) {
   return `<div class="grid2"><label>Name<input name="pname" required maxlength="60" value="${esc(p.name)}" placeholder="e.g. Kids 2x week"></label>
     <label>Amount per invoice<input name="amount" type="number" min="0" step="0.01" required value="${p.amount ?? ""}"></label></div>
     <label><input type="checkbox" name="per_family" ${p.per_family ? "checked" : ""}>One price covers the whole family</label>
-    <label>Stripe payment link for autopay (optional)<input name="stripe_link" type="url" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/…"></label>`;
+    ${cfg.MEMBER_AUTOPAY ? `<label>Stripe payment link for autopay (optional)<input name="stripe_link" type="url" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/…"></label>` : ""}`;
 }
 
 function download(name, cols, rows) {

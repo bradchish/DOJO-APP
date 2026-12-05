@@ -1,7 +1,8 @@
 {
-  "name": "Dojo Tracker",
-  "short_name": "Dojo",
-  "description": "Check-in, students, grading and payments for your dojo",
+  "name": "KyuConnect",
+  "short_name": "KyuConnect",
+  "description": "Check-in, students, gradings, payments and a members page for martial arts dojos",
+  "id": "./",
   "start_url": "./#/checkin",
   "scope": "./",
   "display": "standalone",
