@@ -31,7 +31,7 @@ async function q(promise) {
   if (error) { toast(error.message, true); throw error; }
   return data;
 }
-const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { console.error(e); } };
+const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { console.error(e); toast("Error: " + (e && e.message ? e.message : e), true); } };
 
 /* ---------- state ---------- */
 let sb = null, ctx = null, uid = null;
@@ -47,7 +47,7 @@ function init() {
   sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
   sb.auth.onAuthStateChange((_e, session) => {
     const id = session?.user?.id || null;
-    if (id !== uid) { uid = id; ctx = null; route(); }
+    if (id !== uid) { uid = id; ctx = null; setTimeout(route, 0); }
   });
   window.addEventListener("hashchange", route);
   route();
@@ -67,7 +67,10 @@ async function route() {
     const [page, id] = (location.hash || "#/checkin").slice(2).split("/");
     shell(page === "student" ? "students" : page);
     ({ checkin: viewCheckin, students: viewStudents, student: () => viewStudent(id), classes: viewClasses, settings: viewSettings }[page] || viewCheckin)();
-  } catch (e) { console.error(e); }
+  } catch (e) {
+    console.error(e);
+    root.innerHTML = `<div class="auth"><h1>Something went wrong</h1><p class="muted">${esc(e.message || e)}</p><p style="margin-top:14px"><button class="btn ghost" onclick="location.reload()">Reload</button></p></div>`;
+  }
 }
 
 function shell(active) {
@@ -83,18 +86,20 @@ function viewAuth(msg) {
     <form id="f"><label>Email<input type="email" name="email" required autocomplete="email"></label>
     <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
     <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="up">Create account</button></div>
-    <p id="msg" class="muted" style="margin-top:14px">${esc(msg || "")}</p></form></div>`;
+    <p id="msg" style="margin-top:14px;color:#ff8a93;font-weight:700">${esc(msg || "")}</p></form><p class="muted" style="margin-top:24px;font-size:13px">Build 3</p></div>`;
   const f = document.getElementById("f"), m = document.getElementById("msg");
   f.onsubmit = guard(async e => {
     e.preventDefault();
     const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
     if (error) m.textContent = error.message;
+    else { m.textContent = "Signed in. Loading…"; await route(); }
   });
   document.getElementById("up").onclick = guard(async () => {
     if (!f.reportValidity()) return;
     const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value });
     if (error) m.textContent = error.message;
-    else if (!data.session) m.textContent = "Account created. Check your email to confirm it, then sign in.";
+    else if (!data.session) m.textContent = "Account created, but Supabase still wants email confirmation. Turn off Confirm email in Supabase, delete this user, and try again.";
+    else { m.textContent = "Account created. Loading…"; await route(); }
   });
 }
 
