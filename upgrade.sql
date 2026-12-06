@@ -309,6 +309,12 @@ grant execute on function public.guardian_update_contact(jsonb) to authenticated
 alter table public.schools alter column schema_version set default 6;
 update public.schools set schema_version = 6 where schema_version < 6;
 
+-- The billing functions use Supabase's server role; newer projects don't grant it table access automatically.
+grant usage on schema public to service_role;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+grant execute on all functions in schema public to service_role;
+
 -- 9. Public forms (no login): trial booking and sign-up -----------------------
 -- These are the ONLY things the public can do. They can't read any data.
 
