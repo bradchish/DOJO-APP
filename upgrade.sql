@@ -215,7 +215,7 @@ create table if not exists public.guardians (
   created_at timestamptz not null default now(),
   check (family_id is not null or student_id is not null)
 );
-create unique index if not exists guardians_unique on public.guardians (school_id, email, family_id, student_id) nulls not distinct;
+-- (unique index for guardians is created in version 7 below)
 create index if not exists guardians_email on public.guardians (email);
 alter table public.guardians enable row level security;
 grant select, insert, update, delete on public.guardians to authenticated;
@@ -308,6 +308,175 @@ grant execute on function public.guardian_update_contact(jsonb) to authenticated
 
 alter table public.schools alter column schema_version set default 6;
 update public.schools set schema_version = 6 where schema_version < 6;
+
+-- Version 7: online membership forms, and parent sign-in by mobile number ------------------
+
+-- 7a. Parents can be linked by email, mobile, or both. Mobiles are stored as digits, e.g. 61412345678.
+alter table public.guardians alter column email drop not null;
+alter table public.guardians add column if not exists phone text check (phone is null or phone ~ '^[0-9]{8,15}$');
+alter table public.guardians drop constraint if exists guardians_contact;
+alter table public.guardians add constraint guardians_contact check (email is not null or phone is not null);
+drop index if exists public.guardians_unique;
+create unique index if not exists guardians_unique2 on public.guardians (school_id, email, phone, family_id, student_id) nulls not distinct;
+create index if not exists guardians_phone on public.guardians (phone);
+
+-- The signed-in user's verified email and verified mobile (either may be null).
+create or replace function public.guardian_phone() returns text
+language sql stable security definer set search_path = public, auth as $$
+  select nullif(regexp_replace(coalesce(u.phone, ''), '[^0-9]', '', 'g'), '') from auth.users u
+  where u.id = auth.uid() and u.phone_confirmed_at is not null
+$$;
+-- Is this guardians row the signed-in parent?
+create or replace function public.is_me(g public.guardians) returns boolean
+language sql stable security definer set search_path = public as $$
+  select (g.email is not null and g.email = public.guardian_email()) or (g.phone is not null and g.phone = public.guardian_phone())
+$$;
+
+-- 7b. Forms a dojo builds (fields stored as a list), and each copy sent to a student.
+create table if not exists public.forms (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  title text not null,
+  intro text,
+  fields jsonb not null default '[]'::jsonb,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.form_requests (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  form_id uuid references public.forms(id) on delete set null,
+  student_id uuid not null references public.students(id) on delete cascade,
+  token uuid not null unique default gen_random_uuid(),   -- the secret part of the parent's link
+  title text not null,
+  form_snapshot jsonb not null,                           -- the form as it was when sent
+  sent_at timestamptz,
+  completed_at timestamptz,
+  answers jsonb,
+  signed_name text,
+  signature text,
+  created_at timestamptz not null default now()
+);
+create index if not exists form_requests_student on public.form_requests (student_id, created_at desc);
+create index if not exists form_requests_form on public.form_requests (form_id);
+alter table public.forms enable row level security;
+alter table public.form_requests enable row level security;
+grant select, insert, update, delete on public.forms, public.form_requests to authenticated;
+do $$ declare t text; begin
+  foreach t in array array['forms','form_requests'] loop
+    execute format('drop policy if exists "school read" on public.%I', t);
+    execute format('drop policy if exists "school insert" on public.%I', t);
+    execute format('drop policy if exists "school update" on public.%I', t);
+    execute format('drop policy if exists "school delete" on public.%I', t);
+    execute format('create policy "school read" on public.%I for select to authenticated using (school_id = public.my_school())', t);
+    execute format('create policy "school insert" on public.%I for insert to authenticated with check (school_id = public.my_school() and public.school_active())', t);
+    execute format('create policy "school update" on public.%I for update to authenticated using (school_id = public.my_school() and public.school_active()) with check (school_id = public.my_school())', t);
+    execute format('create policy "school delete" on public.%I for delete to authenticated using (school_id = public.my_school() and public.school_active())', t);
+  end loop;
+end $$;
+
+-- 7c. Filling in a form from the emailed/texted link (no login; the link's token is the key).
+create or replace function public.get_form_request(p_token uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('title', r.title, 'form', r.form_snapshot, 'completed_at', r.completed_at,
+    'school', sc.name, 'student', jsonb_build_object('first_name', s.first_name, 'last_name', s.last_name))
+  from public.form_requests r join public.students s on s.id = r.student_id join public.schools sc on sc.id = r.school_id
+  where r.token = p_token
+$$;
+
+create or replace function public.submit_form_request(p_token uuid, p jsonb) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare r public.form_requests%rowtype; v_sig text := p->>'signature'; v_name text := left(trim(coalesce(p->>'signed_name', '')), 100);
+  needs_sig boolean;
+begin
+  select * into r from public.form_requests where token = p_token for update;
+  if not found then raise exception 'This form link is not valid'; end if;
+  if r.completed_at is not null then raise exception 'This form has already been filled in'; end if;
+  if jsonb_typeof(p->'answers') <> 'object' or length((p->'answers')::text) > 60000 then raise exception 'Answers are missing or too long'; end if;
+  needs_sig := exists (select 1 from jsonb_array_elements(r.form_snapshot->'fields') f where f->>'type' = 'signature');
+  if needs_sig then
+    if v_name = '' then raise exception 'Please type your full name'; end if;
+    if v_sig is null or v_sig not like 'data:image/png;base64,%' or length(v_sig) > 300000 then raise exception 'Please sign in the box'; end if;
+  else v_sig := null;
+  end if;
+  update public.form_requests set answers = p->'answers', signed_name = nullif(v_name, ''), signature = v_sig, completed_at = now()
+  where id = r.id;
+  return true;
+end $$;
+
+revoke all on function public.get_form_request(uuid) from public;
+revoke all on function public.submit_form_request(uuid, jsonb) from public;
+grant execute on function public.get_form_request(uuid) to anon, authenticated;
+grant execute on function public.submit_form_request(uuid, jsonb) to anon, authenticated;
+revoke all on function public.guardian_phone() from public, anon;
+revoke all on function public.is_me(public.guardians) from public, anon;
+grant execute on function public.guardian_phone() to authenticated;
+grant execute on function public.is_me(public.guardians) to authenticated;
+
+-- 7d. Parents' members page and contact updates now match by email OR mobile, and list forms to fill in.
+create or replace function public.guardian_overview() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v_email text := public.guardian_email(); v_phone text := public.guardian_phone(); v jsonb;
+begin
+  if v_email is null and v_phone is null then
+    return jsonb_build_object('students', '[]'::jsonb, 'invoices', '[]'::jsonb, 'families', '[]'::jsonb, 'forms', '[]'::jsonb);
+  end if;
+  update public.guardians g set last_seen = now() where public.is_me(g);
+  with g as (select * from public.guardians gg where public.is_me(gg)),
+  kids as (
+    select distinct s.* from public.students s join g on g.school_id = s.school_id
+      and (g.student_id = s.id or (g.family_id is not null and s.family_id = g.family_id))
+    where s.active),
+  fams as (select distinct f.* from public.families f join g on g.family_id = f.id)
+  select jsonb_build_object(
+    'students', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', k.id, 'first_name', k.first_name, 'last_name', k.last_name, 'belt', k.belt, 'stripes', k.stripes,
+        'dob', k.dob, 'joined', k.joined, 'phone', k.phone, 'emergency_name', k.emergency_name, 'emergency_phone', k.emergency_phone,
+        'family_id', k.family_id,
+        'school', (select jsonb_build_object('id', sc.id, 'name', sc.name, 'belts', sc.belts, 'grading_min_classes', sc.grading_min_classes,
+                     'grading_min_months', sc.grading_min_months, 'payment_details', sc.payment_details) from public.schools sc where sc.id = k.school_id),
+        'stats', (select to_jsonb(st) from public.student_stats st where st.student_id = k.id),
+        'gradings', coalesce((select jsonb_agg(jsonb_build_object('belt', gr.belt, 'stripes', gr.stripes, 'graded_on', gr.graded_on) order by gr.graded_on desc)
+                     from public.gradings gr where gr.student_id = k.id), '[]'::jsonb),
+        'attendance', coalesce((select jsonb_agg(x order by x->>'class_date' desc) from (
+                     select jsonb_build_object('class_date', a.class_date, 'class', c.name) as x
+                     from public.attendance a join public.classes c on c.id = a.class_id
+                     where a.student_id = k.id order by a.class_date desc limit 20) z), '[]'::jsonb)
+      ) order by k.first_name) from kids k), '[]'::jsonb),
+    'families', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'payer_name', f.payer_name, 'payer_phone', f.payer_phone)) from fams f), '[]'::jsonb),
+    'invoices', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'number', i.number, 'description', i.description, 'amount', i.amount,
+        'issued_on', i.issued_on, 'due_on', i.due_on, 'paid_on', i.paid_on, 'school_id', i.school_id) order by i.issued_on desc, i.number desc)
+      from public.invoices i where i.family_id in (select id from fams) or i.student_id in (select id from kids)), '[]'::jsonb),
+    'forms', coalesce((select jsonb_agg(jsonb_build_object('token', r.token, 'title', r.title, 'student', k.first_name, 'completed_at', r.completed_at)
+        order by r.completed_at nulls first, r.created_at desc)
+      from public.form_requests r join kids k on k.id = r.student_id
+      where r.completed_at is null or r.completed_at > now() - interval '60 days'), '[]'::jsonb)
+  ) into v;
+  return v;
+end $$;
+
+create or replace function public.guardian_update_contact(p jsonb) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare r jsonb;
+begin
+  if public.guardian_email() is null and public.guardian_phone() is null then raise exception 'Please sign in again'; end if;
+  for r in select * from jsonb_array_elements(coalesce(p->'students', '[]'::jsonb)) loop
+    update public.students s set
+      phone = nullif(left(trim(coalesce(r->>'phone', '')), 40), ''),
+      emergency_name = nullif(left(trim(coalesce(r->>'emergency_name', '')), 100), ''),
+      emergency_phone = nullif(left(trim(coalesce(r->>'emergency_phone', '')), 40), '')
+    where s.id = (r->>'id')::uuid and exists (select 1 from public.guardians g where public.is_me(g) and g.school_id = s.school_id
+      and (g.student_id = s.id or (g.family_id is not null and g.family_id = s.family_id)));
+  end loop;
+  for r in select * from jsonb_array_elements(coalesce(p->'families', '[]'::jsonb)) loop
+    update public.families f set payer_phone = nullif(left(trim(coalesce(r->>'payer_phone', '')), 40), '')
+    where f.id = (r->>'id')::uuid and exists (select 1 from public.guardians g where public.is_me(g) and g.family_id = f.id);
+  end loop;
+  return true;
+end $$;
+
+alter table public.schools alter column schema_version set default 7;
+update public.schools set schema_version = 7 where schema_version < 7;
 
 -- The billing functions use Supabase's server role; newer projects don't grant it table access automatically.
 grant usage on schema public to service_role;

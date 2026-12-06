@@ -15,6 +15,9 @@ Students, families, classes, check-in, belts and grading readiness, payments and
 ## Upgrading from an earlier version
 Run `upgrade.sql` again in Supabase > SQL Editor (safe to run again; existing data is kept), then push the new files to GitHub. Delete `payments.sql` from the repo if it's there.
 
+## Membership forms
+People › **Forms**: start from the membership template (personal details, medical questions, emergency contact, photo consent, terms and signature) and edit any question, or build your own. Send a form from People › Students › Select › **Send form**, or from a student's page. Each parent gets a private link by email or text, fills it in and signs on their phone, with no login needed. Completed forms appear on the student's page and can be printed or saved as PDF. Parents who sign in also see any forms waiting for them.
+
 ## Put it on your phone's home screen
 Open the site on your phone, sign in, then: **iPhone** Share > Add to Home Screen; **Android** Chrome menu > Add to Home screen / Install app. It opens full screen like an app.
 

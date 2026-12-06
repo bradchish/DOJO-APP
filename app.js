@@ -60,6 +60,13 @@ const INV_SEL = "*, students(id,first_name,last_name,email), families(id,name,pa
 const mailHref = (to, subject, body) => `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 const smsHref = (phone, body) => `sms:${String(phone).replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
 const firstWord = s => String(s || "").trim().split(/\s+/)[0] || "";
+// Phone numbers for sign-in are stored as digits with country code: "0412 345 678" -> "61412345678" (Australia by default).
+const normPhone = v => {
+  let d = String(v || "").replace(/[^\d+]/g, "");
+  if (d.startsWith("+")) d = d.slice(1); else if (d.startsWith("0")) d = "61" + d.slice(1); else if (/^4\d{8}$/.test(d)) d = "61" + d;
+  return /^\d{8,15}$/.test(d) ? d : null;
+};
+const showPhone = d => d && /^614\d{8}$/.test(d) ? `0${d.slice(2, 5)} ${d.slice(5, 8)} ${d.slice(8)}` : (d ? "+" + d : "");
 
 // Who an invoice is addressed to: a family (parent pays) or a single student.
 function payerOf(i) {
@@ -264,7 +271,7 @@ function bulkBar(count, actions, onAction) {
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["bill","Create invoice"],["grade","Record grading"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
+const STUDENT_BULK = [["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
 
 async function bulkStudents(action, list) {
   const n = list.length, ids = list.map(s => s.id), who = `${n} student${n > 1 ? "s" : ""}`;
@@ -291,6 +298,7 @@ async function bulkStudents(action, list) {
     }).family_id.addEventListener("change", e => { const box = e.target.form.querySelector(".new-fam"); box.hidden = e.target.value !== "__new"; });
   }
   if (action === "attend") return bulkAttendance(list);
+  if (action === "form") return sendFormSheet(ids);
   if (action === "email") {
     const full = await q(sb.from("students").select("id,first_name,email,families(payer_email)").in("id", ids));
     const emails = [...new Set(full.map(s => s.email || s.families?.payer_email).filter(Boolean))];
@@ -513,8 +521,10 @@ function init() {
 async function route() {
   try {
     const [page, id, extra] = (location.hash || "#/checkin").slice(2).split("/");
+    document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());   // close any open panel when the page changes
     // Public pages: no login needed.
     if (page === "signup") return viewSignup(id);
+    if (page === "form") return viewFillForm(id);
     if (page === "trial") return viewTrial(id);
 
     const { data: { session } } = await sb.auth.getSession();
@@ -523,27 +533,30 @@ async function route() {
     if (!ctx || ctx.uid !== uid) {
       const { data, error } = await sb.from("staff").select("school_id, schools(*)").maybeSingle();
       if (error) { toast(error.message, true); return viewAuth("staff", "Could not load your account. Has the database been set up (schema.sql and upgrade.sql)?"); }
-      if (data && data.schools) ctx = { uid, email: session.user.email, school: data.schools };
+      const who = session.user.email || (session.user.phone ? showPhone(normPhone("+" + session.user.phone)) : "");
+      if (data && data.schools) ctx = { uid, email: who, school: data.schools };
       else {
         // Not dojo staff: a parent, or someone about to set up a dojo.
         const pd = await sb.rpc("guardian_overview");
         if (pd.error) return viewNeedUpgrade();
-        ctx = { uid, email: session.user.email, parent: pd.data };
+        ctx = { uid, email: who, parent: pd.data };
       }
     }
-    document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());
     if (ctx.parent) {
       if (page === "new-dojo") return viewSetup();
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent) : viewWelcome();
     }
-    if ((ctx.school.schema_version || 0) < 6) return viewNeedUpgrade();
+    if ((ctx.school.schema_version || 0) < 7) return viewNeedUpgrade();
     if (page === "members") return viewParent(null);
     if (!schoolActive(ctx.school)) return viewPaywall();
-    const area = { student: "students", families: "students", family: "students", grading: "students", leads: "students", lead: "students", invoice: "payments" }[page] || page;
+    if (page === "form-preview") return viewFillForm(null, id);
+    const area = { student: "students", families: "students", family: "students", grading: "students", leads: "students", lead: "students",
+      forms: "students", "form-edit": "students", response: "students", invoice: "payments" }[page] || page;
     shell(area);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ checkin: viewCheckin, students: viewStudents, student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
+       forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
        invoice: () => viewInvoice(id, extra), settings: viewSettings }[page] || viewCheckin)();
   } catch (e) {
     console.error(e);
@@ -564,7 +577,7 @@ function shell(active) {
     <main id="view"></main>
     <nav class="tabs" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
 }
-const subnav = active => `<nav class="seg" aria-label="People">${[["students","Students"],["families","Families"],["grading","Grading"],["leads","Leads"]]
+const subnav = active => `<nav class="seg" aria-label="People">${[["students","Students"],["families","Families"],["grading","Grading"],["leads","Leads"],["forms","Forms"]]
   .map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
 
 function viewNeedUpgrade() {
@@ -616,26 +629,37 @@ function viewAuth(mode, msg) {
       m.textContent = error ? error.message : `If ${email} has an account, we've emailed a link to set a new password.`;
     });
   } else {
-    body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance and invoices. Use the email address your dojo has on file. No password needed.</p>
-      <form id="pf"><label>Your email<input type="email" name="email" required autocomplete="email"></label>
-      <button class="btn" type="submit">Email me a code</button></form>
-      <form id="cf" hidden><label>6-digit code from your email<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10"></label>
-      <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="again">Use a different email</button></div></form>`;
+    let via = "email";
+    try { via = localStorage.getItem("parent-via") || "email"; } catch { /* ignore */ }
+    body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance, invoices and forms. Use the email or mobile your dojo has on file. No password needed.</p>
+      <div class="seg small-seg" role="tablist" aria-label="Sign in with"><button type="button" data-via="email" class="${via === "email" ? "on" : ""}">Email</button><button type="button" data-via="phone" class="${via === "phone" ? "on" : ""}">Mobile</button></div>
+      <form id="pf">${via === "email" ? `<label>Your email<input type="email" name="who" required autocomplete="email"></label>`
+        : `<label>Your mobile number<input type="tel" name="who" required autocomplete="tel" placeholder="04xx xxx xxx"></label>`}
+      <button class="btn" type="submit">${via === "email" ? "Email me a code" : "Text me a code"}</button></form>
+      <form id="cf" hidden><label>6-digit code<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10"></label>
+      <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="again">Start again</button></div></form>`;
+    body.querySelectorAll("[data-via]").forEach(b => b.onclick = () => { try { localStorage.setItem("parent-via", b.dataset.via); } catch { /* ignore */ } viewAuth("parent"); });
     const pf = document.getElementById("pf"), cf = document.getElementById("cf");
-    let email = "";
+    let target = null;
     pf.onsubmit = guard(async e => {
-      e.preventDefault(); m.textContent = "";
-      email = pf.email.value.trim().toLowerCase();
+      e.preventDefault(); m.style.color = ""; m.textContent = "";
+      const raw = pf.who.value.trim();
+      if (via === "email") target = { email: raw.toLowerCase() };
+      else { const d = normPhone(raw); if (!d) { m.textContent = "Please enter a valid mobile number, e.g. 0412 345 678."; return; } target = { phone: "+" + d }; }
       const btn = pf.querySelector("button"); btn.disabled = true;
-      const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+      const { error } = await sb.auth.signInWithOtp({ ...target, options: { shouldCreateUser: true } });
       btn.disabled = false;
-      if (error) { m.textContent = error.message; return; }
+      if (error) {
+        m.textContent = via === "phone" && /provider|sms|phone/i.test(error.message) ? "Text message sign-in isn't switched on yet. Please use your email for now." : error.message;
+        return;
+      }
       pf.hidden = true; cf.hidden = false; cf.code.focus();
-      m.style.color = "var(--ok)"; m.textContent = `We've emailed a code to ${email}. It can take a minute; check your spam folder too.`;
+      m.style.color = "var(--ok)";
+      m.textContent = via === "email" ? `We've emailed a code to ${raw}. It can take a minute; check your spam folder too.` : `We've texted a code to ${raw}.`;
     });
     cf.onsubmit = guard(async e => {
       e.preventDefault(); m.style.color = ""; m.textContent = "";
-      const { error } = await sb.auth.verifyOtp({ email, token: cf.code.value.trim(), type: "email" });
+      const { error } = await sb.auth.verifyOtp({ ...target, token: cf.code.value.trim(), type: target.phone ? "sms" : "email" });
       if (error) m.textContent = "That code didn't work. Check it, or ask for a new one.";
       else { ctx = null; await route(); }
     });
@@ -697,6 +721,39 @@ function viewPaywall() {
   document.getElementById("out").onclick = () => sb.auth.signOut();
 }
 
+// Settings side menu: tap to jump to a section; the section you're reading lights up as you scroll.
+function bindSettingsToc() {
+  const toc = document.getElementById("settings-toc"); if (!toc) return;
+  const links = [...toc.querySelectorAll("a")], heads = links.map(a => document.getElementById("set-" + a.dataset.sec));
+  let current = null, ticking = false, lockUntil = 0;
+  const setOn = i => {
+    current = i;
+    links.forEach((a, k) => { a.classList.toggle("on", k === i); if (k === i) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
+    const a = links[i];
+    if (toc.scrollWidth > toc.clientWidth) toc.scrollTo({ left: a.offsetLeft - toc.clientWidth / 2 + a.offsetWidth / 2, behavior: "smooth" });
+  };
+  const mark = () => {
+    ticking = false;
+    if (!document.body.contains(toc)) { window.removeEventListener("scroll", onScroll); return; }
+    if (Date.now() < lockUntil) return;          // just tapped a section: keep it lit while the page scrolls
+    const line = 130;
+    let i = 0;
+    heads.forEach((h, k) => { if (h && h.getBoundingClientRect().top <= line) i = k; });
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) i = heads.length - 1; // bottom of the page
+    if (i !== current) setOn(i);
+  };
+  const onScroll = () => { if (!ticking) { ticking = true; requestAnimationFrame(mark); } };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  toc.addEventListener("click", e => {
+    const a = e.target.closest("a"); if (!a) return;
+    e.preventDefault();   // keep the app's #/settings address
+    const h = document.getElementById("set-" + a.dataset.sec);
+    lockUntil = Date.now() + 1200; setOn(links.indexOf(a));
+    window.scrollTo({ top: h.getBoundingClientRect().top + window.scrollY - 90, behavior: "smooth" });
+  });
+  mark();
+}
+
 function subscriptionSummary(sc) {
   if (sc.comped) return `<p>Free account: no subscription needed.</p>`;
   const left = trialDaysLeft(sc), st = sc.subscription_status;
@@ -741,6 +798,8 @@ async function viewParent(data) {
     <main class="members">
       ${isStaff ? `<p class="note" style="margin:0 0 12px">Preview of the members page for <b>${esc(ctx.email)}</b>. <a href="#/settings">Back to ${esc(ctx.school.name)}</a></p>` : ""}
       ${!kids.length && !invs.length ? `<div class="empty"><h2>Nothing linked yet</h2><p>${isStaff ? "Add your own email under Parent access on a family to preview what parents see." : "Ask your dojo to add this email."}</p></div>` : ""}
+      ${(data.forms || []).some(x => !x.completed_at) ? `<section class="card notice"><h2>Forms to fill in</h2>
+        ${data.forms.filter(x => !x.completed_at).map(x => `<div class="hist" style="align-items:center"><span>${esc(x.title)}<span class="sub muted">for ${esc(x.student)}</span></span><a class="btn small" href="#/form/${x.token}">Fill in</a></div>`).join("")}</section>` : ""}
       ${kids.map(card).join("")}
       ${invs.length ? `<section class="card"><h2>Payments</h2>
         <p class="stat">${owing ? `Owing <b>${money(owing)}</b>` : "All paid up. Thank you!"}</p>
@@ -788,14 +847,17 @@ async function bindParentAccess({ familyId = null, studentId = null, defaultEmai
     "3. We'll email you a 6-digit code to sign in. No password needed.", "",
     "Thanks,", ctx.school.name].join("\r\n"));
   const suggest = defaultEmail && !rows.some(r => r.email === defaultEmail.toLowerCase()) ? defaultEmail : "";
+  const smsSteps = phone => smsHref(showPhone(phone), `Hi, you can now see ${who}'s progress, attendance and invoices at ${ctx.school.name} online. Open ${appUrl()}, tap Parents, then Mobile, and enter this number. We'll text you a code to sign in.`);
   box.innerHTML = `<p class="note" style="margin-top:0">Parents added here can sign in to the members page to see ${esc(who)}'s progress, attendance and invoices, and update contact details. They can't see anyone else or your notes.</p>
-    ${rows.map(r => `<div class="hist"><span>${esc(r.email)}<span class="sub muted">${r.last_seen ? "Last visit " + fmtDate(r.last_seen) : "Not signed in yet"}</span></span>
-      <span><a class="btn ghost small" href="${esc(instructions(r.email))}">Send login steps</a><button type="button" class="btn ghost small" data-rmg="${r.id}">Remove</button></span></div>`).join("") || ""}
-    <form id="pa-add" class="bar" style="margin-top:12px"><input type="email" name="email" required placeholder="parent@email.com" aria-label="Parent email" value="${esc(suggest)}" style="margin-top:0"><button class="btn small" type="submit">Give access</button></form>`;
+    ${rows.map(r => `<div class="hist"><span>${esc(r.email || showPhone(r.phone))}<span class="sub muted">${r.last_seen ? "Last visit " + fmtDate(r.last_seen) : "Not signed in yet"}</span></span>
+      <span><a class="btn ghost small" href="${esc(r.email ? instructions(r.email) : smsSteps(r.phone))}">Send login steps</a><button type="button" class="btn ghost small" data-rmg="${r.id}">Remove</button></span></div>`).join("") || ""}
+    <form id="pa-add" class="bar" style="margin-top:12px"><input name="who" required placeholder="Parent's email or mobile" aria-label="Parent's email or mobile number" value="${esc(suggest)}" style="margin-top:0"><button class="btn small" type="submit">Give access</button></form>`;
   box.querySelector("#pa-add").onsubmit = guard(async e => {
     e.preventDefault();
-    const email = e.target.email.value.trim().toLowerCase();
-    await q(sb.from("guardians").insert({ email, family_id: familyId, student_id: familyId ? null : studentId }));
+    const raw = e.target.who.value.trim(), isEmail = raw.includes("@"), phone = isEmail ? null : normPhone(raw);
+    if (!isEmail && !phone) { toast("Enter an email address or a mobile number like 0412 345 678", true); return; }
+    const { error } = await sb.from("guardians").insert({ email: isEmail ? raw.toLowerCase() : null, phone, family_id: familyId, student_id: familyId ? null : studentId });
+    if (error) { toast(/duplicate/i.test(error.message) ? "That parent already has access" : error.message, true); return; }
     toast("Access added. Now tap Send login steps."); bindParentAccess({ familyId, studentId, defaultEmail, names });
   });
   box.onclick = guard(async e => {
@@ -803,6 +865,293 @@ async function bindParentAccess({ familyId = null, studentId = null, defaultEmai
     if (!confirm("Remove this parent's access? They won't be able to see the members page any more.")) return;
     await q(sb.from("guardians").delete().eq("id", b.dataset.rmg));
     toast("Access removed"); bindParentAccess({ familyId, studentId, defaultEmail, names });
+  });
+}
+
+/* ---------- membership forms ---------- */
+// Field types a dojo can put on a form.
+const FIELD_TYPES = [
+  ["heading", "Section heading"], ["paragraph", "Text to read (e.g. terms)"], ["text", "Short answer"], ["textarea", "Long answer"],
+  ["date", "Date"], ["email", "Email"], ["phone", "Phone"], ["yesno", "Yes / No question"], ["yesno_group", "List of Yes / No questions"],
+  ["choice", "Pick one option"], ["checkbox", "Tick box (agree / consent)"], ["signature", "Signature"]];
+const fid = () => "f" + Math.random().toString(36).slice(2, 9);
+const formLink = token => `${appUrl()}#/form/${token}`;
+
+// A general membership application, modelled on a typical martial arts membership form.
+function membershipTemplate() {
+  const f = (type, label, extra = {}) => ({ id: fid(), type, label, required: false, ...extra });
+  return {
+    title: "Membership application",
+    intro: "Please fill in this form for each person training. If they are under 18, a parent or guardian should fill it in and sign.",
+    fields: [
+      f("heading", "Member details"),
+      f("text", "First name", { required: true }), f("text", "Surname", { required: true }),
+      f("date", "Date of birth", { required: true }), f("text", "Street address"), f("text", "Suburb"), f("text", "Postcode"),
+      f("phone", "Mobile"), f("phone", "Home or work phone"), f("email", "Email"), f("text", "Occupation"),
+      f("heading", "Emergency contact"),
+      f("text", "Emergency contact name", { required: true }), f("phone", "Emergency contact phone", { required: true }),
+      f("heading", "Medical questions"),
+      f("yesno_group", "Do you have, or have you ever had:", { options: ["Diabetes", "Asthma", "Stroke", "Heart trouble", "Major injury", "Arthritis", "Osteoporosis", "Thyroid condition", "Liver or kidney disease", "Currently pregnant"] }),
+      f("textarea", "Any other diseases or conditions"),
+      f("yesno_group", "Do you experience:", { options: ["Chest pains", "Shortness of breath", "Fainting or dizziness", "Breathing difficulty", "Swelling in ankles", "Heart racing or skipping a beat", "Sharp pain in legs", "Fatigue", "Heart murmur"] }),
+      f("textarea", "Medications you are taking"),
+      f("yesno_group", "Risk factors:", { options: ["Do you smoke?", "Not used to regular exercise", "High blood pressure", "Heart attack or heart disease in the family"] }),
+      f("paragraph", "", { text: "If you answered yes to any medical question or risk factor, please talk to your doctor and give your instructor a medical clearance within 2 weeks of starting training." }),
+      f("heading", "Photos and social media"),
+      f("yesno", "I give permission for photos and videos of me (or my child) to be used on the dojo's social media, website and promotional material.", { required: true }),
+      f("heading", "Terms and waiver"),
+      f("paragraph", "", { text: "[Paste your dojo's membership terms, waiver and declaration here. Edit this form in People › Forms.]" }),
+      f("checkbox", "I have read and agree to the terms above", { required: true }),
+      f("signature", "Signature (parent or guardian if the member is under 18)", { required: true })
+    ]
+  };
+}
+
+// Draws a form's fields for filling in (answers = previous answers, readOnly for the response view).
+function formFieldsHtml(fields, answers = {}, readOnly = false) {
+  const val = id => answers[id];
+  return fields.map(fl => {
+    const req = fl.required && !readOnly ? ' <span class="req" aria-hidden="true">*</span>' : "";
+    const nm = `data-fid="${fl.id}"`;
+    switch (fl.type) {
+      case "heading": return `<h3 class="fh">${esc(fl.label)}</h3>`;
+      case "paragraph": return `<p class="fpara">${esc(fl.text || fl.label)}</p>`;
+      case "signature": return readOnly ? "" : `<div class="fsig" data-sigfield="${fl.id}"><p class="flabel">${esc(fl.label || "Signature")}${req}</p>
+        <canvas class="sigpad" aria-label="Signature box"></canvas><button type="button" class="btn ghost small sig-clear">Clear signature</button>
+        <label style="margin-top:10px">Type your full name<input name="signed_name" maxlength="100" autocomplete="name"></label></div>`;
+      case "textarea": return readOnly ? roRow(fl.label, val(fl.id)) : `<label>${esc(fl.label)}${req}<textarea ${nm} rows="3" maxlength="2000" ${fl.required ? "required" : ""}>${esc(val(fl.id))}</textarea></label>`;
+      case "yesno": return readOnly ? roRow(fl.label, val(fl.id)) : `<fieldset class="fyn"><legend>${esc(fl.label)}${req}</legend>
+        <label class="inline-check"><input type="radio" name="${fl.id}" ${nm} value="Yes">Yes</label><label class="inline-check"><input type="radio" name="${fl.id}" ${nm} value="No">No</label></fieldset>`;
+      case "yesno_group": {
+        const a = val(fl.id) || {};
+        if (readOnly) return `<div class="ro"><p class="flabel">${esc(fl.label)}</p>${(fl.options || []).map(o => `<div class="hist"><span>${esc(o)}</span><b class="${a[o] === "Yes" ? "yes" : ""}">${esc(a[o] || "–")}</b></div>`).join("")}</div>`;
+        return `<fieldset class="fyng" ${nm} data-group="1"><legend>${esc(fl.label)}${req}</legend>${(fl.options || []).map((o, i) => `<div class="yn-row"><span>${esc(o)}</span>
+          <label><input type="radio" name="${fl.id}_${i}" data-opt="${esc(o)}" value="Yes">Yes</label><label><input type="radio" name="${fl.id}_${i}" data-opt="${esc(o)}" value="No">No</label></div>`).join("")}</fieldset>`;
+      }
+      case "choice": return readOnly ? roRow(fl.label, val(fl.id)) : `<label>${esc(fl.label)}${req}<select ${nm} ${fl.required ? "required" : ""}>${opt("", "Choose…")}${(fl.options || []).map(o => opt(o, o)).join("")}</select></label>`;
+      case "checkbox": return readOnly ? roRow(fl.label, val(fl.id) ? "Yes, ticked" : "Not ticked") : `<label class="inline-check"><input type="checkbox" ${nm} ${fl.required ? "required" : ""}>${esc(fl.label)}${req}</label>`;
+      default: {
+        const type = { date: "date", email: "email", phone: "tel" }[fl.type] || "text";
+        return readOnly ? roRow(fl.label, fl.type === "date" && val(fl.id) ? fmtDate(val(fl.id)) : val(fl.id))
+          : `<label>${esc(fl.label)}${req}<input type="${type}" ${nm} maxlength="300" ${fl.required ? "required" : ""}></label>`;
+      }
+    }
+  }).join("");
+}
+const roRow = (label, v) => `<div class="hist"><span class="muted">${esc(label)}</span><span>${esc(v ?? "") || "–"}</span></div>`;
+
+// Reads the answers back out of a rendered form. Returns { answers, missing: [labels] }.
+function collectAnswers(box, fields) {
+  const answers = {}, missing = [];
+  for (const fl of fields) {
+    if (["heading", "paragraph", "signature"].includes(fl.type)) continue;
+    if (fl.type === "yesno") { const c = box.querySelector(`[data-fid="${fl.id}"]:checked`); answers[fl.id] = c ? c.value : ""; }
+    else if (fl.type === "yesno_group") {
+      const a = {};
+      (fl.options || []).forEach((o, i) => { const c = box.querySelector(`input[name="${fl.id}_${i}"]:checked`); a[o] = c ? c.value : ""; });
+      answers[fl.id] = a;
+      if (fl.required && Object.values(a).some(x => !x)) missing.push(fl.label);
+      continue;
+    }
+    else if (fl.type === "checkbox") answers[fl.id] = !!box.querySelector(`[data-fid="${fl.id}"]`)?.checked;
+    else answers[fl.id] = (box.querySelector(`[data-fid="${fl.id}"]`)?.value || "").trim();
+    if (fl.required && !answers[fl.id]) missing.push(fl.label);
+  }
+  return { answers, missing };
+}
+
+// Public page: a parent fills in and signs a form from their link. previewId = staff previewing a form.
+async function viewFillForm(token, previewId) {
+  root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`;
+  const box = root.firstElementChild;
+  let data;
+  if (previewId) {
+    const f = await q(sb.from("forms").select("*").eq("id", previewId).maybeSingle());
+    if (!f) { box.innerHTML = `<h1>Form not found</h1>`; return; }
+    data = { title: f.title, form: { intro: f.intro, fields: f.fields }, school: ctx.school.name, student: { first_name: "Student", last_name: "Name" } };
+  } else {
+    const r = await sb.rpc("get_form_request", { p_token: token });
+    data = r.data;
+    if (r.error || !data) { box.innerHTML = `<h1>Form not found</h1><p class="muted">This link may be incomplete. Please check it with your dojo.</p>`; return; }
+    if (data.completed_at) { box.innerHTML = `<h1>Already done, thank you!</h1><p class="muted">${esc(data.title)} for ${esc(data.student.first_name)} was filled in on ${fmtDate(data.completed_at)}. If something needs changing, please contact ${esc(data.school)}.</p>`; return; }
+  }
+  const fields = data.form.fields || [];
+  box.innerHTML = `${previewId ? `<p class="note">Preview: this is what parents see. <a href="#/form-edit/${previewId}">Back to editing</a></p>` : ""}
+    <p class="muted" style="margin:0">${esc(data.school)}</p><h1>${esc(data.title)}</h1>
+    <p class="stat">For <b>${esc(fullName(data.student))}</b></p>
+    ${data.form.intro ? `<p class="fpara">${esc(data.form.intro)}</p>` : ""}
+    <form id="ff" novalidate>${formFieldsHtml(fields)}<p class="form-msg"></p>
+      <button class="btn" type="submit" ${previewId ? "disabled" : ""}>${previewId ? "Submit (disabled in preview)" : "Submit form"}</button></form>`;
+  const f = document.getElementById("ff");
+  const sigBox = f.querySelector("[data-sigfield]");
+  const pad = sigBox ? sigPad(sigBox.querySelector("canvas")) : null;
+  if (sigBox) sigBox.querySelector(".sig-clear").onclick = () => pad.clear();
+  f.onsubmit = async e => {
+    e.preventDefault();
+    if (previewId) return;
+    const { answers, missing } = collectAnswers(f, fields);
+    if (missing.length) return publicError(box, `Please answer: ${missing.slice(0, 3).join("; ")}${missing.length > 3 ? "…" : ""}`);
+    if (pad && !pad.has()) return publicError(box, "Please sign in the signature box.");
+    if (pad && !f.signed_name.value.trim()) return publicError(box, "Please type your full name under your signature.");
+    const btn = f.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "Sending…";
+    const { error } = await sb.rpc("submit_form_request", { p_token: token, p: { answers, signed_name: pad ? f.signed_name.value : "", signature: pad ? pad.data() : null } });
+    if (error) { btn.disabled = false; btn.textContent = "Submit form"; return publicError(box, error.message); }
+    box.innerHTML = `<h1>Thank you!</h1><p class="muted">${esc(data.title)} for ${esc(data.student.first_name)} has been sent to ${esc(data.school)}.</p>`;
+    window.scrollTo(0, 0);
+  };
+}
+
+// People › Forms: the dojo's forms, with how many have been sent and completed.
+async function viewForms() {
+  const v = loading();
+  const [forms, reqs] = await Promise.all([
+    q(sb.from("forms").select("id,title,active,created_at").eq("active", true).order("created_at")),
+    fetchAll(() => sb.from("form_requests").select("id,form_id,student_id,title,sent_at,completed_at,created_at, students(first_name,last_name)").order("created_at", { ascending: false }).order("id"))
+  ]);
+  const waiting = reqs.filter(r => !r.completed_at);
+  v.innerHTML = `${subnav("forms")}
+    <p class="stat">Build forms (like your membership application), send them to parents, and they fill them in and sign on their phone.</p>
+    <div class="actions" style="margin-bottom:14px"><button class="btn" id="new-tpl">+ Membership form (from template)</button><button class="btn ghost" id="new-blank">+ Blank form</button></div>
+    <div class="list">${forms.map(fm => {
+      const mine = reqs.filter(r => r.form_id === fm.id), done = mine.filter(r => r.completed_at).length;
+      return `<a class="row" href="#/form-edit/${fm.id}"><span><strong>${esc(fm.title)}</strong><span class="sub">${mine.length ? `${done} of ${mine.length} filled in` : "Not sent yet"}</span></span><span aria-hidden="true">›</span></a>`;
+    }).join("") || `<div class="empty"><h2>No forms yet</h2><p>Start from the membership template; you can edit every question.</p></div>`}</div>
+    <p class="note">To send a form: People › Students › <b>Select</b> › tick students › <b>Send form</b>. Or use Send a form on a student's page.</p>
+    <h3>Waiting to be filled in (${waiting.length})</h3>
+    <div class="card">${waiting.slice(0, 50).map(r => `<div class="hist"><a href="#/response/${r.id}">${esc(r.students ? fullName(r.students) : "Student")} · ${esc(r.title)}</a><span class="muted">${r.sent_at ? "sent " + fmtDate(r.sent_at) : "not sent"}</span></div>`).join("") || `<p class="muted">Nothing waiting.</p>`}</div>
+    <h3>Recently completed</h3>
+    <div class="card">${reqs.filter(r => r.completed_at).slice(0, 30).map(r => `<div class="hist"><a href="#/response/${r.id}">${esc(r.students ? fullName(r.students) : "Student")} · ${esc(r.title)}</a><span class="muted">${fmtDate(r.completed_at)}</span></div>`).join("") || `<p class="muted">None yet.</p>`}</div>`;
+  const create = guard(async tpl => {
+    const rec = tpl ? membershipTemplate() : { title: "New form", intro: "", fields: [{ id: fid(), type: "text", label: "Question", required: false }] };
+    const row = await q(sb.from("forms").insert(rec).select("id").single());
+    location.hash = "#/form-edit/" + row.id;
+  });
+  document.getElementById("new-tpl").onclick = () => create(true);
+  document.getElementById("new-blank").onclick = () => create(false);
+}
+
+// Form editor: title, intro and a list of questions you can add, edit, reorder and remove.
+async function viewFormEdit(id) {
+  const v = loading();
+  const fm = await q(sb.from("forms").select("*").eq("id", id).maybeSingle());
+  if (!fm) { v.innerHTML = `<div class="empty"><h2>Form not found</h2><a class="btn" href="#/forms">Back</a></div>`; return; }
+  let fields = JSON.parse(JSON.stringify(fm.fields || [])), dirty = false;
+  v.innerHTML = `<a class="link" href="#/forms" style="margin-top:0">‹ Forms</a>
+    <div class="card"><label>Form title<input id="fe-title" maxlength="100" value="${esc(fm.title)}"></label>
+      <label>Introduction (shown at the top)<textarea id="fe-intro" rows="2" maxlength="1000">${esc(fm.intro)}</textarea></label></div>
+    <div id="fe-fields"></div>
+    <div class="card"><label>Add a question<select id="fe-add">${opt("", "Choose a type…")}${FIELD_TYPES.map(([k, l]) => opt(k, l)).join("")}</select></label></div>
+    <div class="actions sticky-actions"><button class="btn" id="fe-save">Save form</button><a class="btn ghost" href="#/form-preview/${id}">Preview</a><button class="btn danger" id="fe-del">Delete form</button></div>`;
+  const list = document.getElementById("fe-fields");
+  const hasOpts = t => t === "choice" || t === "yesno_group";
+  function draw() {
+    list.innerHTML = fields.map((fl, i) => `<div class="card fe" data-i="${i}">
+      <div class="fe-top"><select data-k="type" aria-label="Question type">${FIELD_TYPES.map(([k, l]) => opt(k, l, fl.type)).join("")}</select>
+        <span class="fe-btns"><button type="button" class="btn ghost small" data-mv="-1" aria-label="Move up" ${i ? "" : "disabled"}>↑</button><button type="button" class="btn ghost small" data-mv="1" aria-label="Move down" ${i < fields.length - 1 ? "" : "disabled"}>↓</button><button type="button" class="btn ghost small" data-rm aria-label="Remove">✕</button></span></div>
+      ${fl.type === "paragraph" ? `<label>Text<textarea data-k="text" rows="${Math.min(12, 2 + Math.round((fl.text || "").length / 90))}">${esc(fl.text)}</textarea></label>`
+        : `<label>${fl.type === "heading" ? "Heading" : "Question"}<input data-k="label" value="${esc(fl.label)}" maxlength="300"></label>`}
+      ${hasOpts(fl.type) ? `<label>${fl.type === "choice" ? "Options" : "Questions"} (one per line)<textarea data-k="options" rows="4">${esc((fl.options || []).join("\n"))}</textarea></label>` : ""}
+      ${["heading", "paragraph"].includes(fl.type) ? "" : `<label class="inline-check"><input type="checkbox" data-k="required" ${fl.required ? "checked" : ""}>Must be answered</label>`}
+    </div>`).join("") || `<p class="muted">No questions yet.</p>`;
+  }
+  list.oninput = list.onchange = e => {
+    const card = e.target.closest(".fe"); if (!card) return;
+    const fl = fields[+card.dataset.i], k = e.target.dataset.k; if (!k) return;
+    dirty = true;
+    if (k === "required") fl.required = e.target.checked;
+    else if (k === "options") fl.options = e.target.value.split("\n").map(x => x.trim()).filter(Boolean);
+    else fl[k] = e.target.value;
+    if (k === "type" && e.type === "change") { if (hasOpts(fl.type) && !fl.options) fl.options = ["Option 1", "Option 2"]; draw(); }
+  };
+  list.onclick = e => {
+    const card = e.target.closest(".fe"); if (!card) return;
+    const i = +card.dataset.i;
+    const mv = e.target.closest("[data-mv]");
+    if (mv) { const j = i + Number(mv.dataset.mv); [fields[i], fields[j]] = [fields[j], fields[i]]; dirty = true; draw(); }
+    if (e.target.closest("[data-rm]") && confirm("Remove this question?")) { fields.splice(i, 1); dirty = true; draw(); }
+  };
+  document.getElementById("fe-add").onchange = e => {
+    const t = e.target.value; if (!t) return;
+    fields.push({ id: fid(), type: t, label: t === "heading" ? "New section" : t === "signature" ? "Signature" : "New question", required: t === "signature",
+      ...(t === "paragraph" ? { text: "Text to read" } : {}), ...(hasOpts(t) ? { options: ["Option 1", "Option 2"] } : {}) });
+    e.target.value = ""; dirty = true; draw();
+    list.lastElementChild.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  ["fe-title", "fe-intro"].forEach(x => document.getElementById(x).oninput = () => { dirty = true; });
+  document.getElementById("fe-save").onclick = guard(async () => {
+    if (fields.filter(f => f.type === "signature").length > 1) { toast("Use only one signature per form", true); return; }
+    await q(sb.from("forms").update({ title: document.getElementById("fe-title").value.trim() || "Untitled form", intro: nullIfEmpty(document.getElementById("fe-intro").value), fields }).eq("id", id));
+    dirty = false; toast("Form saved. Forms already sent keep the version they were sent with.");
+  });
+  document.getElementById("fe-del").onclick = guard(async () => {
+    if (!confirm("Delete this form? Responses already filled in are kept.")) return;
+    await q(sb.from("forms").update({ active: false }).eq("id", id)); toast("Form deleted"); location.hash = "#/forms";
+  });
+  window.addEventListener("hashchange", function warn() { window.removeEventListener("hashchange", warn); if (dirty) toast("Unsaved form changes were discarded", true); }, { once: true });
+  draw();
+}
+
+// Send a form to selected students: creates one link per student, then lets you email/text them (siblings grouped).
+async function sendFormSheet(ids) {
+  const forms = await q(sb.from("forms").select("id,title,intro,fields").eq("active", true).order("created_at"));
+  if (!forms.length) { toast("Create a form first in People › Forms", true); location.hash = "#/forms"; return; }
+  sheet(`Send a form to ${ids.length} student${ids.length > 1 ? "s" : ""}`, `<label>Form<select name="form_id">${forms.map(f => opt(f.id, f.title)).join("")}</select></label>
+    <p class="note">Each student gets their own link. Next you'll email or text the links. Brothers and sisters are grouped into one message to their parent.</p>`, async f => {
+    const fm = forms.find(x => x.id === f.form_id.value);
+    const rows = await q(sb.from("form_requests").insert(ids.map(sid => ({ form_id: fm.id, student_id: sid, title: fm.title, form_snapshot: { intro: fm.intro, fields: fm.fields } })))
+      .select("id,token,title,student_id, students(id,first_name,last_name,email,phone, families(name,payer_name,payer_email,payer_phone))"));
+    setTimeout(() => sendLinksSheet(rows), 50);
+  }, "Create links");
+}
+function sendLinksSheet(rows) {
+  const groups = new Map();
+  rows.forEach(r => {
+    const s = r.students, c = contactFor(s), key = c.email || c.phone || "none:" + s.id;
+    if (!groups.has(key)) groups.set(key, { c, items: [] });
+    groups.get(key).items.push(r);
+  });
+  const school = ctx.school.name;
+  const html = [...groups.values()].map(({ c, items }, gi) => {
+    const names = items.map(r => r.students.first_name).join(" and ");
+    const body = [`Hi ${c.first},`, "", `Please fill in the ${items[0].title} for ${names} at ${school}. It only takes a few minutes on your phone:`, "",
+      ...items.map(r => `${r.students.first_name}: ${formLink(r.token)}`), "", "Thank you,", school].join("\r\n");
+    const ids = items.map(r => r.id).join(",");
+    return `<div class="hist" style="align-items:center"><span><b>${esc(names)}</b><span class="sub muted">${esc(c.email || c.phone || "No email or phone on file")}</span></span>
+      <span class="actions" style="margin:0">${c.email ? `<a class="btn ghost small" data-sent="${ids}" href="${esc(mailHref(c.email, `${items[0].title} – ${school}`, body))}">Email</a>` : ""}
+      ${c.phone ? `<a class="btn ghost small" data-sent="${ids}" href="${esc(smsHref(c.phone, body.replace(/\r\n\r\n/g, "\n").replace(/\r\n/g, "\n")))}">Text</a>` : ""}
+      <button type="button" class="btn ghost small" data-copy-i="${gi}">Copy</button></span></div>`;
+  }).join("");
+  const bodies = [...groups.values()].map(({ items }) => items.map(r => `${r.students.first_name}: ${formLink(r.token)}`).join("\n"));
+  const f = sheet("Send the form links", `<p class="note" style="margin-top:0">Tap Email or Text for each family. Parents don't need to log in.</p>${html}`, async () => { route(); }, "Done");
+  f.addEventListener("click", guard(async e => {
+    const sent = e.target.closest("[data-sent]");
+    if (sent) { await q(sb.from("form_requests").update({ sent_at: new Date().toISOString() }).in("id", sent.dataset.sent.split(","))); sent.textContent = "Sent ✓"; }
+    const cp = e.target.closest("[data-copy-i]"); if (cp) copy(bodies[+cp.dataset.copyI]);
+  }));
+}
+
+// One response: printable view of the answers and signature.
+async function viewResponse(id) {
+  const v = loading();
+  const r = await q(sb.from("form_requests").select("*, students(id,first_name,last_name, families(name,payer_name,payer_email,payer_phone),email,phone)").eq("id", id).maybeSingle());
+  if (!r) { v.innerHTML = `<div class="empty"><h2>Not found</h2><a class="btn" href="#/forms">Back</a></div>`; return; }
+  const s = r.students, fields = r.form_snapshot.fields || [];
+  v.innerHTML = `<a class="link no-print" href="#/student/${s.id}" style="margin-top:0">‹ ${esc(fullName(s))}</a>
+    <div class="paper">
+      <div class="paper-head"><div><h2>${esc(r.title)}</h2><p>${esc(ctx.school.name)}</p></div><div style="text-align:right"><strong>${esc(fullName(s))}</strong>
+        <p>${r.completed_at ? "Completed " + fmtDate(r.completed_at) : "Not filled in yet"}</p></div></div>
+      ${r.completed_at ? formFieldsHtml(fields, r.answers || {}, true)
+        + (r.signature ? `<p class="paper-label">Signed by ${esc(r.signed_name)}</p><img class="sig" src="${esc(r.signature)}" alt="Signature of ${esc(r.signed_name)}">` : "")
+        : `<p>Waiting for the parent to fill this in.</p>`}
+    </div>
+    <div class="actions no-print">${r.completed_at ? `<button class="btn" id="print">Print / save PDF</button>` : `<button class="btn" id="resend">Send the link again</button><button class="btn ghost" data-copy="${esc(formLink(r.token))}">Copy link</button>`}
+      <button class="btn danger" id="del">Delete</button></div>`;
+  const pr = document.getElementById("print"); if (pr) pr.onclick = () => window.print();
+  const rs = document.getElementById("resend"); if (rs) rs.onclick = () => sendLinksSheet([{ ...r, students: s }]);
+  v.onclick = e => { const c = e.target.closest("[data-copy]"); if (c) copy(c.dataset.copy); };
+  document.getElementById("del").onclick = guard(async () => {
+    if (!confirm(r.completed_at ? "Delete this completed form, including its answers and signature? This cannot be undone." : "Delete this form request? The parent's link will stop working.")) return;
+    await q(sb.from("form_requests").delete().eq("id", id)); toast("Deleted"); location.hash = "#/student/" + s.id;
   });
 }
 
@@ -998,7 +1347,7 @@ async function viewStudents() {
 async function viewStudent(id, leadId) {
   const v = loading(), isNew = !id || id === "new", belts = ctx.school.belts || [];
   let s = { first_name:"", last_name:"", email:"", phone:"", dob:"", emergency_name:"", emergency_phone:"", belt: belts[0] || "", stripes:0, notes:"", active:true, joined: todayIso(), plan_id: null, family_id: null };
-  let att = [], grades = [], classMap = new Map(), invs = [], waivers = [], lead = null, st = null;
+  let att = [], grades = [], classMap = new Map(), invs = [], waivers = [], lead = null, st = null, freqs = [];
   const [plans, families] = await Promise.all([loadPlans(), q(sb.from("families").select("id,name").order("name"))]);
   if (isNew && leadId) {
     lead = await q(sb.from("leads").select("*").eq("id", leadId).maybeSingle());
@@ -1021,9 +1370,10 @@ async function viewStudent(id, leadId) {
     if (!row) { v.innerHTML = `<div class="empty"><h2>Student not found</h2><a class="btn" href="#/students">Back</a></div>`; return; }
     s = row; att = a; grades = g; cl.forEach(c => classMap.set(c.id, c));
     const invQ = sb.from("invoices").select("*").order("issued_on", { ascending: false }).limit(100);
-    [invs, waivers] = await Promise.all([
+    [invs, waivers, freqs] = await Promise.all([
       q(s.family_id ? invQ.or(`student_id.eq.${id},family_id.eq.${s.family_id}`) : invQ.eq("student_id", id)),
-      q(sb.from("waivers").select("*").eq("student_id", id).order("signed_at", { ascending: false }))
+      q(sb.from("waivers").select("*").eq("student_id", id).order("signed_at", { ascending: false })),
+      q(sb.from("form_requests").select("id,title,sent_at,completed_at,created_at").eq("student_id", id).order("created_at", { ascending: false }))
     ]);
   }
   const beltOpts = (sel) => { const list = [...belts]; if (sel && !list.includes(sel)) list.unshift(sel);
@@ -1083,6 +1433,10 @@ async function viewStudent(id, leadId) {
       <a class="btn small" href="#/invoice/new/${fam ? "f_" + fam.id : "s_" + s.id}" style="margin-top:12px">New invoice</a></div>
     ${fam ? "" : autopayCard({ kind: "s", id: s.id, autopay: s.autopay, email: s.email, first_name: s.first_name, plan_id: s.plan_id }, plans)}
     ${fam ? `<h3>Parent access</h3><div class="card"><p class="note" style="margin:0">Parents get access through the <a href="#/family/${fam.id}">${esc(fam.name)}</a> page.</p></div>` : parentAccessBox()}
+    <h3>Forms</h3>
+    <div class="card">${freqs.map(r => `<a class="hist" href="#/response/${r.id}" style="text-decoration:none"><span>${esc(r.title)} ${r.completed_at ? '<span class="tag ok">Filled in</span>' : '<span class="tag warn">Waiting</span>'}</span>
+      <span class="muted">${fmtDate(r.completed_at || r.sent_at || r.created_at)}</span></a>`).join("") || `<p class="muted">No forms sent yet.</p>`}
+      <button type="button" class="btn small" id="send-form" style="margin-top:12px">Send a form</button></div>
     ${waivers.length ? `<h3>Waiver</h3><div class="card">${waivers.map(w => `<p>Signed by <b>${esc(w.signed_name)}</b> on ${fmtDate(w.signed_at)}</p>
       <img class="sig" src="${esc(w.signature)}" alt="Signature of ${esc(w.signed_name)}">
       <details><summary class="note">Waiver text they agreed to</summary><p class="note" style="white-space:pre-line">${esc(w.waiver_text)}</p></details>`).join("<hr>")}</div>` : ""}
@@ -1119,6 +1473,7 @@ async function viewStudent(id, leadId) {
   bindAutopay({ kind: "s", id: s.id, email: s.email, first_name: s.first_name }, plans);
   if (!fam) bindParentAccess({ studentId: s.id, defaultEmail: s.email || "", names: [s.first_name] });
   v.querySelectorAll("[data-ungrade]").forEach(b => b.onclick = guard(() => undoGrading(grades.find(g => g.id === b.dataset.ungrade), grades, s)));
+  document.getElementById("send-form").onclick = guard(() => sendFormSheet([id]));
   const more = document.getElementById("att-show");
   if (more) more.onclick = () => { document.getElementById("att-more").hidden = false; more.remove(); };
   const rv = document.getElementById("reviewed");
@@ -1692,42 +2047,48 @@ async function viewSettings() {
   const signupUrl = `${base}#/signup/${school.id}`, trialUrl = `${base}#/trial/${school.id}`;
   const embed = `<iframe src="${trialUrl}" title="Book a free trial" style="width:100%;height:1100px;border:0"></iframe>`;
 
-  v.innerHTML = `<h2>Settings</h2>
-    <form id="sf" class="card"><label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
+  const SECTIONS = [["school", "School"], ["grading", "Grading"], ["invoices", "Invoices"], ["waiver", "Waiver"], ["plans", "Plans"], ["online", "Online forms"], ["backup", "Back up"], ["members", "Members page"], ["subscription", "Subscription"], ["account", "Account"]];
+  v.classList.add("wide");
+  v.innerHTML = `<h2>Settings</h2><div class="settings-wrap">
+    <nav class="toc" id="settings-toc" aria-label="Settings sections">${SECTIONS.map(([k, l]) => `<a href="#set-${k}" data-sec="${k}">${l}</a>`).join("")}</nav>
+    <div class="settings-body">
+    <form id="sf" class="card"><h3 id="set-school" class="sec" style="margin-top:0">School</h3><label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
       <label>Belt ranks, one per line, lowest first<textarea name="belts" rows="7">${esc((school.belts || []).join("\n"))}</textarea></label>
-      <h3>Grading readiness</h3>
+      <h3 id="set-grading" class="sec">Grading readiness</h3>
       <div class="grid2"><label>Classes needed since last grading<input name="grading_min_classes" type="number" min="0" required value="${school.grading_min_classes ?? 30}"></label>
       <label>Months needed since last grading<input name="grading_min_months" type="number" min="0" required value="${school.grading_min_months ?? 3}"></label></div>
       <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label>
-      <h3>Invoices</h3>
+      <h3 id="set-invoices" class="sec">Invoices</h3>
       <label>Usual fee, for students without a plan<input name="default_fee" type="number" min="0" step="0.01" value="${school.default_fee ?? ""}" placeholder="e.g. 90"></label>
       <label>How to pay (shown on every invoice: bank name, BSB, account, ABN if you have one)<textarea name="payment_details" rows="4" placeholder="Bank transfer to: Your Dojo Name&#10;BSB 000-000  Account 12345678">${esc(school.payment_details)}</textarea></label>
-      <h3>Waiver</h3>
+      <h3 id="set-waiver" class="sec">Waiver</h3>
       <label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>
       <button class="btn" type="submit">Save settings</button></form>
 
-    <h3>Plans</h3>
+    <h3 id="set-plans" class="sec">Plans</h3>
     <div class="card"><p class="note" style="margin:0 0 10px">Give each student or family a plan so invoices fill in the right amount. Add a Stripe payment link to a plan to offer autopay.</p>
       ${plans.map(p => `<details class="plan"><summary><strong>${esc(p.name)}</strong> ${money(p.amount)}${p.per_family ? ' <span class="tag">Whole family</span>' : ""}${p.stripe_link ? ' <span class="tag ok">Autopay</span>' : ""}</summary>
         <form data-plan="${p.id}" style="margin-top:10px">${planFields(p)}<div class="actions"><button class="btn small" type="submit">Save plan</button><button class="btn danger small" type="button" data-rmplan="${p.id}">Remove</button></div></form></details>`).join("") || `<p class="muted">No plans yet.</p>`}
       <details class="plan"><summary><strong>+ Add a plan</strong></summary><form data-plan="new" style="margin-top:10px">${planFields({})}<button class="btn small" type="submit">Add plan</button></form></details></div>
 
-    <h3>Online forms</h3>
+    <h3 id="set-online" class="sec">Online forms</h3>
     <div class="card">
       <p><strong>Sign-up form with waiver</strong></p><p class="note">New members fill in their details and sign. Their student record (and family) is created and shows under People › New sign-ups.</p>
       <div class="actions" style="margin-bottom:16px"><button class="btn ghost small" data-copy="${esc(signupUrl)}">Copy link</button><a class="btn ghost small" href="${esc(signupUrl)}" target="_blank" rel="noopener">Open</a></div>
       <p><strong>Free trial booking form</strong></p><p class="note">Enquiries land in People › Leads. Link to it from your website's "Book a trial" button, or paste the code below into a page.</p>
       <div class="actions"><button class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button></div></div>
 
-    <h3>Back up your data</h3>
+    <h3 id="set-backup" class="sec">Back up your data</h3>
     <div class="card"><p class="muted" style="margin-bottom:12px">Download spreadsheets you can open in Excel or Google Sheets. Do this regularly.</p>
       <div class="actions"><button class="btn ghost" id="ex-s">Students</button><button class="btn ghost" id="ex-a">Attendance</button><button class="btn ghost" id="ex-p">Payments</button><button class="btn ghost" id="ex-l">Leads</button></div></div>
-    <h3>Members page for parents</h3>
-    <div class="card"><p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with an emailed code. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
+    <h3 id="set-members" class="sec">Members page for parents</h3>
+    <div class="card"><p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email or mobile. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
       <div class="actions"><button class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div></div>
-    <h3>Subscription</h3>
+    <h3 id="set-subscription" class="sec">Subscription</h3>
     <div class="card" id="subcard">${subscriptionSummary(school)}</div>
-    <h3>Account</h3><p class="note" style="margin-top:0">Signed in as ${esc(ctx.email || "")}</p><button class="btn ghost" id="out">Sign out</button>`;
+    <h3 id="set-account" class="sec">Account</h3><p class="note" style="margin-top:0">Signed in as ${esc(ctx.email || "")}</p><button class="btn ghost" id="out">Sign out</button>
+    </div></div>`;
+  bindSettingsToc();
   const subBtn = document.getElementById("sub-go"), portalBtn = document.getElementById("sub-portal");
   if (subBtn) subBtn.onclick = guard(() => openBilling("checkout"));
   if (portalBtn) portalBtn.onclick = guard(() => openBilling("portal"));

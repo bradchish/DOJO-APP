@@ -36,7 +36,8 @@ Deno.serve(async (req) => {
     const { data: { user }, error: userErr } = await admin.auth.getUser(token);
     if (userErr || !user) return reply({ error: "Please sign in again" }, 401);
 
-    const { data: staff } = await admin.from("staff").select("school_id, schools(id, name, stripe_customer, comped)").eq("user_id", user.id).maybeSingle();
+    const { data: staff, error: dbErr } = await admin.from("staff").select("school_id, schools(id, name, stripe_customer, comped)").eq("user_id", user.id).maybeSingle();
+    if (dbErr) { console.error("Database error", dbErr); return reply({ error: "Database error: " + dbErr.message }, 500); }
     // deno-lint-ignore no-explicit-any
     const school = (staff as any)?.schools;
     if (!school) return reply({ error: "No dojo found for this account" }, 404);

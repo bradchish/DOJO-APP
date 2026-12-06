@@ -20,6 +20,16 @@ Your existing project becomes the shared one. Your own dojo is marked **comped**
 5. **Custom email sending (SMTP)**: Supabase's built-in email is for testing only and is heavily rate-limited. Connect an email service (e.g. Resend, Postmark, Amazon SES) under Authentication > Emails > SMTP settings, sending from your domain.
 6. **Plan**: move to a paid Supabase plan before charging customers. Free projects can be paused when inactive and don't include daily backups.
 
+## 1b. Text-message sign-in for parents (optional)
+Parents can sign in with a code sent to their mobile. Supabase needs an SMS provider to send the texts (Twilio is the most common; you pay the provider per text).
+1. Create an account with an SMS provider Supabase supports (e.g. Twilio) and buy or verify a sending number or sender ID that works in Australia.
+2. Supabase › Authentication › Sign In / Providers › **Phone**: turn it on, choose the provider, paste its credentials, and save.
+3. Test it: on the login screen tap Parents › Mobile, enter your number, and check the code arrives.
+Until this is set up, choosing Mobile shows "Text message sign-in isn't switched on yet" and parents can use email instead.
+
+## 1c. Remove the "Powered by Netlify" badge
+Netlify › your project › Project configuration › General › **Powered by Netlify badge** › turn it off › Save. No redeploy needed.
+
 ## 2. Stripe (dojos paying you)
 1. Product catalogue > add a product, e.g. "Dojo Tracker", with a **recurring monthly price**. Copy the price ID (`price_...`).
    Put the same price in `PRICE_TEXT` in `config.js`.
