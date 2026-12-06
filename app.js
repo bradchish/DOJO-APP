@@ -475,7 +475,14 @@ async function openBilling(action) {
   if (IN_ANDROID_APP) return;
   const { data, error } = await sb.functions.invoke("billing", { body: { action, return_url: appUrl() + "#/settings" } });
   let msg = data?.error;
-  if (error) { try { msg = (await error.context.json()).error; } catch { msg = msg || "Billing isn't set up yet. See the launch guide."; } }
+  if (error) {
+    // Show Supabase's or the function's own reason, so problems can be fixed.
+    let status = "";
+    try { status = error.context?.status ? ` (${error.context.status})` : ""; const j = await error.context.json(); msg = j.error || j.message || j.msg || JSON.stringify(j); }
+    catch { msg = msg || error.message || "Billing isn't set up yet. See the launch guide."; }
+    msg = "Billing: " + msg + status;
+    console.error("Billing error", error, msg);
+  }
   if (!data?.url) { toast(msg || "Couldn't open billing", true); return; }
   location.href = data.url;
 }
