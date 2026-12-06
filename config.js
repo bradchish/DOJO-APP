@@ -6,9 +6,9 @@ window.APP_CONFIG = {
 
   // Selling the app
   APP_NAME: "KyuConnect",                // shown on the login screen and in emails
-  PRICE_TEXT: "$49 per month",           // shown on the web only (never in the Android app); match your Stripe price
+  PRICE_TEXT: "$39 per month",           // shown on the web only (never in the Android app); match your Stripe price
   TRIAL_DAYS: 14,                        // keep the same as trial_ends in upgrade.sql
-  SUPPORT_EMAIL: "",                     // e.g. "support@chizsites.com"
+  SUPPORT_EMAIL: "kyusupport@gmail.com",                     // e.g. "support@chizsites.com"
   PRIVACY_URL: "privacy.html",
   MEMBER_AUTOPAY: false                  // per-dojo Stripe autopay; turn on once Stripe Connect is built
 };
