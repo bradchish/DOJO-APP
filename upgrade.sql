@@ -1256,9 +1256,9 @@ grant execute on function public.kc_writable_file(uuid, boolean) to authenticate
 grant execute on function public.guardian_files() to authenticated;
 grant execute on function public.guardian_add_file(jsonb) to authenticated;
 
--- The private storage bucket (up to 500 MB a file; Supabase's project-wide upload limit must also allow it).
+-- The private storage bucket (up to 200 MB a file; Supabase's project-wide upload limit must also allow it).
 do $$ begin
-  insert into storage.buckets (id, name, public, file_size_limit) values ('dojo-files', 'dojo-files', false, 524288000)
+  insert into storage.buckets (id, name, public, file_size_limit) values ('dojo-files', 'dojo-files', false, 209715200)
   on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
 exception when others then raise notice 'Please create a private Storage bucket named dojo-files in the dashboard (%).', sqlerrm;
 end $$;

@@ -748,6 +748,8 @@ function init() {
     if (id !== uid) { uid = id; ctx = null; setTimeout(route, 0); }
   });
   window.addEventListener("hashchange", route);
+  // Closing the app or tab with changes not saved: the browser asks "Leave site?".
+  window.addEventListener("beforeunload", e => { if (unsaved().length) { e.preventDefault(); e.returnValue = ""; } });
   // Tapping anywhere on a date or time field opens the calendar/clock, not just the little icon.
   document.addEventListener("click", e => {
     const i = e.target.closest('input[type="date"], input[type="time"]');
@@ -759,6 +761,12 @@ function init() {
 
 async function route() {
   try {
+    if (leaveGuard && location.hash !== leaveGuard.hash) {
+      // Leaving a page with changes not saved: stay put and ask first.
+      const items = unsaved(), to = location.hash || "#/home";
+      if (items.length) { history.replaceState(null, "", leaveGuard.hash); askLeave(items, () => { location.hash = to; }); return; }
+      leaveGuard = null;
+    }
     const [page, id, extra] = (location.hash || "#/home").slice(2).split("/");
     document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());   // close any open panel when the page changes
     // Public pages: no login needed.
@@ -1014,45 +1022,11 @@ function viewPaywall() {
   document.getElementById("out").onclick = () => sb.auth.signOut();
 }
 
-// Settings side menu: tap to jump to a section; the section you're reading lights up as you scroll.
-function bindSettingsToc() {
-  const toc = document.getElementById("settings-toc"); if (!toc) return;
-  const links = [...toc.querySelectorAll("a")], heads = links.map(a => document.getElementById("set-" + a.dataset.sec));
-  let current = null, ticking = false, lockUntil = 0;
-  const setOn = i => {
-    current = i;
-    links.forEach((a, k) => { a.classList.toggle("on", k === i); if (k === i) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
-    const a = links[i];
-    if (toc.scrollWidth > toc.clientWidth) toc.scrollTo({ left: a.offsetLeft - toc.clientWidth / 2 + a.offsetWidth / 2, behavior: "smooth" });
-  };
-  const mark = () => {
-    ticking = false;
-    if (!document.body.contains(toc)) { window.removeEventListener("scroll", onScroll); return; }
-    if (Date.now() < lockUntil) return;          // just tapped a section: keep it lit while the page scrolls
-    const line = 130;
-    let i = 0;
-    heads.forEach((h, k) => { if (h && h.getBoundingClientRect().top <= line) i = k; });
-    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) i = heads.length - 1; // bottom of the page
-    if (i !== current) setOn(i);
-  };
-  const onScroll = () => { if (!ticking) { ticking = true; requestAnimationFrame(mark); } };
-  window.addEventListener("scroll", onScroll, { passive: true });
-  toc.addEventListener("click", e => {
-    const a = e.target.closest("a"); if (!a) return;
-    e.preventDefault();   // keep the app's #/settings address
-    const h = document.getElementById("set-" + a.dataset.sec);
-    lockUntil = Date.now() + 1200; setOn(links.indexOf(a));
-    window.scrollTo({ top: h.getBoundingClientRect().top + window.scrollY - 90, behavior: "smooth" });
-  });
-  mark();
-}
-
 // Settings › Payment methods: how members can pay this dojo (shown on invoices, emails and the members page).
 function paymentSettingsHtml(sc) {
   const m = sc.payment_methods || {};
   const on = (k, label, body = "") => `<div class="pm"><label class="inline-check"><input type="checkbox" name="pm_${k}" ${m[k]?.on ? "checked" : ""}><b>${label}</b></label>${body ? `<div class="pm-body">${body}</div>` : ""}</div>`;
-  return `<h3 id="set-paymethods" class="sec hrow"><span>Payment methods</span>${helpBtn("paymethods")}</h3>
-    <p class="note" style="margin-top:0">Tick the ways members can pay. They appear on every invoice, in invoice emails and on the parents' members page.</p>
+  return `<p class="note" style="margin-top:0">Tick the ways members can pay. They appear on every invoice, in invoice emails and on the parents' members page.</p>
     ${on("bank", "Bank transfer", `<label>Account name<input name="pm_bank_name" value="${esc(m.bank?.name)}" maxlength="80"></label>
       <div class="grid2"><label>BSB<input name="pm_bank_bsb" value="${esc(m.bank?.bsb)}" maxlength="10" inputmode="numeric"></label><label>Account number<input name="pm_bank_account" value="${esc(m.bank?.account)}" maxlength="20" inputmode="numeric"></label></div>`)}
     ${on("payid", "PayID", `<div class="grid2"><label>PayID (email, mobile or ABN)<input name="pm_payid_id" value="${esc(m.payid?.id)}" maxlength="100"></label><label>Name it shows<input name="pm_payid_name" value="${esc(m.payid?.name)}" maxlength="80"></label></div>`)}
@@ -1077,11 +1051,11 @@ function readPaymentSettings(f) {
 // Settings › Automatic billing: invoices created (and emailed) for each new month or school term.
 function automationSettingsHtml(sc) {
   const b = sc.billing || {}, mode = b.mode || "off", cycle = b.cycle || "month";
-  return `<h3 id="set-automation" class="sec hrow"><span>Automatic billing</span>${helpBtn("automation")}</h3>
-    <div class="checks">
+  return `<div class="checks ab-modes">
       <label><input type="radio" name="ab_mode" value="off" ${mode === "off" ? "checked" : ""}>Off: I'll create invoices myself in Payments</label>
       <label><input type="radio" name="ab_mode" value="review" ${mode === "review" ? "checked" : ""}>Prepare them for me to check and send (drafts)</label>
       <label><input type="radio" name="ab_mode" value="auto" ${mode === "auto" ? "checked" : ""}>Fully automatic: create and email them</label></div>
+    <div class="ab-more">
     <div class="grid2"><label>Bill every<select name="ab_cycle">${opt("month", "Month", cycle)}${opt("term", "School term", cycle)}</select></label>
       <label>State (for school terms and holidays)<select name="school_state">${opt("NSW", "NSW", sc.state)}${opt("QLD", "Queensland", sc.state)}</select></label></div>
     <div class="grid2"><label>Day of the month to bill<input name="ab_day" type="number" min="1" max="28" value="${b.day ?? 1}"></label>
@@ -1091,7 +1065,7 @@ function automationSettingsHtml(sc) {
     <label class="inline-check"><input type="checkbox" name="ab_reminders" ${b.reminders ? "checked" : ""}>Email one reminder when an invoice is overdue by
       <input name="ab_reminder_days" type="number" min="1" max="60" value="${b.reminder_days ?? 7}" class="fee-input" aria-label="Days overdue before reminder"> days</label>
     <label>Replies to invoice emails go to<input name="reply_email" type="email" value="${esc(sc.reply_email || ctx.email || "")}" maxlength="200"></label>
-    <p class="note">Automatic invoices use each student's plan amount (or the usual fee), one per family. Emails come from "${esc(sc.name)} via KyuConnect".</p>`;
+    <p class="note">Automatic invoices use each student's plan amount (or the usual fee), one per family. Emails come from "${esc(sc.name)} via KyuConnect".</p></div>`;
 }
 function readAutomationSettings(f) {
   const n = (k, d) => { const x = parseInt(f[k].value, 10); return Number.isFinite(x) ? x : d; };
@@ -1708,16 +1682,18 @@ async function viewFormEdit(id) {
     list.lastElementChild.scrollIntoView({ behavior: "smooth", block: "center" });
   };
   ["fe-title", "fe-intro"].forEach(x => document.getElementById(x).oninput = () => { dirty = true; });
-  document.getElementById("fe-save").onclick = guard(async () => {
-    if (fields.filter(f => f.type === "signature").length > 1) { toast("Use only one signature per form", true); return; }
+  const saveForm = async () => {
+    if (fields.filter(f => f.type === "signature").length > 1) throw new Error("Use only one signature per form");
     await q(sb.from("forms").update({ title: document.getElementById("fe-title").value.trim() || "Untitled form", intro: nullIfEmpty(document.getElementById("fe-intro").value), fields }).eq("id", id));
-    dirty = false; toast("Form saved. Forms already sent keep the version they were sent with.");
-  });
+    dirty = false;
+  };
+  document.getElementById("fe-save").onclick = guard(async () => { await saveForm(); toast("Form saved. Forms already sent keep the version they were sent with."); });
   document.getElementById("fe-del").onclick = guard(async () => {
     if (!confirm("Delete this form? Responses already filled in are kept.")) return;
-    await q(sb.from("forms").update({ active: false }).eq("id", id)); toast("Form deleted"); location.hash = "#/forms";
+    await q(sb.from("forms").update({ active: false }).eq("id", id)); dirty = false; toast("Form deleted"); location.hash = "#/forms";
   });
-  window.addEventListener("hashchange", function warn() { window.removeEventListener("hashchange", warn); if (dirty) toast("Unsaved form changes were discarded", true); }, { once: true });
+  const editor = document.getElementById("fe-save");
+  leaveGuard = { hash: location.hash, items: () => (dirty && document.body.contains(editor) ? [{ name: "this form", save: saveForm, discard: () => { dirty = false; } }] : []) };
   draw();
 }
 
@@ -4046,127 +4022,193 @@ async function viewInvoice(id, payerKey) {
 }
 
 /* ---------- settings ---------- */
+/* ---------- unsaved changes: ask before leaving a page with edits ---------- */
+// leaveGuard = { hash, items: () => [{ name, save, discard }] } for the page on screen.
+let leaveGuard = null, settingsLast = null;
+const fieldChanged = el => {
+  if (!el.name || el.disabled || ["submit", "button", "file", "hidden"].includes(el.type)) return false;
+  if (el.type === "checkbox" || el.type === "radio") return el.checked !== el.defaultChecked;
+  if (el.tagName === "SELECT") { const d = [...el.options].findIndex(o => o.defaultSelected); return el.selectedIndex !== (d < 0 ? 0 : d); }
+  return el.value !== el.defaultValue;
+};
+const formDirty = f => [...f.elements].some(fieldChanged);
+// After saving, what's on screen becomes the new "unchanged" state.
+function commitForm(f) {
+  [...f.elements].forEach(el => {
+    if (el.type === "checkbox" || el.type === "radio") el.defaultChecked = el.checked;
+    else if (el.tagName === "SELECT") [...el.options].forEach(o => { o.defaultSelected = o.selected; });
+    else if ("defaultValue" in el && el.type !== "file") el.defaultValue = el.value;
+  });
+}
+const unsaved = () => (leaveGuard ? leaveGuard.items() : []);
+// "Save your changes?" Save, discard, or keep editing. then() runs once it's OK to leave.
+function askLeave(items, then) {
+  document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());
+  const wrap = document.createElement("div");
+  wrap.className = "sheet-wrap";
+  wrap.innerHTML = `<div class="sheet" role="alertdialog" aria-modal="true" aria-label="Unsaved changes"><h2>Save your changes?</h2>
+    <p>You changed <b>${esc(items.map(i => i.name).join(", "))}</b> but haven't saved yet.</p>
+    <div class="actions leave-actions"><button class="btn" type="button" data-l="save">Save changes</button><button class="btn danger" type="button" data-l="discard">Discard changes</button><button class="btn ghost" type="button" data-l="stay">Keep editing</button></div></div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove(), btns = () => wrap.querySelectorAll("button");
+  wrap.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  wrap.onclick = async e => {
+    if (e.target === wrap) return close();
+    const b = e.target.closest("[data-l]"); if (!b) return;
+    if (b.dataset.l === "stay") return close();
+    if (b.dataset.l === "save") {
+      btns().forEach(x => { x.disabled = true; });
+      try { for (const i of items) await i.save(); }
+      catch (err) { toast(String(err?.message || err).replace(/^PLAN_LIMIT:\s*/, ""), true); btns().forEach(x => { x.disabled = false; }); return; }
+      toast("Changes saved");
+    } else items.forEach(i => i.discard?.());
+    leaveGuard = null; close(); then();
+  };
+  setTimeout(() => wrap.querySelector("[data-l=save]").focus(), 50);
+}
+// Bar above the tabs while Settings has unsaved edits: always one tap from Save, however long the section.
+function settingsSaveBar() {
+  const items = unsaved();
+  document.querySelectorAll(".sgroup").forEach(g => { const t = g.querySelector(".sg-dirty"); if (t) t.hidden = !items.some(i => g.contains(i.form)); });
+  let el = document.getElementById("savebar");
+  if (!items.length) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement("div"); el.id = "savebar"; el.className = "bulkbar savebar"; el.setAttribute("role", "region"); el.setAttribute("aria-label", "Changes not saved");
+    el.innerHTML = `<span class="bulk-count"></span><button type="button" class="btn small ghost" data-sb="discard">Undo</button><button type="button" class="btn small" data-sb="save">Save</button>`;
+    root.appendChild(el);
+    el.onclick = guard(async e => {
+      const b = e.target.closest("[data-sb]"); if (!b) return;
+      const list = unsaved();
+      if (b.dataset.sb === "discard") { list.forEach(i => i.discard()); toast("Changes discarded"); }
+      else { b.disabled = true; try { for (const i of list) await i.save(); toast("Changes saved"); } finally { b.disabled = false; } }
+      settingsSaveBar();
+    });
+  }
+  // Only the text changes, so a tap on Save isn't lost when a field's change event redraws the bar.
+  el.firstElementChild.innerHTML = `Not saved: <b>${esc(items.map(i => i.name).join(", "))}</b>`;
+}
+
 async function viewSettings(id) {
   const v = loading(), school = ctx.school;
   const plans = await loadPlans();
   const base = location.origin + location.pathname;
   const signupUrl = `${base}#/signup/${school.id}`, trialUrl = `${base}#/trial/${school.id}`;
   const embed = `<iframe src="${trialUrl}" title="Book a free trial" style="width:100%;height:1100px;border:0"></iframe>`;
-
   const owner = isOwner();
-  const SECTIONS = owner
-    ? [["school", "School"], ["grading", "Grading"], ["invoices", "Invoices"], ["paymethods", "Payment methods"], ["automation", "Automatic billing"], ["waiver", "Waiver"], ["plans", "Plans"],
-       ["online", "Online forms"], ["import", "Import"], ["checkin", "Self check-in"], ["staff", "Staff logins"], ["backup", "Xero and backups"], ["members", "Members page"], ["subscription", "Subscription"], ["account", "Your login"], ["support", "Help and support"]]
-    : [["checkin", "Self check-in"], ["members", "Members page"], ["account", "Your login"], ["support", "Help and support"]];
   const fy = (() => { const d = new Date(), y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return `${y}-07-01`; })();
   const acc = school.accounting || {};
-  const sec = (k, title, help = "") => `<h3 id="set-${k}" class="sec hrow"><span>${title}</span>${helpBtn(help)}</h3>`;
-  v.classList.add("wide");
-  v.innerHTML = `<h2>Settings</h2><div class="settings-wrap">
-    <nav class="toc" id="settings-toc" aria-label="Settings sections">${SECTIONS.map(([k, l]) => `<a href="#set-${k}" data-sec="${k}">${l}</a>`).join("")}</nav>
-    <div class="settings-body">
-    ${owner ? `<form id="sf" class="card"><h3 id="set-school" class="sec" style="margin-top:0">School</h3><label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
-      <label>Belt ranks, one per line, lowest first<textarea name="belts" rows="7">${esc((school.belts || []).join("\n"))}</textarea></label>
-      <h3 id="set-grading" class="sec">Grading readiness</h3>
+  const want = id === "plans" ? "subscription" : id || settingsLast;
+
+  // A fold-out group: icon, title and one line saying what's inside.
+  const grp = (k, icon, title, line, body, help = "") => `<details class="sgroup" id="set-${k}" data-sec="${k}"${want === k ? " open" : ""}>
+    <summary><span class="sg-ico" aria-hidden="true">${icon}</span><span class="sg-t"><b>${title}</b><small>${line}</small></span>
+      <span class="sg-dirty" hidden>Not saved</span>${helpBtn(help)}<span class="sg-chev" aria-hidden="true"></span></summary>
+    <div class="sg-body">${body}</div></details>`;
+  // A small form inside a group, with its own Save button.
+  const sub = (fid, title, body, help = "", label = "Save") => `<form id="${fid}" class="sform">${title ? `<h3 class="hrow sub-h"><span>${title}</span>${helpBtn(help)}</h3>` : ""}${body}
+    <div class="sform-foot"><button class="btn small" type="submit">${label}</button></div></form>`;
+
+  const groups = owner ? [
+    grp("school", "🏫", "Dojo details", "Your dojo's name and belt ranks", sub("f-school", "", `
+      <label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
+      <label>Belt ranks, one per line, lowest first<textarea name="belts" rows="7">${esc((school.belts || []).join("\n"))}</textarea></label>`)),
+    grp("grading", "🥋", "Grading", "When students are ready, stripes and the grading fee", sub("f-grading", "", `
       <div class="grid2"><label>Classes needed since last grading<input name="grading_min_classes" type="number" min="0" required value="${school.grading_min_classes ?? 30}"></label>
       <label>Months needed since last grading<input name="grading_min_months" type="number" min="0" required value="${school.grading_min_months ?? 3}"></label></div>
       <label class="inline-check"><input type="checkbox" name="grading_need_syllabus" ${school.grading_need_syllabus ? "checked" : ""}>Students must also finish their syllabus to be "Ready" <a href="#/syllabus">Edit syllabus</a></label>
       <div class="grid2"><label>Stripes between belts (0 = don't use stripes) ${helpBtn("stripes")}<input name="max_stripes" type="number" min="0" max="10" required value="${school.max_stripes ?? 4}"></label>
-      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label></div>
-      <h3 id="set-invoices" class="sec">Invoices</h3>
-      <label>Usual fee, for students without a plan<input name="default_fee" type="number" min="0" step="0.01" value="${school.default_fee ?? ""}" placeholder="e.g. 90"></label>
-      ${paymentSettingsHtml(school)}
-      ${automationSettingsHtml(school)}
-      <h3 id="set-waiver" class="sec">Waiver</h3>
-      <label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>
-      <button class="btn" type="submit">Save settings</button></form>
-
-    <h3 id="set-plans" class="sec">Plans</h3>
-    <div class="card"><p class="note" style="margin:0 0 10px">Give each student or family a plan so invoices fill in the right amount.${cfg.MEMBER_AUTOPAY ? " Add a Stripe payment link to a plan to offer autopay." : ""}</p>
-      ${plans.map(p => `<details class="plan"><summary><strong>${esc(p.name)}</strong> ${money(p.amount)}${p.per_family ? ' <span class="tag">Whole family</span>' : ""}${p.stripe_link ? ' <span class="tag ok">Autopay</span>' : ""}</summary>
-        <form data-plan="${p.id}" style="margin-top:10px">${planFields(p)}<div class="actions"><button class="btn small" type="submit">Save plan</button><button class="btn danger small" type="button" data-rmplan="${p.id}">Remove</button></div></form></details>`).join("") || `<p class="muted">No plans yet.</p>`}
-      <details class="plan"><summary><strong>+ Add a plan</strong></summary><form data-plan="new" style="margin-top:10px">${planFields({})}<button class="btn small" type="submit">Add plan</button></form></details></div>
-
-    <h3 id="set-online" class="sec">Online forms</h3>
-    <div class="card">
+      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label></div>`)),
+    grp("fees", "💳", "Fees and payments", "Usual fee, how members pay, and automatic invoices",
+      sub("f-fee", "Usual fee", `<label>For students without a plan<input name="default_fee" type="number" min="0" step="0.01" value="${school.default_fee ?? ""}" placeholder="e.g. 90"></label>`)
+      + sub("f-pay", "Payment methods", paymentSettingsHtml(school), "paymethods")
+      + sub("f-auto", "Automatic billing", automationSettingsHtml(school), "automation")),
+    grp("plans", "📋", "Membership plans", "A price for each kind of membership", `<div id="plans-box"></div>`),
+    grp("online", "📝", "Sign-up form and waiver", "Online sign-ups, free trial bookings and your waiver", `
       <p><strong>Sign-up form with waiver</strong></p><p class="note">New members fill in their details and sign. Their student record (and family) is created and shows under People › New sign-ups.</p>
-      <div class="actions" style="margin-bottom:16px"><button class="btn ghost small" data-copy="${esc(signupUrl)}">Copy link</button><a class="btn ghost small" href="${esc(signupUrl)}" target="_blank" rel="noopener">Open</a></div>
-      <p><strong>Free trial booking form</strong></p><p class="note">Enquiries land in People › Leads. Link to it from your website's "Book a trial" button, or paste the code below into a page.</p>
-      <div class="actions"><button class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button></div></div>` : ""}
-
-    ${owner ? `${sec("import", "Import from another app", "import")}
-    <div class="card">${desc("Moving from Gymdesk, Revolutionise Sport, Clubworx, Spark, Kicksite, Zen Planner, Mindbody or a spreadsheet? Bring your members and attendance across in a few minutes.")}
-      <div class="actions"><a class="btn" href="#/import">Import members</a><a class="btn ghost" href="${esc(freeSetupMail())}">🎁 Ask for free setup</a></div>
-      <p class="note">Rather we did it? Setup is free: send us your export and we'll bring everything across for you.</p></div>` : ""}
-    ${sec("checkin", "Self check-in", "kiosk")}
-    <div class="card">${desc("Let students check themselves in: a tablet at the door, or a QR code poster parents scan with their phone.")}
+      <div class="actions" style="margin-bottom:16px"><button type="button" class="btn ghost small" data-copy="${esc(signupUrl)}">Copy link</button><a class="btn ghost small" href="${esc(signupUrl)}" target="_blank" rel="noopener">Open</a></div>
+      <p><strong>Free trial booking form</strong></p><p class="note">Enquiries land in People › Leads. Link to it from your website's "Book a trial" button, or paste the code into a page.</p>
+      <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button type="button" class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button></div>
+      ${sub("f-waiver", "Waiver", `<label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>`)}`)]
+    : [];
+  const members = `<p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email or mobile. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
+      <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div>
+      ${owner ? sub("chat-f", "Dojo chat", `<div class="checks"><label><input type="radio" name="chat_mode" value="off" ${(school.chat_mode || "off") === "off" ? "checked" : ""}>Off (parents can still message the dojo privately)</label>
+        <label><input type="radio" name="chat_mode" value="staff" ${school.chat_mode === "staff" ? "checked" : ""}>Only staff can post (a noticeboard parents can read)</label>
+        <label><input type="radio" name="chat_mode" value="everyone" ${school.chat_mode === "everyone" ? "checked" : ""}>Everyone can chat (you can remove messages)</label></div>`, "messages") : ""}`;
+  groups.push(
+    grp("members", "👨‍👩‍👧", "Parents and dojo chat", owner ? "How parents sign in, and whether they can chat" : "How parents sign in", members, "notify"),
+    grp("checkin", "✅", "Self check-in", "A tablet at the door, or a QR code poster", `${desc("Let students check themselves in: a tablet at the door, or a QR code poster parents scan with their phone.")}
       <div class="qr-wrap"><div id="qr-box" class="qr-box"></div>
         <div><p><strong>QR code poster</strong></p><p class="note">Parents scan it, sign in to the members page and tap Check in. It works from 45 minutes before a class until 15 minutes after it.</p>
-        <div class="actions"><a class="btn ghost small" href="#/poster">Print poster</a><button class="btn ghost small" data-copy="${esc(appUrl() + "#/here")}">Copy link</button></div></div></div>
+        <div class="actions"><a class="btn ghost small" href="#/poster">Print poster</a><button type="button" class="btn ghost small" data-copy="${esc(appUrl() + "#/here")}">Copy link</button></div></div></div>
       <p style="margin-top:14px"><strong>Tablet at the door</strong></p><p class="note">Open ${esc(APP)} on a tablet, sign in, and tap below. Students tap their own name.</p>
-      <a class="btn ghost small" href="#/kiosk">Start self check-in mode</a></div>
-
-    ${owner ? `${sec("staff", "Staff logins", "staff")}
-    <div class="card" id="staff-box">${desc("Give instructors their own login. They can't see payments or change settings.")}<p class="muted">Loading…</p></div>
-
-    ${sec("backup", "Xero and backups", "xero")}
-    <div class="card"><p><strong>Accounting export for Xero</strong></p>
+      <a class="btn ghost small" href="#/kiosk">Start self check-in mode</a>`, "kiosk"));
+  if (owner) groups.push(
+    grp("staff", "👥", "Staff logins", "Give instructors their own login", `<div id="staff-box">${desc("Give instructors their own login. They can't see payments or change settings.")}<p class="muted">Loading…</p></div>`, "staff"),
+    grp("data", "📦", "Import, Xero and backups", "Bring members across, export for your accountant, download backups", `
+      <p style="margin-top:0"><strong>Import from another app</strong> ${helpBtn("import")}</p>
+      ${desc("Moving from Gymdesk, Revolutionise Sport, Clubworx, Spark, Kicksite, Zen Planner, Mindbody or a spreadsheet? Bring your members and attendance across in a few minutes.")}
+      <div class="actions"><a class="btn" href="#/import">Import members</a><a class="btn ghost" href="${esc(freeSetupMail())}">🎁 Ask for free setup</a></div>
+      <p class="note">Rather we did it? Setup is free: send us your export and we'll bring everything across for you.</p>
+      <p style="margin-top:18px"><strong>Accounting export for Xero</strong> ${helpBtn("xero")}</p>
       <form id="xf"><div class="grid2"><label>From<input type="date" name="from" value="${fy}"></label><label>To<input type="date" name="to" value="${todayIso()}"></label></div>
         <div class="grid2"><label>GST<select name="tax">${opt("none", "Not registered for GST", acc.tax || "none")}${opt("gst", "Registered: fees include GST", acc.tax)}</select></label>
         <label>Sales account code<input name="account" maxlength="10" value="${esc(acc.account || "200")}"></label></div>
         <div class="actions"><button class="btn ghost" type="submit" name="kind" value="invoices">Invoices for Xero</button><button class="btn ghost" type="button" id="x-pay">Payments received</button></div></form>
-      <p style="margin-top:16px"><strong>Back up your data</strong></p><p class="note" style="margin-bottom:12px">Spreadsheets you can open in Excel or Google Sheets. Do this regularly.</p>
-      <div class="actions"><button class="btn ghost" id="ex-s">Students</button><button class="btn ghost" id="ex-a">Attendance</button><button class="btn ghost" id="ex-p">Payments</button><button class="btn ghost" id="ex-l">Leads</button></div></div>` : ""}
-
-    <h3 id="set-members" class="sec hrow"><span>Members page for parents</span>${helpBtn("notify")}</h3>
-    ${owner ? `<form id="chat-f" class="card"><p style="margin-top:0"><strong>Dojo chat</strong> ${helpBtn("messages")}</p>
-      <div class="checks"><label><input type="radio" name="chat_mode" value="off" ${(school.chat_mode || "off") === "off" ? "checked" : ""}>Off (parents can still message the dojo privately)</label>
-        <label><input type="radio" name="chat_mode" value="staff" ${school.chat_mode === "staff" ? "checked" : ""}>Only staff can post (a noticeboard parents can read)</label>
-        <label><input type="radio" name="chat_mode" value="everyone" ${school.chat_mode === "everyone" ? "checked" : ""}>Everyone can chat (you can remove messages)</label></div>
-      <button class="btn small" type="submit">Save</button></form>` : ""}
-    <div class="card"><p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email or mobile. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
-      <div class="actions"><button class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div></div>
-    ${owner ? `<h3 id="set-subscription" class="sec">Subscription</h3>
-    <div class="card" id="subcard">${subscriptionSummary(school)}</div>` : ""}
-    ${sec("account", "Your login", "account")}
-    <div class="card"><p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
-      <form id="acc-name" class="bar" style="margin-top:10px"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. Sensei Brad)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
+      <p style="margin-top:18px"><strong>Back up your data</strong></p><p class="note" style="margin-bottom:12px">Spreadsheets you can open in Excel or Google Sheets. Do this regularly.</p>
+      <div class="actions"><button type="button" class="btn ghost" id="ex-s">Students</button><button type="button" class="btn ghost" id="ex-a">Attendance</button><button type="button" class="btn ghost" id="ex-p">Payments</button><button type="button" class="btn ghost" id="ex-l">Leads</button></div>`),
+    grp("subscription", "⭐", "Subscription", `Your ${esc(APP)} plan and student limit`, `<div id="subcard">${subscriptionSummary(school)}</div>`));
+  groups.push(
+    grp("account", "🔑", "Your login", "Your name, email and password", `<p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
+      <form id="acc-name" class="bar sform-inline"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. Sensei Brad)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
       <form id="acc-email" class="bar" style="margin-top:10px"><input type="email" name="email" required placeholder="New email address" aria-label="New email address" style="margin-top:0"><button class="btn small" type="submit">Change email</button></form>
       <form id="acc-pass" class="bar" style="margin-top:10px"><input type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="New password (8+ characters)" aria-label="New password" style="margin-top:0"><button class="btn small" type="submit">Change password</button></form>
-      <button class="btn ghost" id="out" style="margin-top:14px">Sign out</button></div>
-    <h3 id="set-support" class="sec">Help and support</h3>
-    <div class="card"><p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
+      <button type="button" class="btn ghost" id="out" style="margin-top:14px">Sign out</button>`, "account"),
+    grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><a class="btn" id="support" href="#">Contact support</a>${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 9</p></div>
-    </div></div>`;
-  bindSettingsToc();
-  const portalBtn = document.getElementById("sub-portal");
-  if (portalBtn) portalBtn.onclick = guard(() => openBilling("portal"));
-  const cards = document.getElementById("plan-cards"), uline = document.getElementById("usage-line");
-  if (uline) loadUsage().then(u => {
-    if (!u) return;
-    uline.innerHTML = `<p class="stat">Active students: <b>${u.used}</b>${u.limit ? ` of ${u.limit}` : ""}${u.limit ? "" : school.subscription_status === "trialing" ? " (no limit during your trial)" : ""}</p>
-      ${u.limit ? `<span class="meter" aria-hidden="true"><span style="width:${Math.min(100, Math.round(u.used / u.limit * 100))}%"></span></span>` : ""}`;
-    if (cards) { cards.innerHTML = planCards(school, u); bindPlanCards(cards); }
-  });
-  if (id === "plans") setTimeout(() => document.getElementById("set-subscription")?.scrollIntoView({ behavior: "smooth" }), 300);
+      <p class="note">${esc(SUPPORT)} · Build 10</p>`));
+
+  v.innerHTML = `<h2>Settings</h2>${desc("Tap a section to open it. Each part has its own Save button, and we'll check with you before you leave with changes not saved.")}
+    <div class="sgroups">${groups.join("")}</div>`;
+
+  // ---- saving, and keeping track of what's changed ----
+  const forms = new Map();   // form -> { name, save }
+  const doSave = async f => {
+    const btn = f.querySelector("[type=submit]"); if (btn) btn.disabled = true;
+    try { await forms.get(f).save(f); commitForm(f); } finally { if (btn) btn.disabled = false; settingsSaveBar(); }
+  };
+  const track = (f, name, save, done = "Saved") => {
+    if (!f) return;
+    forms.set(f, { name, save });
+    f.onsubmit = guard(async e => { e.preventDefault(); if (!f.reportValidity()) return; await doSave(f); toast(done); });
+  };
+  leaveGuard = { hash: location.hash, items: () => [...forms.keys()].filter(f => document.body.contains(f) && formDirty(f))
+    .map(f => ({ form: f, name: forms.get(f).name, save: () => { if (!f.reportValidity()) throw new Error(`Check ${forms.get(f).name}`); return doSave(f); }, discard: () => f.reset() })) };
+  v.addEventListener("input", settingsSaveBar);
+  v.addEventListener("change", settingsSaveBar);
+  v.addEventListener("reset", () => setTimeout(settingsSaveBar, 0));
+
+  // One group open at a time keeps the page short. Edits in a closed group are kept until you save or undo them.
+  v.querySelectorAll(".sgroup").forEach(g => g.addEventListener("toggle", () => {
+    if (!g.open) { if (settingsLast === g.dataset.sec) settingsLast = null; return; }
+    settingsLast = g.dataset.sec;
+    v.querySelectorAll(".sgroup[open]").forEach(o => { if (o !== g) o.open = false; });
+    requestAnimationFrame(() => { const t = g.getBoundingClientRect().top; if (t < 60 || t > innerHeight * 0.5) window.scrollTo({ top: t + scrollY - 70, behavior: "smooth" }); });
+  }));
+  if (want) { const g = document.getElementById("set-" + want); if (g) { g.open = true; setTimeout(() => g.scrollIntoView({ block: "start", behavior: "smooth" }), 250); } }
 
   const qrBox = document.getElementById("qr-box");
   if (qrBox) qrBox.innerHTML = window.KCQR ? window.KCQR(appUrl() + "#/here", 150) : `<p class="note">QR code unavailable</p>`;
   document.getElementById("support").href = mailHref(SUPPORT, `${APP} support – ${school.name}`, [
     "Hi,", "", "(Describe your question or what went wrong here.)", "", "", "----", `Dojo: ${school.name}`, `Login: ${ctx.email || ""}`,
-    `Role: ${ctx.role || "owner"}`, `App: build 9, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
-  staffName().then(n => { const i = document.querySelector("#acc-name [name=display_name]"); if (i && staffNameCache) i.value = n; });
-  document.getElementById("acc-name").onsubmit = guard(async e => {
-    e.preventDefault(); const n = e.target.display_name.value.trim();
+    `Role: ${ctx.role || "owner"}`, `App: build 10, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
+
+  const nameForm = document.getElementById("acc-name");
+  staffName().then(n => { const i = nameForm.display_name; if (i && staffNameCache && !fieldChanged(i)) { i.value = n; i.defaultValue = n; } });
+  track(nameForm, "Your name", async f => {
+    const n = f.display_name.value.trim();
     await q(sb.from("parent_profiles").upsert({ user_id: ctx.uid, display_name: n || null, updated_at: new Date().toISOString() }, { onConflict: "user_id" }));
-    staffNameCache = n; toast("Saved");
-  });
-  const cf = document.getElementById("chat-f");
-  if (cf) cf.onsubmit = guard(async e => {
-    e.preventDefault(); const m = e.target.chat_mode.value;
-    await q(sb.from("schools").update({ chat_mode: m }).eq("id", school.id)); ctx.school.chat_mode = m;
-    toast(m === "off" ? "Dojo chat turned off" : "Dojo chat is on. Parents see it under Messages.");
+    staffNameCache = n;
   });
   document.getElementById("acc-email").onsubmit = guard(async e => {
     e.preventDefault();
@@ -4181,36 +4223,10 @@ async function viewSettings(id) {
     if (error) { toast(/reauth|recent/i.test(error.message) ? "For security, sign out and back in, then change your password." : error.message, true); return; }
     toast("Password changed"); e.target.reset();
   });
-  document.getElementById("out").onclick = () => sb.auth.signOut();
-  v.onclick = guard(async e => { const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy); });
-  if (!owner) return;
-  bindStaff();
-  document.getElementById("xf").onsubmit = guard(async e => {
-    e.preventDefault(); const f = e.target;
-    await xeroExport(f, "invoices");
-  });
-  document.getElementById("x-pay").onclick = guard(() => xeroExport(document.getElementById("xf"), "payments"));
-  document.getElementById("sf").onsubmit = guard(async e => {
-    e.preventDefault(); const f = e.target;
-    const belts = f.belts.value.split("\n").map(b => b.trim()).filter(Boolean);
-    if (!belts.length) { toast("Add at least one belt rank", true); return; }
-    await q(sb.from("schools").update({ name: f.name.value.trim(), belts,
-      grading_min_classes: Number(f.grading_min_classes.value), grading_min_months: Number(f.grading_min_months.value),
-      default_fee: f.default_fee.value === "" ? null : Number(f.default_fee.value),
-      grading_fee: f.grading_fee.value === "" ? null : Number(f.grading_fee.value),
-      max_stripes: Math.min(10, Math.max(0, Number(f.max_stripes.value) || 0)), grading_need_syllabus: f.grading_need_syllabus.checked,
-      waiver_text: f.waiver_text.value.trim(), ...readPaymentSettings(f), ...readAutomationSettings(f) }).eq("id", school.id));
-    ctx = null; toast("Settings saved"); route();
-  });
-  v.querySelectorAll("form[data-plan]").forEach(f => f.onsubmit = guard(async e => {
-    e.preventDefault();
-    const link = f.stripe_link ? nullIfEmpty(f.stripe_link.value) : (plans.find(x => x.id === f.dataset.plan)?.stripe_link ?? null);
-    if (link && !/^https:\/\/(buy\.stripe\.com|checkout\.stripe\.com)\//.test(link)) { toast("That doesn't look like a Stripe payment link (https://buy.stripe.com/…)", true); return; }
-    const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link };
-    if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
-    else await q(sb.from("plans").update(rec).eq("id", f.dataset.plan));
-    toast("Plan saved"); route();
-  }));
+  document.getElementById("out").onclick = () => {
+    const items = unsaved();
+    if (items.length) askLeave(items, () => sb.auth.signOut()); else sb.auth.signOut();
+  };
   v.onclick = guard(async e => {
     const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy);
     const r = e.target.closest("[data-rmplan]"); if (!r) return;
@@ -4218,8 +4234,70 @@ async function viewSettings(id) {
     await q(sb.from("plans").update({ active: false }).eq("id", r.dataset.rmplan));
     await q(sb.from("students").update({ plan_id: null }).eq("plan_id", r.dataset.rmplan));
     await q(sb.from("families").update({ plan_id: null }).eq("plan_id", r.dataset.rmplan));
-    toast("Plan removed"); route();
+    toast("Plan removed"); drawPlans(await loadPlans());
   });
+  if (!owner) return;
+
+  // Each part saves only its own fields.
+  const schoolSave = build => async f => {
+    const patch = await build(f);
+    await q(sb.from("schools").update(patch).eq("id", school.id));
+    Object.assign(ctx.school, patch);
+    if ("name" in patch) { const h = document.querySelector("header.top strong"); if (h) h.textContent = patch.name; }
+  };
+  const num = (f, k) => (f[k].value === "" ? null : Number(f[k].value));
+  track(document.getElementById("f-school"), "Dojo details", schoolSave(f => {
+    const belts = f.belts.value.split("\n").map(b => b.trim()).filter(Boolean);
+    if (!belts.length) throw new Error("Add at least one belt rank");
+    return { name: f.name.value.trim(), belts };
+  }));
+  track(document.getElementById("f-grading"), "Grading", schoolSave(f => ({
+    grading_min_classes: Number(f.grading_min_classes.value), grading_min_months: Number(f.grading_min_months.value), grading_fee: num(f, "grading_fee"),
+    max_stripes: Math.min(10, Math.max(0, Number(f.max_stripes.value) || 0)), grading_need_syllabus: f.grading_need_syllabus.checked })));
+  track(document.getElementById("f-fee"), "Usual fee", schoolSave(f => ({ default_fee: num(f, "default_fee") })));
+  track(document.getElementById("f-pay"), "Payment methods", schoolSave(f => readPaymentSettings(f)));
+  track(document.getElementById("f-auto"), "Automatic billing", schoolSave(f => readAutomationSettings(f)));
+  track(document.getElementById("f-waiver"), "Waiver", schoolSave(f => ({ waiver_text: f.waiver_text.value.trim() })));
+  track(document.getElementById("chat-f"), "Dojo chat", schoolSave(f => ({ chat_mode: f.chat_mode.value })), "Saved. Parents see the dojo chat under Messages.");
+
+  // Membership plans: each one opens to edit, with its own Save.
+  function drawPlans(list) {
+    const box = document.getElementById("plans-box"); if (!box) return;
+    box.innerHTML = `${desc(`Give each student or family a plan so invoices fill in the right amount.${cfg.MEMBER_AUTOPAY ? " Add a Stripe payment link to a plan to offer autopay." : ""}`)}
+      ${list.map(p => `<details class="plan"><summary><strong>${esc(p.name)}</strong> ${money(p.amount)}${p.per_family ? ' <span class="tag">Whole family</span>' : ""}${p.stripe_link ? ' <span class="tag ok">Autopay</span>' : ""}</summary>
+        <form data-plan="${p.id}" style="margin-top:10px">${planFields(p)}<div class="actions"><button class="btn small" type="submit">Save plan</button><button class="btn danger small" type="button" data-rmplan="${p.id}">Remove</button></div></form></details>`).join("") || `<p class="muted">No plans yet.</p>`}
+      <details class="plan"><summary><strong>+ Add a plan</strong></summary><form data-plan="new" style="margin-top:10px">${planFields({})}<button class="btn small" type="submit">Add plan</button></form></details>`;
+    box.querySelectorAll("form[data-plan]").forEach(f => {
+      const p = list.find(x => x.id === f.dataset.plan);
+      forms.set(f, { name: p ? `Plan "${p.name}"` : "New plan", save: async () => {
+        const link = f.stripe_link ? nullIfEmpty(f.stripe_link.value) : (p?.stripe_link ?? null);
+        if (link && !/^https:\/\/(buy\.stripe\.com|checkout\.stripe\.com)\//.test(link)) throw new Error("That doesn't look like a Stripe payment link (https://buy.stripe.com/…)");
+        if (!f.pname.value.trim() || f.amount.value === "") throw new Error("Give the plan a name and an amount");
+        const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link };
+        if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
+        else await q(sb.from("plans").update(rec).eq("id", f.dataset.plan));
+        commitForm(f);
+        const others = [...box.querySelectorAll("form[data-plan]")].filter(x => x !== f && formDirty(x));
+        if (!others.length) drawPlans(await loadPlans());   // refresh the list unless you're mid-way through another plan
+      } });
+      f.onsubmit = guard(async e => { e.preventDefault(); if (!f.reportValidity()) return; await forms.get(f).save(); toast("Plan saved"); settingsSaveBar(); });
+    });
+  }
+  drawPlans(plans);
+
+  const portalBtn = document.getElementById("sub-portal");
+  if (portalBtn) portalBtn.onclick = guard(() => openBilling("portal"));
+  const cards = document.getElementById("plan-cards"), uline = document.getElementById("usage-line");
+  if (uline) loadUsage().then(u => {
+    if (!u) return;
+    uline.innerHTML = `<p class="stat">Active students: <b>${u.used}</b>${u.limit ? ` of ${u.limit}` : ""}${u.limit ? "" : school.subscription_status === "trialing" ? " (no limit during your trial)" : ""}</p>
+      ${u.limit ? `<span class="meter" aria-hidden="true"><span style="width:${Math.min(100, Math.round(u.used / u.limit * 100))}%"></span></span>` : ""}`;
+    if (cards) { cards.innerHTML = planCards(school, u); bindPlanCards(cards); }
+  });
+
+  bindStaff();
+  document.getElementById("xf").onsubmit = guard(async e => { e.preventDefault(); await xeroExport(e.target, "invoices"); });
+  document.getElementById("x-pay").onclick = guard(() => xeroExport(document.getElementById("xf"), "payments"));
   document.getElementById("ex-s").onclick = guard(async () => {
     const rows = await fetchAll(() => sb.from("students").select("*, families(name), plans(name)").order("first_name").order("id"));
     download("students.csv", ["first_name","last_name","email","phone","dob","joined","belt","stripes","family","plan","emergency_name","emergency_phone","active","notes"],
@@ -4258,7 +4336,7 @@ async function bindStaff() {
     `You've been invited to help run ${school} on ${APP}.`, "",
     `1. Open ${appUrl()}#/join`, `2. Create your login using this email address: ${email}`, "3. Check your inbox and tap the link to confirm your email. You'll go straight in.", "",
     "Thanks,", school].join("\r\n"));
-  const roleSel = (val, attr) => `<select ${attr} aria-label="Role">${opt("instructor", "Instructor", val)}${opt("owner", "Owner (everything)", val)}</select>`;
+  const roleSel = (val, attr) => `<select ${attr} aria-label="Role">${opt("instructor", "Instructor", val)}${opt("owner", "Owner", val)}</select>`;
   box.innerHTML = `${desc("Give instructors their own login. They can't see payments or change settings.")}
     ${team.map(t => `<div class="hist staff-row"><span>${esc(t.email)}${t.is_me ? " <span class=\"muted\">(you)</span>" : ""}<span class="sub muted">${t.last_sign_in_at ? "Last signed in " + fmtDate(t.last_sign_in_at) : "Hasn't signed in yet"}</span></span>
       <span class="staff-actions">${t.is_me ? `<span class="tag">${t.role === "owner" ? "Owner" : "Instructor"}</span>` : `${roleSel(t.role, `data-role="${t.user_id}"`)}<button type="button" class="btn ghost small" data-rmstaff="${t.user_id}">Remove</button>`}</span></div>`).join("")}

@@ -1,6 +1,6 @@
 // Dojo Tracker service worker: lets the app open (and show a friendly message) without a connection.
 // It always tries the network first, so updates you push to GitHub show up straight away.
-const CACHE = "kyuconnect-shell-v6";
+const CACHE = "kyuconnect-shell-v8";
 const SHELL = ["./", "index.html", "style.css", "app.js", "qr.js", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {
