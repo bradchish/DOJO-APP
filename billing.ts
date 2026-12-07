@@ -1,11 +1,14 @@
-// Dojo Tracker: subscription checkout and billing portal (Supabase Edge Function named "billing")
+// KyuConnect: subscription checkout, plan changes and billing portal (Supabase Edge Function named "billing")
 //
-// Called by the app (web only, never inside the Android app) when a dojo owner taps
-// "Subscribe" or "Manage billing". Leave "Verify JWT" ON for this function.
+// Called by the app (web only, never inside the Android app) when a dojo owner picks a plan,
+// switches plans, or taps "Manage billing". Leave "Verify JWT" ON for this function.
 //
 // Secrets (Supabase > Edge Functions > Secrets):
-//   STRIPE_SECRET_KEY   your platform's Stripe key (sk_live_... / sk_test_...)
-//   STRIPE_PRICE_ID     the monthly price of your subscription product (price_...)
+//   STRIPE_SECRET_KEY      your platform's Stripe key (sk_live_... / sk_test_...)
+//   STRIPE_PRICE_STARTER   monthly price of the Starter plan (price_...)
+//   STRIPE_PRICE_CLUB      monthly price of the Club plan
+//   STRIPE_PRICE_ACADEMY   monthly price of the Academy plan
+//   (STRIPE_PRICE_ID, the old single price, still works and counts as Academy: no limit)
 // SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are provided automatically.
 
 import Stripe from "npm:stripe@17.7.0";
@@ -19,6 +22,13 @@ const cors = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+// Plan -> Stripe price, and the student limit of each (null = no limit). Keep in step with upgrade.sql and app.js.
+const PRICES: Record<string, string | undefined> = {
+  starter: Deno.env.get("STRIPE_PRICE_STARTER"), club: Deno.env.get("STRIPE_PRICE_CLUB"), academy: Deno.env.get("STRIPE_PRICE_ACADEMY") || Deno.env.get("STRIPE_PRICE_ID"),
+};
+const LIMITS: Record<string, number | null> = { starter: 50, club: 150, academy: null };
+const NAMES: Record<string, string> = { starter: "Starter", club: "Club", academy: "Academy" };
+
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
@@ -36,24 +46,51 @@ Deno.serve(async (req) => {
     const { data: { user }, error: userErr } = await admin.auth.getUser(token);
     if (userErr || !user) return reply({ error: "Please sign in again" }, 401);
 
-    const { data: staff, error: dbErr } = await admin.from("staff").select("school_id, schools(id, name, stripe_customer, comped)").eq("user_id", user.id).maybeSingle();
+    const { data: staff, error: dbErr } = await admin.from("staff").select("school_id, role, schools(id, name, stripe_customer, stripe_subscription, subscription_status, plan, comped)").eq("user_id", user.id).maybeSingle();
     if (dbErr) { console.error("Database error", dbErr); return reply({ error: "Database error: " + dbErr.message }, 500); }
     // deno-lint-ignore no-explicit-any
     const school = (staff as any)?.schools;
     if (!school) return reply({ error: "No dojo found for this account" }, 404);
     if (school.comped) return reply({ error: "This dojo doesn't need a subscription" }, 400);
+    // deno-lint-ignore no-explicit-any
+    if ((staff as any).role && (staff as any).role !== "owner") return reply({ error: "Only the dojo owner can manage the subscription" }, 403);
 
     const body = await req.json().catch(() => ({}));
     const back = safeReturn(body.return_url);
     if (!back) return reply({ error: "Bad return address" }, 400);
 
+    // Is the chosen plan big enough for the dojo's active students?
+    const plan = String(body.plan || "");
+    const fits = async () => {
+      if (!(plan in PRICES) || !PRICES[plan]) return "That plan isn't available yet. Please contact support.";
+      const { data: used, error } = await admin.rpc("kc_student_count", { p_school: school.id });
+      if (error) throw error;
+      const limit = LIMITS[plan];
+      return limit !== null && used > limit
+        ? `You have ${used} active students and ${NAMES[plan]} covers ${limit}. Choose a bigger plan, or archive students who have left first.` : null;
+    };
+
+    if (body.action === "change") {
+      const problem = await fits(); if (problem) return reply({ error: problem }, 400);
+      if (!school.stripe_subscription || !["active", "past_due"].includes(school.subscription_status))
+        return reply({ error: "No active subscription to change. Choose a plan to subscribe." }, 400);
+      const sub = await stripe.subscriptions.retrieve(school.stripe_subscription);
+      const item = sub.items.data[0];
+      if (item.price.id !== PRICES[plan])
+        await stripe.subscriptions.update(sub.id, { items: [{ id: item.id, price: PRICES[plan] }], proration_behavior: "create_prorations", metadata: { school_id: school.id, plan } });
+      await admin.from("schools").update({ plan }).eq("id", school.id);
+      return reply({ ok: true, plan });
+    }
+
     if (body.action === "checkout") {
+      const problem = await fits(); if (problem) return reply({ error: problem }, 400);
       const session = await stripe.checkout.sessions.create({
         mode: "subscription",
-        line_items: [{ price: Deno.env.get("STRIPE_PRICE_ID")!, quantity: 1 }],
+        line_items: [{ price: PRICES[plan]!, quantity: 1 }],
         client_reference_id: school.id,
+        metadata: { school_id: school.id, plan },
         ...(school.stripe_customer ? { customer: school.stripe_customer } : { customer_email: user.email }),
-        subscription_data: { metadata: { school_id: school.id } },
+        subscription_data: { metadata: { school_id: school.id, plan } },
         allow_promotion_codes: true,
         success_url: back.split("#")[0] + "#/settings/subscribed",
         cancel_url: back,

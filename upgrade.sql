@@ -478,6 +478,586 @@ end $$;
 alter table public.schools alter column schema_version set default 7;
 update public.schools set schema_version = 7 where schema_version < 7;
 
+-- Version 8: billing periods (month / school term / weeks / classes), payment methods, emailing and automatic billing ---------
+
+-- 8a. School settings for payments and automation (owners can edit these).
+alter table public.schools
+  add column if not exists payment_methods jsonb not null default '{}'::jsonb,   -- bank, PayID, online link, cash, card, notes
+  add column if not exists billing jsonb not null default '{}'::jsonb,           -- automatic billing settings
+  add column if not exists reply_email text,                                     -- replies to invoice emails go here
+  add column if not exists state text not null default 'NSW' check (state in ('NSW', 'QLD'));
+grant update (payment_methods, billing, reply_email, state) on public.schools to authenticated;
+-- (added in version 9, needed by automatic billing below) membership holds
+alter table public.students
+  add column if not exists hold_from date,
+  add column if not exists hold_until date,
+  add column if not exists hold_reason text;
+
+-- 8b. Invoices know which billing period they belong to; drafts wait for the dojo to check them.
+alter table public.invoices
+  add column if not exists period_key text,          -- e.g. 2027-03, NSW-2027-T1, 2027-02-01_2027-03-28
+  add column if not exists period_label text,        -- e.g. "March 2027", "Term 1 2027"
+  add column if not exists period_start date,
+  add column if not exists period_end date,
+  add column if not exists draft boolean not null default false,
+  add column if not exists auto_send boolean not null default false,
+  add column if not exists reminder_sent_at timestamptz;
+create index if not exists invoices_period on public.invoices (school_id, period_key);
+
+-- 8c. School terms and public holidays (official 2027 dates; add new years each year).
+create table if not exists public.school_terms (
+  state text not null, year int not null, term int not null, starts date not null, ends date not null,
+  primary key (state, year, term));
+create table if not exists public.school_holidays (
+  state text not null, starts date not null, ends date not null, name text not null, primary key (state, starts));
+create table if not exists public.public_holidays (
+  state text not null, day date not null, name text not null, primary key (state, day));
+alter table public.school_terms enable row level security;
+alter table public.school_holidays enable row level security;
+alter table public.public_holidays enable row level security;
+drop policy if exists "anyone signed in" on public.school_terms;
+drop policy if exists "anyone signed in" on public.school_holidays;
+drop policy if exists "anyone signed in" on public.public_holidays;
+create policy "anyone signed in" on public.school_terms for select to authenticated using (true);
+create policy "anyone signed in" on public.school_holidays for select to authenticated using (true);
+create policy "anyone signed in" on public.public_holidays for select to authenticated using (true);
+grant select on public.school_terms, public.school_holidays, public.public_holidays to authenticated;
+
+-- NSW public schools, Eastern division (education.nsw.gov.au). Queensland state schools (education.qld.gov.au).
+insert into public.school_terms values
+  ('NSW', 2027, 1, '2027-02-03', '2027-04-09'), ('NSW', 2027, 2, '2027-04-29', '2027-07-02'),
+  ('NSW', 2027, 3, '2027-07-20', '2027-09-24'), ('NSW', 2027, 4, '2027-10-11', '2027-12-17'),
+  ('QLD', 2027, 1, '2027-01-27', '2027-03-25'), ('QLD', 2027, 2, '2027-04-12', '2027-06-25'),
+  ('QLD', 2027, 3, '2027-07-12', '2027-09-17'), ('QLD', 2027, 4, '2027-10-05', '2027-12-10')
+on conflict (state, year, term) do update set starts = excluded.starts, ends = excluded.ends;
+insert into public.school_holidays values
+  ('NSW', '2026-12-18', '2027-01-27', 'Summer holidays'), ('NSW', '2027-04-12', '2027-04-23', 'Autumn holidays'),
+  ('NSW', '2027-07-05', '2027-07-16', 'Winter holidays'), ('NSW', '2027-09-27', '2027-10-08', 'Spring holidays'),
+  ('NSW', '2027-12-21', '2028-01-28', 'Summer holidays'),
+  ('QLD', '2026-12-12', '2027-01-26', 'Summer holidays'), ('QLD', '2027-03-26', '2027-04-11', 'Easter holidays'),
+  ('QLD', '2027-06-26', '2027-07-11', 'Winter holidays'), ('QLD', '2027-09-18', '2027-10-04', 'Spring holidays'),
+  ('QLD', '2027-12-11', '2028-01-23', 'Summer holidays')
+on conflict (state, starts) do update set ends = excluded.ends, name = excluded.name;
+insert into public.public_holidays values
+  ('NSW', '2027-01-01', 'New Year''s Day'), ('NSW', '2027-01-26', 'Australia Day'), ('NSW', '2027-03-26', 'Good Friday'),
+  ('NSW', '2027-03-27', 'Easter Saturday'), ('NSW', '2027-03-28', 'Easter Sunday'), ('NSW', '2027-03-29', 'Easter Monday'),
+  ('NSW', '2027-04-25', 'Anzac Day'), ('NSW', '2027-04-26', 'Anzac Day (additional day)'), ('NSW', '2027-06-14', 'King''s Birthday'),
+  ('NSW', '2027-10-04', 'Labour Day'), ('NSW', '2027-12-25', 'Christmas Day'), ('NSW', '2027-12-26', 'Boxing Day'),
+  ('NSW', '2027-12-27', 'Christmas Day (additional day)'), ('NSW', '2027-12-28', 'Boxing Day (additional day)'),
+  ('QLD', '2027-01-01', 'New Year''s Day'), ('QLD', '2027-01-26', 'Australia Day'), ('QLD', '2027-03-26', 'Good Friday'),
+  ('QLD', '2027-03-27', 'The day after Good Friday'), ('QLD', '2027-03-28', 'Easter Sunday'), ('QLD', '2027-03-29', 'Easter Monday'),
+  ('QLD', '2027-04-26', 'Anzac Day'), ('QLD', '2027-05-03', 'Labour Day'), ('QLD', '2027-10-04', 'King''s Birthday'),
+  ('QLD', '2027-12-25', 'Christmas Day'), ('QLD', '2027-12-26', 'Boxing Day'),
+  ('QLD', '2027-12-27', 'Christmas Day (additional day)'), ('QLD', '2027-12-28', 'Boxing Day (additional day)')
+on conflict (state, day) do update set name = excluded.name;
+
+-- 8d. Automatic billing: called once a day by the daily-billing function (never by the app).
+-- For each dojo with automatic billing on, creates invoices when a new month or term starts.
+-- billing = {"mode": "off"|"review"|"auto", "cycle": "month"|"term", "day": 1, "days_before": 14,
+--            "due_days": 14, "reminders": true, "reminder_days": 7, "description": "Membership fee"}
+create or replace function public.kc_create_due_invoices(p_today date default current_date) returns int
+language plpgsql security definer set search_path = public as $$
+declare sc record; b jsonb; v_key text; v_label text; v_start date; v_end date; t record; n int := 0;
+  v_desc text; v_due date; v_draft boolean; p record;
+begin
+  for sc in select * from public.schools s
+    where coalesce(s.billing->>'mode', 'off') in ('review', 'auto')
+      and (s.comped or s.subscription_status in ('active', 'past_due') or (s.subscription_status = 'trialing' and s.trial_ends >= p_today))
+  loop
+    b := sc.billing; v_key := null;
+    if coalesce(b->>'cycle', 'month') = 'month' then
+      if extract(day from p_today)::int = least(greatest(coalesce((b->>'day')::int, 1), 1), 28) then
+        v_start := date_trunc('month', p_today)::date; v_end := (v_start + interval '1 month - 1 day')::date;
+        v_key := to_char(v_start, 'YYYY-MM'); v_label := trim(to_char(v_start, 'Month')) || ' ' || to_char(v_start, 'YYYY');
+      end if;
+    else
+      select * into t from public.school_terms st where st.state = sc.state
+        and st.starts - coalesce((b->>'days_before')::int, 14) = p_today;
+      if found then
+        v_start := t.starts; v_end := t.ends;
+        v_key := t.state || '-' || t.year || '-T' || t.term; v_label := 'Term ' || t.term || ' ' || t.year;
+      end if;
+    end if;
+    continue when v_key is null;
+    continue when exists (select 1 from public.invoices i where i.school_id = sc.id and i.period_key = v_key);   -- already billed
+
+    v_desc := coalesce(nullif(b->>'description', ''), 'Membership fee') || ' – ' || v_label;
+    v_due := p_today + coalesce((b->>'due_days')::int, 14);
+    v_draft := (b->>'mode') = 'review';
+    -- Who pays what: a family's plan, or the sum of each child's plan (or the usual fee); students not in a family pay their own.
+    for p in
+      with kids as (
+        select s.*, pl.amount as plan_amount from public.students s left join public.plans pl on pl.id = s.plan_id and pl.active
+        where s.school_id = sc.id and s.active
+          and not (s.hold_until is not null and s.hold_until >= v_start and coalesce(s.hold_from, v_start) <= v_start)),
+      fam as (
+        select f.id as family_id, null::uuid as student_id, f.autopay,
+          coalesce(fp.amount, case when bool_and(coalesce(k.plan_amount, sc.default_fee) is not null) then sum(coalesce(k.plan_amount, sc.default_fee)) end) as amount,
+          ' (' || string_agg(k.first_name, ', ' order by k.first_name) || ')' as names
+        from public.families f join kids k on k.family_id = f.id left join public.plans fp on fp.id = f.plan_id and fp.active
+        where f.school_id = sc.id group by f.id, f.autopay, fp.amount),
+      solo as (
+        select null::uuid as family_id, k.id as student_id, k.autopay, coalesce(k.plan_amount, sc.default_fee) as amount, '' as names
+        from kids k where k.family_id is null or not exists (select 1 from public.families f where f.id = k.family_id))
+      select * from fam union all select * from solo
+    loop
+      continue when p.amount is null or p.amount <= 0 or coalesce(p.autopay, '') = 'active';
+      insert into public.invoices (school_id, family_id, student_id, description, amount, due_on, period_key, period_label,
+        period_start, period_end, draft, auto_send)
+      values (sc.id, p.family_id, p.student_id, v_desc || p.names, p.amount, v_due, v_key, v_label, v_start, v_end, v_draft, not v_draft);
+      n := n + 1;
+    end loop;
+  end loop;
+  return n;
+end $$;
+revoke all on function public.kc_create_due_invoices(date) from public, anon, authenticated;
+grant execute on function public.kc_create_due_invoices(date) to service_role;
+
+-- 8e. Parents' members page: hide drafts, show the dojo's payment methods.
+create or replace function public.guardian_overview() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v_email text := public.guardian_email(); v_phone text := public.guardian_phone(); v jsonb;
+begin
+  if v_email is null and v_phone is null then
+    return jsonb_build_object('students', '[]'::jsonb, 'invoices', '[]'::jsonb, 'families', '[]'::jsonb, 'forms', '[]'::jsonb);
+  end if;
+  update public.guardians g set last_seen = now() where public.is_me(g);
+  with g as (select * from public.guardians gg where public.is_me(gg)),
+  kids as (
+    select distinct s.* from public.students s join g on g.school_id = s.school_id
+      and (g.student_id = s.id or (g.family_id is not null and s.family_id = g.family_id))
+    where s.active),
+  fams as (select distinct f.* from public.families f join g on g.family_id = f.id)
+  select jsonb_build_object(
+    'students', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', k.id, 'first_name', k.first_name, 'last_name', k.last_name, 'belt', k.belt, 'stripes', k.stripes,
+        'dob', k.dob, 'joined', k.joined, 'phone', k.phone, 'emergency_name', k.emergency_name, 'emergency_phone', k.emergency_phone,
+        'family_id', k.family_id,
+        'school', (select jsonb_build_object('id', sc.id, 'name', sc.name, 'belts', sc.belts, 'grading_min_classes', sc.grading_min_classes,
+                     'grading_min_months', sc.grading_min_months, 'payment_details', sc.payment_details, 'payment_methods', sc.payment_methods) from public.schools sc where sc.id = k.school_id),
+        'stats', (select to_jsonb(st) from public.student_stats st where st.student_id = k.id),
+        'gradings', coalesce((select jsonb_agg(jsonb_build_object('belt', gr.belt, 'stripes', gr.stripes, 'graded_on', gr.graded_on) order by gr.graded_on desc)
+                     from public.gradings gr where gr.student_id = k.id), '[]'::jsonb),
+        'attendance', coalesce((select jsonb_agg(x order by x->>'class_date' desc) from (
+                     select jsonb_build_object('class_date', a.class_date, 'class', c.name) as x
+                     from public.attendance a join public.classes c on c.id = a.class_id
+                     where a.student_id = k.id order by a.class_date desc limit 20) z), '[]'::jsonb)
+      ) order by k.first_name) from kids k), '[]'::jsonb),
+    'families', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'payer_name', f.payer_name, 'payer_phone', f.payer_phone)) from fams f), '[]'::jsonb),
+    'invoices', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'number', i.number, 'description', i.description, 'amount', i.amount,
+        'issued_on', i.issued_on, 'due_on', i.due_on, 'paid_on', i.paid_on, 'school_id', i.school_id) order by i.issued_on desc, i.number desc)
+      from public.invoices i where not i.draft and (i.family_id in (select id from fams) or i.student_id in (select id from kids))), '[]'::jsonb),
+    'forms', coalesce((select jsonb_agg(jsonb_build_object('token', r.token, 'title', r.title, 'student', k.first_name, 'completed_at', r.completed_at)
+        order by r.completed_at nulls first, r.created_at desc)
+      from public.form_requests r join kids k on k.id = r.student_id
+      where r.completed_at is null or r.completed_at > now() - interval '60 days'), '[]'::jsonb)
+  ) into v;
+  return v;
+end $$;
+
+
+alter table public.schools alter column schema_version set default 8;
+update public.schools set schema_version = 8 where schema_version < 8;
+
+
+-- Version 9: instructors, holds, syllabus, grading days, announcements, self check-in, reports ---------------
+
+-- 9a. Staff roles. Owners see everything; instructors can't see payments or change settings.
+alter table public.staff add column if not exists role text not null default 'owner';
+alter table public.staff add column if not exists created_at timestamptz not null default now();
+alter table public.staff drop constraint if exists staff_role_check;
+alter table public.staff add constraint staff_role_check check (role in ('owner', 'instructor'));
+
+create or replace function public.is_owner() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.staff where user_id = auth.uid() and role = 'owner')
+$$;
+revoke all on function public.is_owner() from public, anon;
+grant execute on function public.is_owner() to authenticated;
+
+-- Invitations: the owner adds an instructor's email; when that person signs in with it, they join the dojo.
+create table if not exists public.staff_invites (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  email text not null check (email = lower(trim(email)) and email like '%_@_%'),
+  role text not null default 'instructor' check (role in ('owner', 'instructor')),
+  created_at timestamptz not null default now(),
+  accepted_at timestamptz,
+  unique (school_id, email));
+alter table public.staff_invites enable row level security;
+grant select, insert, update, delete on public.staff_invites to authenticated;
+drop policy if exists "owners manage invites" on public.staff_invites;
+create policy "owners manage invites" on public.staff_invites for all to authenticated
+  using (school_id = public.my_school() and public.is_owner())
+  with check (school_id = public.my_school() and public.is_owner() and public.school_active());
+
+drop policy if exists "own staff row" on public.staff;
+drop policy if exists "staff read" on public.staff;
+drop policy if exists "owner updates staff" on public.staff;
+drop policy if exists "owner removes staff" on public.staff;
+create policy "staff read" on public.staff for select to authenticated
+  using (user_id = auth.uid() or (school_id = public.my_school() and public.is_owner()));
+create policy "owner updates staff" on public.staff for update to authenticated
+  using (school_id = public.my_school() and public.is_owner() and user_id <> auth.uid()) with check (school_id = public.my_school());
+create policy "owner removes staff" on public.staff for delete to authenticated
+  using (school_id = public.my_school() and public.is_owner() and user_id <> auth.uid());
+revoke insert, update, delete on public.staff from authenticated;
+grant select, delete on public.staff to authenticated;
+grant update (role) on public.staff to authenticated;
+
+-- The team list for the owner (with each person's sign-in email).
+create or replace function public.staff_list() returns table (user_id uuid, email text, role text, last_sign_in_at timestamptz, is_me boolean)
+language sql stable security definer set search_path = public, auth as $$
+  select s.user_id, u.email::text, s.role, u.last_sign_in_at, s.user_id = auth.uid()
+  from public.staff s join auth.users u on u.id = s.user_id
+  where s.school_id = public.my_school() and public.is_owner()
+  order by s.created_at
+$$;
+-- Called after signing in: if a dojo invited this (verified) email, join it.
+create or replace function public.accept_staff_invite() returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_email text := public.guardian_email(); inv record; v_school uuid;
+begin
+  select school_id into v_school from public.staff where user_id = auth.uid();
+  if v_school is not null then return v_school; end if;
+  if v_email is null then return null; end if;
+  select * into inv from public.staff_invites where email = v_email and accepted_at is null order by created_at desc limit 1;
+  if not found then return null; end if;
+  insert into public.staff (user_id, school_id, role) values (auth.uid(), inv.school_id, inv.role);
+  update public.staff_invites set accepted_at = now() where id = inv.id;
+  return inv.school_id;
+end $$;
+revoke all on function public.staff_list() from public, anon;
+revoke all on function public.accept_staff_invite() from public, anon;
+grant execute on function public.staff_list() to authenticated;
+grant execute on function public.accept_staff_invite() to authenticated;
+
+-- Only owners change settings, see invoices, or change plans.
+drop policy if exists "update own school" on public.schools;
+create policy "update own school" on public.schools for update to authenticated
+  using (id = public.my_school() and public.is_owner() and public.school_active()) with check (id = public.my_school());
+drop policy if exists "school read" on public.invoices;
+drop policy if exists "school insert" on public.invoices;
+drop policy if exists "school update" on public.invoices;
+drop policy if exists "school delete" on public.invoices;
+create policy "school read" on public.invoices for select to authenticated using (school_id = public.my_school() and public.is_owner());
+create policy "school insert" on public.invoices for insert to authenticated with check (school_id = public.my_school() and public.is_owner() and public.school_active());
+create policy "school update" on public.invoices for update to authenticated using (school_id = public.my_school() and public.is_owner() and public.school_active()) with check (school_id = public.my_school());
+create policy "school delete" on public.invoices for delete to authenticated using (school_id = public.my_school() and public.is_owner() and public.school_active());
+drop policy if exists "school insert" on public.plans;
+drop policy if exists "school update" on public.plans;
+drop policy if exists "school delete" on public.plans;
+create policy "school insert" on public.plans for insert to authenticated with check (school_id = public.my_school() and public.is_owner() and public.school_active());
+create policy "school update" on public.plans for update to authenticated using (school_id = public.my_school() and public.is_owner() and public.school_active()) with check (school_id = public.my_school());
+create policy "school delete" on public.plans for delete to authenticated using (school_id = public.my_school() and public.is_owner() and public.school_active());
+
+-- 9b. School settings for stripes, syllabus and accounting exports.
+alter table public.schools
+  add column if not exists max_stripes int not null default 4 check (max_stripes between 0 and 10),
+  add column if not exists grading_need_syllabus boolean not null default false,
+  add column if not exists accounting jsonb not null default '{}'::jsonb;
+grant update (max_stripes, grading_need_syllabus, accounting) on public.schools to authenticated;
+
+-- 9c. When a student is archived (for the "members lost" report).
+alter table public.students add column if not exists archived_on date;
+update public.students s set archived_on = coalesce((select max(a.class_date) from public.attendance a where a.student_id = s.id), s.joined)
+  where not s.active and s.archived_on is null;
+create or replace function public.kc_archived_on() returns trigger language plpgsql as $$
+begin
+  if new.active is distinct from old.active then new.archived_on := case when new.active then null else current_date end; end if;
+  return new;
+end $$;
+drop trigger if exists students_archived_on on public.students;
+create trigger students_archived_on before update of active on public.students for each row execute function public.kc_archived_on();
+
+-- 9d. Syllabus: what a student must know to be graded to each belt, and what each student has passed.
+create table if not exists public.syllabus_items (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  belt text not null,                       -- the belt these are needed FOR
+  category text not null default '',        -- e.g. Kihon, Kata, Kumite, Terminology
+  name text not null,
+  sort int not null default 0,
+  created_at timestamptz not null default now());
+create index if not exists syllabus_items_belt on public.syllabus_items (school_id, belt, sort);
+create table if not exists public.student_skills (
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  student_id uuid not null references public.students(id) on delete cascade,
+  item_id uuid not null references public.syllabus_items(id) on delete cascade,
+  done_on date not null default current_date,
+  primary key (student_id, item_id));
+
+-- 9e. Grading days: an event, who's grading, results, certificates.
+create table if not exists public.grading_events (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  name text not null default 'Grading',
+  held_on date not null,
+  starts_at time,
+  location text,
+  fee numeric(10,2),
+  signer text,                              -- name printed under the signature line on certificates
+  notes text,
+  status text not null default 'planned' check (status in ('planned', 'done')),
+  created_at timestamptz not null default now());
+create table if not exists public.grading_entries (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  event_id uuid not null references public.grading_events(id) on delete cascade,
+  student_id uuid not null references public.students(id) on delete cascade,
+  from_belt text, from_stripes int not null default 0,
+  to_belt text, to_stripes int not null default 0,
+  result text not null default 'invited' check (result in ('invited', 'pass', 'fail', 'absent')),
+  invoice_id uuid references public.invoices(id) on delete set null,
+  grading_id uuid references public.gradings(id) on delete set null,
+  invited_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique (event_id, student_id));
+
+-- 9f. Announcements shown on the members page (and optionally emailed).
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  title text not null check (length(title) between 1 and 120),
+  body text not null default '' check (length(body) <= 4000),
+  class_id uuid references public.classes(id) on delete set null,   -- null = everyone
+  expires_on date,
+  emailed_at timestamptz,
+  created_at timestamptz not null default now());
+
+do $$ declare t text; begin
+  foreach t in array array['syllabus_items','student_skills','grading_events','grading_entries','announcements'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+    execute format('drop policy if exists "school read" on public.%I', t);
+    execute format('drop policy if exists "school insert" on public.%I', t);
+    execute format('drop policy if exists "school update" on public.%I', t);
+    execute format('drop policy if exists "school delete" on public.%I', t);
+    execute format('create policy "school read" on public.%I for select to authenticated using (school_id = public.my_school())', t);
+    execute format('create policy "school insert" on public.%I for insert to authenticated with check (school_id = public.my_school() and public.school_active())', t);
+    execute format('create policy "school update" on public.%I for update to authenticated using (school_id = public.my_school() and public.school_active()) with check (school_id = public.my_school())', t);
+    execute format('create policy "school delete" on public.%I for delete to authenticated using (school_id = public.my_school() and public.school_active())', t);
+  end loop;
+end $$;
+
+-- 9g. Who an email reaches: each student's own email, or their family's payer. One email per address.
+drop function if exists public.kc_announcement_recipients(uuid);
+drop function if exists public.kc_contacts(uuid, uuid[]);
+-- self = the email belongs to the student themself (so messages say "you" instead of their name).
+create or replace function public.kc_contacts(p_school uuid, p_ids uuid[]) returns table (email text, first_name text, students text, self boolean)
+language sql stable security definer set search_path = public as $$
+  with c as (
+    select lower(trim(coalesce(nullif(trim(s.email), ''), f.payer_email))) as email,
+      case when nullif(trim(s.email), '') is not null then s.first_name else coalesce(nullif(split_part(trim(f.payer_name), ' ', 1), ''), '') end as first_name,
+      s.first_name as kid, nullif(trim(s.email), '') is not null as own
+    from public.students s left join public.families f on f.id = s.family_id
+    where s.school_id = p_school and s.id = any(p_ids))
+  select email, min(first_name), string_agg(distinct kid, ' and '), bool_and(own) from c where email like '%_@_%' group by email
+$$;
+create or replace function public.kc_announcement_recipients(p_id uuid) returns table (email text, first_name text, students text, self boolean)
+language sql stable security definer set search_path = public as $$
+  select r.* from public.announcements a,
+    lateral public.kc_contacts(a.school_id, array(
+      select s.id from public.students s where s.school_id = a.school_id and s.active
+        and (a.class_id is null or exists (select 1 from public.attendance x where x.student_id = s.id and x.class_id = a.class_id
+                                           and x.class_date >= current_date - 56)))) r
+  where a.id = p_id
+$$;
+revoke all on function public.kc_contacts(uuid, uuid[]) from public, anon, authenticated;
+revoke all on function public.kc_announcement_recipients(uuid) from public, anon, authenticated;
+grant execute on function public.kc_contacts(uuid, uuid[]) to service_role;
+grant execute on function public.kc_announcement_recipients(uuid) to service_role;
+
+-- 9h. Self check-in. The class "on now" opens 45 minutes before it starts and closes 15 minutes after it finishes.
+create or replace function public.kc_local_now(p_school uuid) returns timestamp
+language sql stable security definer set search_path = public as $$
+  select now() at time zone (case (select state from public.schools where id = p_school) when 'QLD' then 'Australia/Brisbane' else 'Australia/Sydney' end)
+$$;
+create or replace function public.kc_class_now(p_school uuid) returns public.classes
+language sql stable security definer set search_path = public as $$
+  select c.* from public.classes c, (select public.kc_local_now(p_school) as t) n
+  where c.school_id = p_school and c.active and c.weekday = extract(dow from n.t)::int
+    and n.t::time >= c.start_time - interval '45 minutes'
+    and n.t::time <= coalesce(c.end_time, c.start_time + interval '90 minutes') + interval '15 minutes'
+  order by abs(extract(epoch from (n.t::time - c.start_time))) limit 1
+$$;
+-- A signed-in parent (or adult student) checks a child in to the class that's on now.
+create or replace function public.guardian_checkin(p_student uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare k public.students; c public.classes; d date;
+begin
+  select s.* into k from public.students s where s.id = p_student and s.active
+    and exists (select 1 from public.guardians g where public.is_me(g) and g.school_id = s.school_id
+                and (g.student_id = s.id or (g.family_id is not null and g.family_id = s.family_id)));
+  if not found then raise exception 'Student not found'; end if;
+  if not public.school_active(k.school_id) then raise exception 'Check-in is paused for this dojo'; end if;
+  c := public.kc_class_now(k.school_id);
+  if c.id is null then raise exception 'No class is on right now. Check-in opens 45 minutes before class starts.'; end if;
+  d := public.kc_local_now(k.school_id)::date;
+  insert into public.attendance (school_id, student_id, class_id, class_date) values (k.school_id, k.id, c.id, d)
+    on conflict (student_id, class_id, class_date) do nothing;
+  return jsonb_build_object('class', c.name, 'start_time', c.start_time, 'date', d);
+end $$;
+revoke all on function public.kc_local_now(uuid) from public, anon;
+revoke all on function public.kc_class_now(uuid) from public, anon;
+revoke all on function public.guardian_checkin(uuid) from public, anon;
+grant execute on function public.kc_local_now(uuid) to authenticated;
+grant execute on function public.kc_class_now(uuid) to authenticated;
+grant execute on function public.guardian_checkin(uuid) to authenticated;
+
+-- 9i. Monthly report for the owner: members, new and lost, attendance, money.
+create or replace function public.school_report(p_months int default 12) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_school uuid := public.my_school(); v jsonb;
+begin
+  if v_school is null or not public.is_owner() then raise exception 'Only the dojo owner can see reports'; end if;
+  with m as (
+    select g::date as m_start, least((g + interval '1 month - 1 day')::date, current_date) as m_end
+    from generate_series(date_trunc('month', current_date) - make_interval(months => greatest(1, least(p_months, 36)) - 1),
+                         date_trunc('month', current_date), interval '1 month') g)
+  select jsonb_build_object(
+    'months', (select jsonb_agg(jsonb_build_object(
+        'month', to_char(m.m_start, 'YYYY-MM'), 'start', m.m_start, 'end', m.m_end,
+        'active', (select count(*) from public.students s where s.school_id = v_school and s.joined <= m.m_end
+                     and (s.archived_on is null or s.archived_on > m.m_end) and (s.active or s.archived_on is not null)),
+        'new', (select count(*) from public.students s where s.school_id = v_school and s.joined between m.m_start and m.m_end),
+        'lost', (select count(*) from public.students s where s.school_id = v_school and s.archived_on between m.m_start and m.m_end),
+        'checkins', (select count(*) from public.attendance a where a.school_id = v_school and a.class_date between m.m_start and m.m_end),
+        'training', (select count(distinct a.student_id) from public.attendance a where a.school_id = v_school and a.class_date between m.m_start and m.m_end),
+        'invoiced', (select coalesce(sum(i.amount), 0) from public.invoices i where i.school_id = v_school and not i.draft and i.issued_on between m.m_start and m.m_end),
+        'collected', (select coalesce(sum(i.amount), 0) from public.invoices i where i.school_id = v_school and i.paid_on between m.m_start and m.m_end)
+      ) order by m.m_start) from m),
+    'owing', (select coalesce(sum(amount), 0) from public.invoices where school_id = v_school and paid_on is null and not draft),
+    'overdue', (select coalesce(sum(amount), 0) from public.invoices where school_id = v_school and paid_on is null and not draft and due_on < current_date),
+    'on_hold', (select count(*) from public.students s where s.school_id = v_school and s.active and s.hold_until >= current_date and coalesce(s.hold_from, current_date) <= current_date),
+    'active_now', (select count(*) from public.students where school_id = v_school and active)
+  ) into v;
+  return v;
+end $$;
+revoke all on function public.school_report(int) from public, anon;
+grant execute on function public.school_report(int) to authenticated;
+
+-- 9j. Members page: announcements, syllabus progress, holds, and checking in to the class that's on now.
+create or replace function public.guardian_overview() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v_email text := public.guardian_email(); v_phone text := public.guardian_phone(); v jsonb;
+begin
+  if v_email is null and v_phone is null then
+    return jsonb_build_object('students', '[]'::jsonb, 'invoices', '[]'::jsonb, 'families', '[]'::jsonb, 'forms', '[]'::jsonb, 'announcements', '[]'::jsonb);
+  end if;
+  update public.guardians g set last_seen = now() where public.is_me(g);
+  with g as (select * from public.guardians gg where public.is_me(gg)),
+  kids as (
+    select distinct s.* from public.students s join g on g.school_id = s.school_id
+      and (g.student_id = s.id or (g.family_id is not null and s.family_id = g.family_id))
+    where s.active),
+  fams as (select distinct f.* from public.families f join g on g.family_id = f.id),
+  nowc as (select sc.id as school_id, c.id, c.name, c.start_time, public.kc_local_now(sc.id)::date as d
+           from public.schools sc, lateral public.kc_class_now(sc.id) c
+           where sc.id in (select school_id from kids) and c.id is not null)
+  select jsonb_build_object(
+    'students', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', k.id, 'first_name', k.first_name, 'last_name', k.last_name, 'belt', k.belt, 'stripes', k.stripes,
+        'dob', k.dob, 'joined', k.joined, 'phone', k.phone, 'emergency_name', k.emergency_name, 'emergency_phone', k.emergency_phone,
+        'family_id', k.family_id,
+        'on_hold_until', case when k.hold_until >= current_date and coalesce(k.hold_from, current_date) <= current_date then k.hold_until end,
+        'school', (select jsonb_build_object('id', sc.id, 'name', sc.name, 'belts', sc.belts, 'grading_min_classes', sc.grading_min_classes,
+                     'grading_min_months', sc.grading_min_months, 'grading_need_syllabus', sc.grading_need_syllabus,
+                     'payment_details', sc.payment_details, 'payment_methods', sc.payment_methods) from public.schools sc where sc.id = k.school_id),
+        'stats', (select to_jsonb(st) from public.student_stats st where st.student_id = k.id),
+        'gradings', coalesce((select jsonb_agg(jsonb_build_object('belt', gr.belt, 'stripes', gr.stripes, 'graded_on', gr.graded_on) order by gr.graded_on desc)
+                     from public.gradings gr where gr.student_id = k.id), '[]'::jsonb),
+        'attendance', coalesce((select jsonb_agg(x order by x->>'class_date' desc) from (
+                     select jsonb_build_object('class_date', a.class_date, 'class', c.name) as x
+                     from public.attendance a join public.classes c on c.id = a.class_id
+                     where a.student_id = k.id order by a.class_date desc limit 20) z), '[]'::jsonb),
+        'skills', coalesce((select jsonb_agg(jsonb_build_object('belt', si.belt, 'category', si.category, 'name', si.name,
+                       'done', exists (select 1 from public.student_skills ss where ss.student_id = k.id and ss.item_id = si.id))
+                       order by si.sort, si.created_at)
+                     from public.syllabus_items si join public.schools sc on sc.id = si.school_id
+                     where si.school_id = k.school_id and si.belt = (
+                       select nb.b from jsonb_array_elements_text(sc.belts) with ordinality nb(b, n)
+                       where nb.n = (select cb.n from jsonb_array_elements_text(sc.belts) with ordinality cb(b, n) where cb.b = k.belt limit 1) + 1)), '[]'::jsonb),
+        'class_now', (select jsonb_build_object('name', n.name, 'start_time', n.start_time,
+                       'checked_in', exists (select 1 from public.attendance a where a.student_id = k.id and a.class_id = n.id and a.class_date = n.d))
+                     from nowc n where n.school_id = k.school_id)
+      ) order by k.first_name) from kids k), '[]'::jsonb),
+    'families', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'payer_name', f.payer_name, 'payer_phone', f.payer_phone)) from fams f), '[]'::jsonb),
+    'invoices', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'number', i.number, 'description', i.description, 'amount', i.amount,
+        'issued_on', i.issued_on, 'due_on', i.due_on, 'paid_on', i.paid_on, 'school_id', i.school_id) order by i.issued_on desc, i.number desc)
+      from public.invoices i where not i.draft and (i.family_id in (select id from fams) or i.student_id in (select id from kids))), '[]'::jsonb),
+    'forms', coalesce((select jsonb_agg(jsonb_build_object('token', r.token, 'title', r.title, 'student', k.first_name, 'completed_at', r.completed_at)
+        order by r.completed_at nulls first, r.created_at desc)
+      from public.form_requests r join kids k on k.id = r.student_id
+      where r.completed_at is null or r.completed_at > now() - interval '60 days'), '[]'::jsonb),
+    'announcements', coalesce((select jsonb_agg(jsonb_build_object('id', an.id, 'title', an.title, 'body', an.body, 'created_at', an.created_at,
+        'school', (select name from public.schools where id = an.school_id)) order by an.created_at desc)
+      from public.announcements an
+      where an.school_id in (select school_id from kids) and (an.expires_on is null or an.expires_on >= current_date)
+        and (an.class_id is null or exists (select 1 from public.attendance x join kids k on k.id = x.student_id
+              where x.class_id = an.class_id and x.class_date >= current_date - 56))), '[]'::jsonb)
+  ) into v;
+  return v;
+end $$;
+
+-- 9k. Plans by size. Each plan covers a number of ACTIVE students (archived and on-hold students don't count).
+--     Free trials and free (comped) dojos have no limit. Logins are unlimited on every plan.
+--     Change the numbers here (and PLANS in app.js) if you change your plans.
+alter table public.schools add column if not exists plan text;
+alter table public.schools drop constraint if exists schools_plan_check;
+alter table public.schools add constraint schools_plan_check check (plan is null or plan in ('starter', 'club', 'academy'));
+create or replace function public.kc_plan_limit(p_plan text) returns int
+language sql immutable as $$
+  select case p_plan when 'starter' then 50 when 'club' then 150 else null end
+$$;
+create or replace function public.kc_student_count(p_school uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select count(*)::int from public.students s
+  where s.school_id = p_school and s.active
+    and not (s.hold_until is not null and s.hold_until >= current_date and coalesce(s.hold_from, current_date) <= current_date)
+$$;
+-- The limit that applies right now (null = no limit).
+create or replace function public.kc_school_limit(p_school uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select case when sc.comped or sc.subscription_status = 'trialing' then null else public.kc_plan_limit(sc.plan) end
+  from public.schools sc where sc.id = p_school
+$$;
+-- For the app: which plan, how many students count, and the limit.
+create or replace function public.plan_usage() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('plan', sc.plan, 'used', public.kc_student_count(sc.id), 'limit', public.kc_school_limit(sc.id),
+    'limits', jsonb_build_object('starter', public.kc_plan_limit('starter'), 'club', public.kc_plan_limit('club'), 'academy', public.kc_plan_limit('academy')))
+  from public.schools sc where sc.id = public.my_school()
+$$;
+revoke all on function public.kc_student_count(uuid) from public, anon, authenticated;
+revoke all on function public.kc_school_limit(uuid) from public, anon, authenticated;
+revoke all on function public.plan_usage() from public, anon;
+grant execute on function public.kc_student_count(uuid) to service_role;
+grant execute on function public.kc_school_limit(uuid) to service_role;
+grant execute on function public.plan_usage() to authenticated;
+-- Staff can't add (or bring back) a student past the plan's limit. Online sign-ups from families still
+-- go through, so no family is turned away; the dojo is then asked to move up a plan.
+create or replace function public.kc_check_plan_limit() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_limit int; v_used int; v_plan text;
+begin
+  if not new.active or (tg_op = 'UPDATE' and old.active) then return new; end if;
+  if coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '') <> 'authenticated' then return new; end if;
+  v_limit := public.kc_school_limit(new.school_id);
+  if v_limit is null then return new; end if;
+  v_used := public.kc_student_count(new.school_id);
+  if v_used >= v_limit then
+    select initcap(plan) into v_plan from public.schools where id = new.school_id;
+    raise exception 'PLAN_LIMIT: Your % plan covers % active students and you have %. Move up a plan in Settings › Subscription, or archive students who have left.', v_plan, v_limit, v_used;
+  end if;
+  return new;
+end $$;
+drop trigger if exists students_plan_limit on public.students;
+create trigger students_plan_limit before insert or update of active on public.students for each row execute function public.kc_check_plan_limit();
+
+alter table public.schools alter column schema_version set default 9;
+update public.schools set schema_version = 9 where schema_version < 9;
+
 -- The billing functions use Supabase's server role; newer projects don't grant it table access automatically.
 grant usage on schema public to service_role;
 grant all on all tables in schema public to service_role;

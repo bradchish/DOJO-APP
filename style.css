@@ -201,3 +201,147 @@ fieldset.fyn legend{flex-basis:100%}
 .fe .fe-top select{margin:0;flex:1}
 .fe-btns{display:flex;gap:4px;flex:none}
 .sticky-actions{position:sticky;bottom:calc(64px + env(safe-area-inset-bottom));background:var(--bg);padding:10px 0;z-index:3}
+/* version 8: payments */
+.pm{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.pm label.inline-check{margin:0}
+.pm-body{margin-top:10px}
+.pm:has(input[type=checkbox]:not(:checked)) .pm-body{display:none}
+label.payer{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:10px 0;margin:0;color:var(--text);font-size:15px;cursor:pointer}
+label.payer:last-child{border-bottom:0}
+label.payer input[type=checkbox]{flex:none}
+.payer-name{flex:1;min-width:0}
+.payer-name .sub{display:block;font-size:13px;color:var(--muted)}
+.payer-name .tag{margin:4px 6px 0 0}
+.payer-amt{width:100px;flex:none;margin:0;text-align:right}
+label.payer:not(.on) .payer-amt{opacity:.5}
+code{background:var(--bg);padding:1px 5px;border-radius:5px;font-size:13px}
+/* version 9: home, help, reports, syllabus, gradings, certificates, self check-in */
+.tabs.t6 a{font-size:12.5px;padding:15px 2px}
+.help{flex:none;width:28px;height:28px;min-height:0;border-radius:50%;border:1px solid var(--line);background:var(--bg);color:var(--muted);font:700 14px var(--font);cursor:pointer;vertical-align:middle;margin-left:6px;padding:0;line-height:26px}
+.help:hover{color:var(--text);border-color:var(--muted)}
+.hrow{display:flex;align-items:center;gap:6px}
+.hrow>span{flex:0 1 auto}
+.desc{color:var(--muted);font-size:14px;margin:-4px 0 12px}
+.helpsheet ol,.helpsheet ul{margin:8px 0 8px 20px}
+.helpsheet li,.helpsheet p{margin-bottom:6px}
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+.card.today .actions{align-items:center}
+.ann{border-bottom:1px solid var(--line);padding:10px 0}
+.ann:last-of-type{border-bottom:0}
+.ann .sub{display:block;font-size:13px;color:var(--muted);margin-top:4px}
+.ann-body{white-space:pre-line;margin-top:6px}
+.inv-top{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:14px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.tile span{display:block;font-size:13px;color:var(--muted)}
+.tile b{display:block;font-size:24px;margin:2px 0}
+.tile small{font-size:12px;color:var(--muted)}
+.chart .bars{display:flex;align-items:flex-end;gap:2px;height:150px;border-bottom:1px solid var(--line)}
+.bar-group{flex:1;display:flex;flex-direction:column;height:100%;cursor:pointer;border-radius:4px;padding:0 1px}
+.bar-group:hover,.bar-group.on{background:rgba(255,255,255,.06)}
+.bar-stack{flex:1;display:flex;align-items:flex-end;justify-content:center;gap:2px}
+.bar{flex:1;max-width:26px;border-radius:4px 4px 0 0}
+.bar-label{font-size:11px;color:var(--muted);text-align:center;padding-top:4px}
+.bar-group.on .bar-label{color:var(--text);font-weight:700}
+.legend{display:flex;gap:14px;font-size:13px;color:var(--muted);margin:-4px 0 10px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.table-wrap{overflow-x:auto;margin-top:10px}
+.tbl{border-collapse:collapse;width:100%;font-size:14px}
+.tbl th,.tbl td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tbl th:first-child,.tbl td:first-child{text-align:left}
+.print-only{display:none}
+button.row.sy-item{width:100%;text-align:left;font:inherit;color:inherit;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;cursor:pointer}
+button.row.sy-item:last-child{border-bottom:0}
+.syl{margin-top:12px}
+.syl summary{cursor:pointer;padding:6px 0}
+.skill{padding:4px 0;color:var(--muted)}
+.skill span{display:inline-block;width:22px}
+.skill.done{color:var(--text)}
+.skill.done span{color:var(--ok)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.gd-row{border-bottom:1px solid var(--line);padding:12px 0}
+.gd-row:last-of-type{border-bottom:0}
+.gd-row .sub{font-size:13px;color:var(--muted)}
+.gd-belt{margin-top:6px}
+.gd-belt label{margin-bottom:8px}
+.small-seg{margin-bottom:6px}
+.small-seg button{min-height:36px;padding:6px 12px}
+.btn.disabled{opacity:.45;pointer-events:none}
+.btn[disabled]{opacity:.45;cursor:default}
+.ci-now{width:100%;margin:10px 0 4px}
+.checked{color:var(--ok);font-weight:700;margin:10px 0 4px}
+.mile{margin:8px 0 0;font-weight:600}
+.ann-card h2{margin-bottom:4px}
+.qr-wrap{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.qr-box{flex:none;background:#fff;border-radius:8px;padding:4px;line-height:0}
+.staff-row{align-items:center}
+.staff-actions{display:flex;gap:6px;align-items:center}
+.staff-actions select{width:auto;margin:0;min-height:40px;padding:6px 8px}
+/* self check-in tablet screen */
+.kiosk{min-height:100vh;padding:16px max(16px,env(safe-area-inset-left));max-width:1100px;margin:0 auto}
+.k-top{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.k-top>div{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:18px}
+.k-top select{width:auto;margin:0}
+.k-h{text-align:center;font-size:30px;margin:14px 0}
+.k-search{font-size:22px;min-height:60px;text-align:center}
+.k-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:14px}
+.k-tile{min-height:96px;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:14px;font:inherit;cursor:pointer;padding:12px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px}
+.k-tile strong{font-size:22px}
+.k-tile span{color:var(--muted)}
+.k-tile em{font-style:normal;color:var(--ok);font-weight:700;font-size:14px}
+.k-tile.on{border-color:var(--ok)}
+.k-over{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:20px}
+.k-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:28px;max-width:520px;width:100%;text-align:center}
+.k-card h2{font-size:28px;margin:6px 0 18px}
+.k-card .actions{justify-content:center}
+.k-yes .btn{font-size:20px;padding:16px 26px}
+.k-done{font-size:64px;color:var(--ok);line-height:1}
+.k-extra{font-size:22px;font-weight:700}
+/* certificates and poster: always light, ready to print */
+.cert-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.cert-bar .signer{display:flex;align-items:center;gap:8px;margin:0;flex:1;min-width:220px}
+.cert-bar .signer input{margin:0}
+.certs{padding:16px;display:flex;flex-direction:column;align-items:center;gap:16px}
+.cert{width:100%;max-width:960px;aspect-ratio:297/210;background:#fffdf7;color:#1b1b1b;padding:2.2%;font-family:Georgia,"Times New Roman",serif;container-type:inline-size}
+.cert-in{height:100%;border:3px double #8a6d1d;outline:1px solid #8a6d1d;outline-offset:-10px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:4%}
+.cert-school{font-size:3cqw;letter-spacing:.08em;text-transform:uppercase;color:#8a6d1d;font-weight:700}
+.cert-title{font-size:5.4cqw;margin:1.2cqw 0 2.4cqw;font-weight:400}
+.cert-small{font-size:1.9cqw;font-style:italic;color:#444}
+.cert-name{font-size:5cqw;margin:.8cqw 0 1.6cqw;border-bottom:1px solid #bbb;padding:0 4cqw .4cqw}
+.cert-belt{font-size:4cqw;font-weight:700;margin:.8cqw 0 1.6cqw}
+.cert-belt span{font-size:2.4cqw;font-weight:400}
+.cert-sign{display:flex;gap:10cqw;margin-top:4cqw;font-size:1.7cqw}
+.cert-sign div{display:flex;flex-direction:column;align-items:center;min-width:22cqw}
+.cert-sign .line{display:block;width:100%;border-bottom:1px solid #333;height:4cqw}
+.cert-sign b{font-weight:400;margin-top:.6cqw}
+.cert-sign small{color:#666;font-size:1.4cqw}
+.poster{max-width:720px;margin:20px auto;background:#fff;color:#111;text-align:center;padding:40px 30px;border-radius:12px}
+.poster h1{font-size:54px;margin:6px 0 20px}
+.poster-school{font-size:22px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#b82733}
+.poster-qr svg{width:min(100%,420px);height:auto}
+.poster ol{display:inline-block;text-align:left;font-size:22px;margin:20px auto 10px;padding-left:28px}
+.poster-url{color:#555;font-size:16px;word-break:break-all}
+@media print{
+  .print-only{display:block}
+  .tiles .tile,.chart{break-inside:avoid;border-color:#ccc}
+  .tile,.card,.chart{background:#fff!important;color:#111}
+  .tile span,.tile small,.bar-label,.legend{color:#444}
+  @page{margin:12mm}
+  .certs{padding:0;gap:0;display:block}
+  .cert{width:297mm;height:210mm;max-width:none;aspect-ratio:auto;page-break-after:always;break-after:page;padding:8mm;margin:0}
+  .poster{margin:0;max-width:none;padding:10mm 0}
+}
+@page cert{size:A4 landscape;margin:0}
+.cert{page:cert}
+.chart .bars{padding-top:10px;box-sizing:content-box}
+/* plans */
+.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:8px 0}
+.plan-card{border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px;background:var(--bg)}
+.plan-card.on{border-color:var(--ok)}
+.plan-card strong{font-size:18px}
+.plan-price{font-size:26px}
+.plan-price small{font-size:14px;color:var(--muted);font-weight:400}
+.plan-card span{font-size:14px}
+.plan-card .btn,.plan-card .tag{margin-top:6px;align-self:flex-start}
+.warnbox{border-color:var(--warn)}
+.auth .plans{text-align:left}

@@ -23,6 +23,89 @@ const fullName = s => (s.first_name + " " + (s.last_name || "")).trim();
 const beltText = s => (s.belt || "No belt") + (s.stripes ? ` (${s.stripes} stripe${s.stripes > 1 ? "s" : ""})` : "");
 const loading = () => { view().innerHTML = `<p class="muted">Loading…</p>`; return view(); };
 const opt = (value, label, sel) => `<option value="${esc(value)}" ${String(value) === String(sel ?? "") ? "selected" : ""}>${esc(label)}</option>`;
+const SUPPORT = cfg.SUPPORT_EMAIL || "kyusupport@gmail.com";
+const isOwner = () => !!ctx && ctx.role !== "instructor";
+// Membership holds (injury, holidays): billing skips them and they're left out of "missing students".
+const onHold = (s, d = todayIso()) => !!s && !!s.hold_until && s.hold_until >= d && (!s.hold_from || s.hold_from <= d);
+const holdTag = s => onHold(s) ? ` <span class="tag off">On hold until ${fmtDate(s.hold_until)}</span>`
+  : (s && s.hold_from && s.hold_until && s.hold_from > todayIso() ? ` <span class="tag">Hold from ${fmtDate(s.hold_from)}</span>` : "");
+const nextBelt = (belt, belts) => { const i = (belts || []).indexOf(belt); return i >= 0 && i < belts.length - 1 ? belts[i + 1] : null; };
+const maxStripes = () => ctx?.school?.max_stripes ?? 4;
+const stripeOpts = sel => Array.from({ length: Math.max(maxStripes(), Number(sel) || 0) + 1 }, (_, n) => `<option ${n === (Number(sel) || 0) ? "selected" : ""}>${n}</option>`).join("");
+
+/* ---------- help: a short line under each feature, and a ? button that explains how to use it ---------- */
+const HELP = {
+  home: ["Home", `<p>Home shows what needs your attention today: the next class, students who've gone quiet, birthdays and milestones, and your announcements.</p><p>Tap any <b>?</b> button in the app for a quick explanation of that feature.</p>`],
+  missing: ["Missing students", `<p>Students who haven't trained for <b>14 days or more</b>. People usually drift away quietly before they quit, and a friendly message brings many of them back.</p>
+    <ol><li>Tap <b>Email</b> to send a "we miss you" message. You can change the words before it sends.</li><li>Tap <b>Text</b> to open your phone's messages with the text already written.</li>
+    <li><b>Email everyone</b> sends one message to each person on the list who hasn't been messaged in the last week.</li></ol>
+    <p>Students on hold aren't listed. After you message someone it shows "Messaged 3 days ago" so you don't double up.</p>`],
+  celebrate: ["Birthdays and milestones", `<p>Birthdays in the next 7 days, and students who've just reached (or are about to reach) a milestone like their 50th or 100th class.</p>
+    <p>Tap <b>Send wishes</b> or <b>Congratulate</b> to email them or their parent. Milestones also pop up on the Check-in screen when they arrive, and parents see them on the members page.</p>`],
+  announce: ["Announcements", `<p>Tell everyone about closures, gradings, holiday timetables or events.</p>
+    <ol><li>Tap <b>New announcement</b> and write a short title and message.</li><li>Choose <b>Everyone</b>, or <b>one class</b> (students who've come to that class in the last 8 weeks).</li>
+    <li>Pick how long it shows on the parents' members page, and tick <b>Also email it</b> to send it now.</li></ol><p>Delete it any time to take it down.</p>`],
+  reports: ["Reports", `<p>A one-page summary of how your dojo is going, month by month.</p><ul>
+    <li><b>Active members</b>: students on your books at the end of the month.</li><li><b>New</b> and <b>Left</b>: students who joined, and who were archived.</li>
+    <li><b>Classes per week</b>: on average, how often each student who trained that month came.</li><li><b>Collected</b>: payments marked as paid that month. <b>Owing</b> is everything not paid yet.</li></ul>
+    <p>Pick a month at the top. Tap <b>Print or save as PDF</b> for a copy to keep.</p>`],
+  kiosk: ["Self check-in", `<p>Two ways for students to check themselves in, so you don't have to tap names:</p>
+    <p><b>Tablet at the door.</b> On a tablet signed in to KyuConnect, tap <b>Self check-in mode</b>. Students find their name and tap it. To stop kids wandering into the rest of the app, set a 4-digit PIN; you'll need it to leave.</p>
+    <p><b>QR code poster.</b> In Settings › Self check-in, print the poster. Parents (or adult students) scan it with their phone, sign in to the members page and tap <b>Check in</b>. It works from 45 minutes before class until 15 minutes after it finishes.</p>`],
+  syllabus: ["Syllabus", `<p>Your syllabus is what a student must know before they can grade to each belt: kata, kihon, kumite, terminology and so on.</p>
+    <ol><li>Pick a belt, then add items. Paste several at once, one per line. Start a line with a category and a colon to group it, e.g. <i>Kata: Taikyoku Sono Ichi</i>.</li>
+    <li>To tick items off, tap an item and tick the students who've passed it, or open a student's page and tick items there.</li></ol>
+    <p>Students see the syllabus for their <b>next</b> belt. Parents see their progress on the members page. In Settings › Grading you can make a finished syllabus part of "Ready for grading".</p>`],
+  stripes: ["Stripes", `<p>Stripes (or tips) are small steps between belts, great for keeping kids motivated between gradings.</p>
+    <p>Tap <b>+1 stripe</b> on a student's page, or select several students in People and use <b>Record grading › Add one stripe</b>. Set the most stripes a belt can have in Settings › Grading (0 turns stripes off). Recording a new belt resets stripes.</p>`],
+  readiness: ["Grading readiness", `<p>Shows how close each student is to their next grading, using your rules in Settings › Grading: classes attended and months since their last grading${""}, plus the syllabus if you've switched that on.</p>
+    <p>Tap <b>Select</b>, tick everyone who passed, then <b>Record grading</b>. For a whole grading event with invitations, fees and certificates, use <b>Grading days</b>.</p>`],
+  gradingdays: ["Grading days", `<p>Run a whole grading in one place.</p><ol><li><b>New grading day</b>: set the date, fee and the name to print on certificates.</li>
+    <li><b>Add students</b>: those who are ready are ticked for you.</li><li><b>Email invitations</b> and <b>invoice the fee</b> (owners only) in one tap each.</li>
+    <li>On the day, mark each student <b>Pass</b>, <b>Fail</b> or <b>Absent</b> and tap <b>Save results</b>. Belts update automatically.</li><li><b>Print certificates</b> for everyone who passed.</li></ol>`],
+  certificates: ["Certificates", `<p>Certificates are made for every student marked <b>Pass</b>. Tap <b>Print</b> and choose your printer, or "Save as PDF" to email them. Each certificate prints on its own landscape A4 page.</p>
+    <p>The name under the signature line comes from the grading day's "Signed by" field. You can also print a single certificate from any grading in a student's history.</p>`],
+  hold: ["Membership holds", `<p>Pause a membership for an injury, holidays or a break. While someone is on hold:</p><ul><li>automatic billing and "Create invoices" skip them</li><li>they don't show as a missing student</li><li>they can still be checked in if they come</li></ul>
+    <p>Set the dates and a reason. The hold ends by itself on the last day, or tap <b>End hold</b>. To hold several students at once, use <b>Select › Hold</b> in People.</p>`],
+  staff: ["Staff logins", `<p>Give instructors their own login instead of sharing yours.</p><ol><li>Type their email and tap <b>Invite</b>.</li><li>Tap <b>Send invite</b> to email them the steps.</li>
+    <li>They open the link, create a password with that same email, and they're in.</li></ol>
+    <p><b>Instructors</b> can check people in, manage students, classes, gradings, the syllabus and announcements. They can't see payments, reports or change settings. <b>Owners</b> can do everything.</p>`],
+  xero: ["Xero export", `<p>Download your invoices as a file Xero can import, so your bookkeeper doesn't retype them.</p>
+    <ol><li>Choose the dates, whether you're registered for GST, and your sales account code (usually 200).</li><li>Tap <b>Invoices for Xero</b>.</li>
+    <li>In Xero, go to <b>Sales › Invoices › Import</b> and upload the file.</li></ol>
+    <p>Payments are matched in Xero when they show up from your bank. KyuConnect puts the invoice number in each invoice's reference to make that easy. <b>Payments received</b> gives your bookkeeper a list to check against.</p>`],
+  payboard: ["Who's paid", `<p>Pick a billing period (a month, a term, or the weeks or classes you billed) to see every active student as Paid, Not paid, Overdue or Not invoiced.</p>
+    <p>Tap <b>Not invoiced</b> then <b>Invoice these</b> to bill anyone you missed, or <b>Not paid</b> then <b>Email a reminder</b>.</p>`],
+  bill: ["Create invoices", `<ol><li>Choose what you're billing for: a <b>month</b>, a <b>school term</b> (NSW or QLD), a number of <b>weeks</b>, or a number of <b>classes</b>. Holidays can be skipped.</li>
+    <li>Type the amount, or use each student's plan. You can change anyone's amount in the list.</li><li>Untick anyone you don't want to bill. People already invoiced for this period, on autopay or on hold are unticked for you.</li>
+    <li>Tap <b>Create and email</b>, or create them now and email later.</li></ol>`],
+  automation: ["Automatic billing", `<p>KyuConnect can make invoices for you each month or before each school term.</p><ul><li><b>Drafts</b>: invoices are prepared and wait in Payments for you to check and send.</li>
+    <li><b>Fully automatic</b>: they're created and emailed with no action from you.</li></ul><p>Amounts come from each student's plan (or your usual fee), one invoice per family. Students on hold are skipped.</p>`],
+  paymethods: ["Payment methods", `<p>Tick every way members can pay you. These print on invoices, go in invoice emails and appear on the parents' members page.</p>
+    <p>For card payments, paste a payment link from Square, PayPal, Stripe or your bank. If it can include the amount, type <b>{amount}</b> where it goes.</p>`],
+  account: ["Your login", `<p><b>Change email</b>: we send a confirmation link to the new address. Your login changes once you tap it.</p><p><b>Change password</b>: at least 8 characters. You stay signed in on this device.</p>`]
+};
+const helpBtn = k => HELP[k] ? `<button type="button" class="help" data-help="${k}" aria-label="How to use ${esc(HELP[k][0])}">?</button>` : "";
+const desc = t => `<p class="desc">${t}</p>`;
+// Heading with a help button and a one-line description underneath.
+const head = (tag, title, key, line, id = "") => `<${tag} class="hrow"${id ? ` id="${id}"` : ""}><span>${title}</span>${helpBtn(key)}</${tag}>${line ? desc(line) : ""}`;
+function infoSheet(title, html) {
+  const wrap = document.createElement("div");
+  wrap.className = "sheet-wrap";
+  wrap.innerHTML = `<div class="sheet helpsheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h2>${esc(title)}</h2>${html}
+    <p class="note" style="margin-top:14px">Still stuck? <a href="${esc(mailHref(SUPPORT, `${APP} help: ${title}`, ""))}">Email support</a></p>
+    <div class="actions" style="margin-top:14px"><button class="btn" type="button" data-close>Got it</button></div></div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener("click", e => { if (e.target === wrap || e.target.closest("[data-close]")) close(); });
+  wrap.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  setTimeout(() => wrap.querySelector("[data-close]").focus(), 50);
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-help]"); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const [t, h] = HELP[b.dataset.help]; infoSheet(t, h);
+}, true);
 
 function toast(msg, bad) {
   const t = document.createElement("div");
@@ -35,10 +118,13 @@ function toast(msg, bad) {
 // Runs a Supabase query, shows errors, returns the data.
 async function q(promise) {
   const { data, error } = await promise;
-  if (error) { toast(error.message, true); throw error; }
+  if (error) { if (!String(error.message).includes("PLAN_LIMIT")) toast(error.message, true); throw error; }
   return data;
 }
-const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { console.error(e); toast("Error: " + (e && e.message ? e.message : e), true); } };
+const guard = fn => async (...a) => { try { await fn(...a); } catch (e) {
+  console.error(e); const m = e && e.message ? e.message : String(e);
+  if (m.includes("PLAN_LIMIT")) return planLimitSheet(m.replace(/^.*PLAN_LIMIT:\s*/, ""));
+  if (!(e && e.message && document.querySelector(".toast.bad"))) toast("Error: " + m, true); } };
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast("Copied"); }
   catch { prompt("Copy this:", text); }
@@ -81,6 +167,68 @@ function payerOf(i) {
   return { key: "", href: "#/payments", name: "Deleted", sub: "", first_name: "", email: null };
 }
 
+// How this dojo accepts payment (Settings › Payment methods), as lines of text plus an optional "Pay online" link.
+function payLines(school, inv) {
+  const m = school.payment_methods || {}, out = [];
+  let link = null;
+  if (m.bank?.on) out.push(`Bank transfer: ${[m.bank.name, m.bank.bsb && "BSB " + m.bank.bsb, m.bank.account && "Account " + m.bank.account].filter(Boolean).join(", ")}`);
+  if (m.payid?.on) out.push(`PayID: ${m.payid.id || ""}${m.payid.name ? " (" + m.payid.name + ")" : ""}`);
+  if (m.card?.on) out.push("Card or EFTPOS at the dojo");
+  if (m.cash?.on) out.push("Cash at the dojo");
+  if (m.link?.on && /^https:\/\//.test(m.link.url || "")) {
+    link = String(m.link.url).replace(/\{amount\}/g, inv ? Number(inv.amount).toFixed(2) : "").replace(/\{invoice\}/g, inv ? invNo(inv) : "");
+    out.push(`${m.link.label || "Pay online"}: ${link}`);
+  }
+  if (m.notes) out.push(String(m.notes));
+  if (!out.length && school.payment_details) out.push(String(school.payment_details));
+  return { lines: out, link, label: m.link?.label || "Pay online" };
+}
+const payHtml = (school, inv) => {
+  const p = payLines(school, inv);
+  if (!p.lines.length) return "";
+  return `${p.link ? `<p><a class="btn small" href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.label)}</a></p>` : ""}
+    <p class="paper-label">How to pay</p><p style="white-space:pre-line">${p.lines.filter(l => !p.link || !l.endsWith(p.link)).map(esc).join("\n")}</p>`;
+};
+
+// Emails through KyuConnect (the send-email function). Each returns {sent, failed, skipped} or {error}.
+async function sendEmailFn(body) {
+  const { data, error } = await sb.functions.invoke("send-email", { body });
+  if (error) {
+    let msg; try { msg = (await error.context.json()).error; } catch { msg = error.message; }
+    return { error: msg || "Email sending isn't set up yet" };
+  }
+  return data;
+}
+const emailInvoices = (ids, reminder = false) => sendEmailFn({ invoice_ids: ids, reminder });
+// {first} = the reader's first name, {student} = who it's about ("you" when it's the student's own email).
+const sendMessage = (ids, subject, text, markContacted = false) => sendEmailFn({ message: { subject, text }, student_ids: ids, mark_contacted: markContacted });
+// A panel to check (and change) a message before it's emailed. fallback = {email, ...} opens the mail app if sending isn't set up.
+function messageSheet({ title, ids, subject, text, markContacted = false, fallback = null, onSent = null, note = "" }) {
+  const n = ids.length;
+  return sheet(title, `${note ? `<p class="note" style="margin-top:0">${note}</p>` : ""}
+    <label>Subject<input name="subject" required maxlength="150" value="${esc(subject)}"></label>
+    <label>Message<textarea name="text" rows="8" required maxlength="5000">${esc(text)}</textarea></label>
+    ${n > 1 ? `<p class="note">${n} students. Brothers and sisters share one email. <b>{first}</b> becomes each reader's first name and <b>{student}</b> the student's name.</p>` : ""}`, async f => {
+    const r = await sendMessage(ids, f.subject.value.trim(), f.text.value.trim(), markContacted);
+    if (r.error && fallback?.email && confirm(`Couldn't send through ${APP} (${r.error}). Open it in your mail app instead?`)) {
+      location.href = mailHref(fallback.email, f.subject.value, f.text.value.replace(/\{first\}/g, fallback.first || "").replace(/\{student\}/g, fallback.student || ""));
+      if (markContacted) await Promise.all(ids.map(markContacted_));
+      if (onSent) setTimeout(onSent, 400);
+      return;
+    }
+    if (!reportSend(r)) return false;
+    if (onSent) onSent();
+  }, n > 1 ? `Email ${n}` : "Send email");
+}
+const markContacted_ = id => sb.from("students").update({ last_contacted: todayIso() }).eq("id", id);
+function reportSend(r) {
+  if (r.error) { toast("Couldn't send: " + r.error, true); return false; }
+  const sk = r.skipped?.length || 0;
+  if (!r.sent && !sk && !r.failed) { toast("Nobody to send to: no email on file", true); return true; }
+  toast(`Sent ${r.sent} email${r.sent === 1 ? "" : "s"}${sk ? `, ${sk} skipped (no email on file or already paid)` : ""}${r.failed ? `, ${r.failed} failed` : ""}`, !!r.failed);
+  return true;
+}
+
 function invoiceMailto(inv, payer) {
   const school = ctx.school;
   const lines = [
@@ -92,7 +240,8 @@ function invoiceMailto(inv, payer) {
     `Due: ${fmtDate(inv.due_on)}`
   ];
   if (inv.notes) lines.push(`Note: ${inv.notes}`);
-  if (school.payment_details) lines.push("", "How to pay:", school.payment_details);
+  const pay = payLines(school, inv);
+  if (pay.lines.length) lines.push("", "How to pay:", ...pay.lines);
   lines.push("", `Please use ${invNo(inv)} as your payment reference.`, "", "Thank you,", school.name);
   return mailHref(payer.email, `Invoice ${invNo(inv)} from ${school.name}`, lines.join("\r\n"));
 }
@@ -219,14 +368,28 @@ const isBirthday = (dob, on) => !!dob && dob.slice(5, 10) === on.slice(5, 10);
 const birthdayIn = (dob, within = 7) => { for (let i = 0; i <= within; i++) if (isBirthday(dob, addDays(todayIso(), i))) return i; return -1; };
 
 /* ---------- grading ---------- */
-function gradingProgress(s, st, rules = ctx.school) {
+// syl = {done, total} for the student's next belt (optional).
+function gradingProgress(s, st, rules = ctx.school, syl = null) {
   const since = st?.last_graded || s.joined;
   const classes = st?.classes_since_grading ?? 0;
   const months = Math.floor(daysAgo(since) / 30.44);
   const needC = rules.grading_min_classes ?? 30, needM = rules.grading_min_months ?? 3;
-  const ready = classes >= needC && months >= needM;
+  const needS = !!rules.grading_need_syllabus && !!syl && syl.total > 0;
+  const ready = classes >= needC && months >= needM && (!needS || syl.done >= syl.total);
   const pct = Math.min(1, needC ? classes / needC : 1) * 0.7 + Math.min(1, needM ? months / needM : 1) * 0.3;
-  return { since, classes, months, needC, needM, ready, pct };
+  return { since, classes, months, needC, needM, ready, pct, syl, needS };
+}
+// Syllabus progress for each student's next belt: Map(studentId -> {done, total}).
+async function loadSyllabusProgress(students) {
+  const [items, skills] = await Promise.all([
+    q(sb.from("syllabus_items").select("id,belt")),
+    fetchAll(() => sb.from("student_skills").select("student_id,item_id").order("student_id").order("item_id"))
+  ]);
+  const byBelt = new Map(), done = new Map(), belts = ctx.school.belts || [];
+  items.forEach(i => { if (!byBelt.has(i.belt)) byBelt.set(i.belt, new Set()); byBelt.get(i.belt).add(i.id); });
+  skills.forEach(k => { if (!done.has(k.student_id)) done.set(k.student_id, new Set()); done.get(k.student_id).add(k.item_id); });
+  return new Map(students.map(s => { const set = byBelt.get(nextBelt(s.belt, belts)) || new Set(), mine = done.get(s.id) || new Set();
+    return [s.id, { total: set.size, done: [...set].filter(x => mine.has(x)).length }]; }));
 }
 
 /* ---------- class times ---------- */
@@ -271,7 +434,8 @@ function bulkBar(count, actions, onAction) {
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
+const STUDENT_BULK = [["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
+const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan"].includes(k));
 
 async function bulkStudents(action, list) {
   const n = list.length, ids = list.map(s => s.id), who = `${n} student${n > 1 ? "s" : ""}`;
@@ -298,6 +462,15 @@ async function bulkStudents(action, list) {
     }).family_id.addEventListener("change", e => { const box = e.target.form.querySelector(".new-fam"); box.hidden = e.target.value !== "__new"; });
   }
   if (action === "attend") return bulkAttendance(list);
+  if (action === "hold") return sheet(`Hold or resume ${who}`, `<div class="checks"><label><input type="radio" name="hmode" value="hold" checked>Put on hold</label><label><input type="radio" name="hmode" value="end">End their hold (resume)</label></div>
+    <div class="grid2"><label>From<input type="date" name="hold_from" value="${todayIso()}"></label><label>Until<input type="date" name="hold_until" value="${addDays(todayIso(), 28)}"></label></div>
+    <label>Reason (optional)<input name="hold_reason" maxlength="100" placeholder="e.g. Injury, school holidays"></label>`, async f => {
+    const end = f.hmode.value === "end";
+    if (!end && (!f.hold_until.value || f.hold_until.value < f.hold_from.value)) { toast("Choose an end date after the start date", true); return false; }
+    await q(sb.from("students").update(end ? { hold_from: null, hold_until: null, hold_reason: null }
+      : { hold_from: f.hold_from.value, hold_until: f.hold_until.value, hold_reason: nullIfEmpty(f.hold_reason.value) }).in("id", ids));
+    toast(end ? `${who} resumed` : `${who} on hold until ${fmtDate(f.hold_until.value)}`); route();
+  }, "Apply");
   if (action === "form") return sendFormSheet(ids);
   if (action === "email") {
     const full = await q(sb.from("students").select("id,first_name,email,families(payer_email)").in("id", ids));
@@ -374,7 +547,7 @@ async function bulkBilling(ids) {
 }
 
 // Optional grading fee: a tick box plus amount, shown under any "Record grading" form.
-const gradingFeeField = () => `<label class="inline-check fee"><input type="checkbox" name="charge_fee" ${ctx.school.grading_fee ? "checked" : ""}>Also invoice a grading fee of
+const gradingFeeField = () => !isOwner() ? "" : `<label class="inline-check fee"><input type="checkbox" name="charge_fee" ${ctx.school.grading_fee ? "checked" : ""}>Also invoice a grading fee of
   <input name="fee" type="number" min="0" step="0.01" value="${ctx.school.grading_fee ?? ""}" placeholder="0.00" aria-label="Grading fee amount" class="fee-input"></label>`;
 const gradingFeeValue = f => f.charge_fee?.checked && Number(f.fee.value) > 0 ? Number(f.fee.value) : 0;
 // Bills each graded student (their family if they have one) for the grading fee.
@@ -394,7 +567,7 @@ function bulkGrading(list) {
       <label><input type="radio" name="mode" value="stripe">Add one stripe to each</label>
       <label><input type="radio" name="mode" value="set">Set everyone to one belt</label></div>
     <div class="grid2"><label>Belt<select name="belt" disabled>${belts.map(b => `<option>${esc(b)}</option>`).join("")}</select></label>
-    <label>Stripes<select name="stripes">${[0,1,2,3,4].map(x => `<option>${x}</option>`).join("")}</select></label></div>
+    <label>Stripes<select name="stripes">${stripeOpts(0)}</select></label></div>
     <div class="grid2"><label>Date<input type="date" name="graded_on" required value="${todayIso()}"></label><label>Note<input name="notes" placeholder="optional"></label></div>
     ${gradingFeeField()}
     <p class="note preview">Each student moves to the belt after theirs in your belt list. Anyone on the top belt is skipped.</p>`, async f => {
@@ -402,7 +575,7 @@ function bulkGrading(list) {
     for (const s of list) {
       let belt = s.belt, stripes = Number(f.stripes.value);
       if (mode === "next") { belt = nextOf(s); if (!belt) continue; }
-      if (mode === "stripe") { stripes = Math.min(10, (s.stripes || 0) + 1); }
+      if (mode === "stripe") { stripes = Math.min(Math.max(maxStripes(), 1), (s.stripes || 0) + 1); }
       if (mode === "set") belt = f.belt.value;
       rows.push({ student_id: s.id, belt: belt || belts[0], stripes, graded_on: f.graded_on.value, notes: nullIfEmpty(f.notes.value), prev_belt: s.belt, prev_stripes: s.stripes || 0 });
     }
@@ -478,10 +651,56 @@ const schoolActive = sc => !!sc && (sc.comped || ["active", "past_due"].includes
   || (sc.subscription_status === "trialing" && sc.trial_ends >= todayIso()));
 const trialDaysLeft = sc => sc && !sc.comped && sc.subscription_status === "trialing" ? Math.max(0, -daysAgo(sc.trial_ends)) : null;
 
-// Opens Stripe (web only): "checkout" to subscribe, "portal" to manage billing.
-async function openBilling(action) {
+/* ---------- plans: priced by active students; every feature and unlimited logins on all of them ---------- */
+// Keep the limits the same as kc_plan_limit() in upgrade.sql and LIMITS in billing.ts. Prices show on the web only.
+const PLANS = cfg.PLANS || [
+  { id: "starter", name: "Starter", limit: 50, price: "$29" },
+  { id: "club", name: "Club", limit: 150, price: "$49" },
+  { id: "academy", name: "Academy", limit: null, price: "$79" }];
+const planOf = id => PLANS.find(p => p.id === id);
+const planLimitText = p => p.limit ? `Up to ${p.limit} active students` : "Unlimited students";
+const loadUsage = () => sb.rpc("plan_usage").then(r => r.data || null, () => null);
+// Plan cards with Choose / Switch buttons (web only). usage = plan_usage().
+function planCards(sc, usage) {
+  const subscribed = ["active", "past_due"].includes(sc.subscription_status) && !!sc.stripe_subscription;
+  return `<div class="plans">${PLANS.map(p => {
+    const current = subscribed && sc.plan === p.id, tooSmall = p.limit && usage && usage.used > p.limit;
+    return `<div class="plan-card ${current ? "on" : ""}"><strong>${esc(p.name)}</strong>
+      ${IN_ANDROID_APP ? "" : `<b class="plan-price">${esc(p.price)}<small>/month</small></b>`}
+      <span>${planLimitText(p)}</span><span class="muted">Every feature, unlimited staff logins</span>
+      ${IN_ANDROID_APP ? "" : current ? `<span class="tag ok">Your plan</span>`
+        : tooSmall ? `<span class="note">Too small for your ${usage.used} students</span>`
+        : `<button type="button" class="btn small ${subscribed ? "ghost" : ""}" data-plan-go="${subscribed ? "change" : "checkout"}" data-plan="${p.id}">${subscribed ? "Switch to " : "Choose "}${esc(p.name)}</button>`}</div>`;
+  }).join("")}</div>`;
+}
+function bindPlanCards(el) {
+  el.querySelectorAll("[data-plan-go]").forEach(b => b.onclick = guard(async () => {
+    const p = planOf(b.dataset.plan);
+    if (b.dataset.planGo === "change" && !confirm(`Switch to ${p.name} (${p.price} a month)? Stripe adjusts your next bill for the rest of this month.`)) return;
+    b.disabled = true; await openBilling(b.dataset.planGo, p.id); b.disabled = false;
+  }));
+}
+// How many students the plan covers, shown when it's getting full.
+function planBanner(usage) {
+  if (!usage || !usage.limit || usage.used < usage.limit * 0.9) return "";
+  const p = planOf(usage.plan) || { name: "current" }, over = usage.used >= usage.limit;
+  return `<div class="card ${over ? "notice warnbox" : "notice"}"><p>${over ? `<strong>Your ${esc(p.name)} plan is full.</strong> You have ${usage.used} active students and it covers ${usage.limit}, so you can't add more until you move up a plan.`
+    : `You're using <b>${usage.used} of ${usage.limit}</b> students on your ${esc(p.name)} plan.`} Students on hold or archived don't count.</p>
+    ${isOwner() ? `<a class="btn small" href="#/settings/plans" style="margin-top:10px">See plans</a>` : ""}</div>`;
+}
+function planLimitSheet(msg) {
+  const wrap = document.createElement("div"); wrap.className = "sheet-wrap";
+  wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Plan is full"><h2>Your plan is full</h2><p>${esc(msg)}</p>
+    <p class="note">Archived students and students on hold don't count towards your plan.</p>
+    <div class="actions" style="margin-top:14px">${isOwner() ? `<a class="btn" href="#/settings/plans" data-close>See plans</a>` : ""}<button type="button" class="btn ghost" data-close>OK</button></div></div>`;
+  document.body.appendChild(wrap);
+  wrap.addEventListener("click", e => { if (e.target === wrap || e.target.closest("[data-close]")) wrap.remove(); });
+}
+
+// Opens Stripe (web only): "checkout" to subscribe, "portal" to manage billing, "change" to switch plans.
+async function openBilling(action, plan) {
   if (IN_ANDROID_APP) return;
-  const { data, error } = await sb.functions.invoke("billing", { body: { action, return_url: appUrl() + "#/settings" } });
+  const { data, error } = await sb.functions.invoke("billing", { body: { action, plan, return_url: appUrl() + "#/settings" } });
   let msg = data?.error;
   if (error) {
     // Show Supabase's or the function's own reason, so problems can be fixed.
@@ -491,6 +710,7 @@ async function openBilling(action) {
     msg = "Billing: " + msg + status;
     console.error("Billing error", error, msg);
   }
+  if (data?.ok && data.plan) { toast(`You're now on ${planOf(data.plan)?.name || data.plan}`); ctx = null; return route(); }
   if (!data?.url) { toast(msg || "Couldn't open billing", true); return; }
   location.href = data.url;
 }
@@ -520,21 +740,29 @@ function init() {
 
 async function route() {
   try {
-    const [page, id, extra] = (location.hash || "#/checkin").slice(2).split("/");
+    const [page, id, extra] = (location.hash || "#/home").slice(2).split("/");
     document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());   // close any open panel when the page changes
     // Public pages: no login needed.
     if (page === "signup") return viewSignup(id);
     if (page === "form") return viewFillForm(id);
     if (page === "trial") return viewTrial(id);
+    if (page === "join" && !(await sb.auth.getSession()).data.session) return viewJoin();
 
     const { data: { session } } = await sb.auth.getSession();
     uid = session?.user?.id || null;
-    if (!session) return viewAuth();
+    if (!session) return viewAuth(page === "here" ? "parent" : undefined);
     if (!ctx || ctx.uid !== uid) {
-      const { data, error } = await sb.from("staff").select("school_id, schools(*)").maybeSingle();
+      const staffQ = () => sb.from("staff").select("school_id, role, schools(*)").eq("user_id", uid).maybeSingle();
+      let { data, error } = await staffQ();
+      if (error && /role/.test(error.message)) ({ data, error } = await sb.from("staff").select("school_id, schools(*)").maybeSingle());   // database not upgraded yet
       if (error) { toast(error.message, true); return viewAuth("staff", "Could not load your account. Has the database been set up (schema.sql and upgrade.sql)?"); }
+      if (!data) {
+        // Invited as an instructor? Join that dojo now.
+        const inv = await sb.rpc("accept_staff_invite");
+        if (!inv.error && inv.data) { ({ data } = await staffQ()); if (data) toast(`Welcome to ${data.schools?.name || "the team"}!`); }
+      }
       const who = session.user.email || (session.user.phone ? showPhone(normPhone("+" + session.user.phone)) : "");
-      if (data && data.schools) ctx = { uid, email: who, school: data.schools };
+      if (data && data.schools) ctx = { uid, email: who, school: data.schools, role: data.role || "owner" };
       else {
         // Not dojo staff: a parent, or someone about to set up a dojo.
         const pd = await sb.rpc("guardian_overview");
@@ -544,20 +772,30 @@ async function route() {
     }
     if (ctx.parent) {
       if (page === "new-dojo") return viewSetup();
+      if (page === "join") return viewWelcome("join");
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent) : viewWelcome();
     }
-    if ((ctx.school.schema_version || 0) < 7) return viewNeedUpgrade();
+    if ((ctx.school.schema_version || 0) < 9) return viewNeedUpgrade();
     if (page === "members") return viewParent(null);
     if (!schoolActive(ctx.school)) return viewPaywall();
     if (page === "form-preview") return viewFillForm(null, id);
-    const area = { student: "students", families: "students", family: "students", grading: "students", leads: "students", lead: "students",
-      forms: "students", "form-edit": "students", response: "students", invoice: "payments" }[page] || page;
+    if (page === "kiosk") return viewKiosk();
+    if (page === "poster") return viewPoster();
+    if (page === "certificate") return viewCertificate(id, extra);
+    if (page === "join" || page === "here") { location.replace("#/home"); return; }
+    // Instructors don't see money.
+    if (!isOwner() && ["payments", "invoice", "bill", "reports"].includes(page)) { location.replace("#/home"); return; }
+    const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
+      forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments",
+      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", reports: "home" }[page] || page;
     shell(area);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
-    ({ checkin: viewCheckin, students: viewStudents, student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
+    ({ home: viewHome, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
+       checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
-       invoice: () => viewInvoice(id, extra), settings: viewSettings }[page] || viewCheckin)();
+       bill: viewBill,
+       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id) }[page] || viewHome)();
   } catch (e) {
     console.error(e);
     const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
@@ -568,17 +806,19 @@ async function route() {
 }
 
 function shell(active) {
-  const tabs = [["checkin","Check-in"],["students","People"],["classes","Classes"],["payments","Payments"],["settings","Settings"]];
+  const tabs = [["home","Home"],["checkin","Check-in"],["students","People"],["classes","Training"],...(isOwner() ? [["payments","Payments"]] : []),["settings","Settings"]];
   const left = trialDaysLeft(ctx.school);
   const banner = left == null ? "" : `<div class="trialbar">Free trial: <b>${left} day${left === 1 ? "" : "s"} left</b>${IN_ANDROID_APP ? "" : ` · <a href="#/settings">Subscribe</a>`}</div>`;
   const pastDue = ctx.school.subscription_status === "past_due" && !ctx.school.comped
     ? `<div class="trialbar warn">Your last subscription payment didn't go through.${IN_ANDROID_APP ? "" : ` <a href="#/settings">Update billing</a>`}</div>` : "";
   root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong></header>${banner}${pastDue}
     <main id="view"></main>
-    <nav class="tabs" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
+    <nav class="tabs t${tabs.length}" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
 }
-const subnav = active => `<nav class="seg" aria-label="People">${[["students","Students"],["families","Families"],["grading","Grading"],["leads","Leads"],["forms","Forms"]]
+const navRow = (label, items, active) => `<nav class="seg" aria-label="${label}">${items
   .map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
+const subnav = active => navRow("People", [["students","Students"],["families","Families"],["leads","Leads"],["forms","Forms"]], active);
+const trainNav = active => navRow("Training", [["classes","Classes"],["grading","Grading"],["gradings","Grading days"],["syllabus","Syllabus"]], active);
 
 function viewNeedUpgrade() {
   root.innerHTML = `<div class="auth"><h1>One more step</h1><p class="muted">This version needs a database update. In Supabase open SQL Editor &gt; New query, paste in all of <b>upgrade.sql</b> and press Run. Then reload this page.</p>
@@ -590,14 +830,14 @@ function viewNeedUpgrade() {
 // Two doors: dojo staff (email + password) and parents (emailed 6-digit code, no password).
 function viewAuth(mode, msg) {
   try { mode = mode || localStorage.getItem("login-mode") || "staff"; } catch { mode = mode || "staff"; }
-  const trialLine = IN_ANDROID_APP ? "" : `<p class="note">${cfg.TRIAL_DAYS || 14} days free, then ${esc(cfg.PRICE_TEXT || "a monthly subscription")}. No card needed to start.</p>`;
+  const trialLine = IN_ANDROID_APP ? "" : `<p class="note">${cfg.TRIAL_DAYS || 14} days free, then from ${esc(PLANS[0].price)} a month. No card needed to start.</p>`;
   root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>${esc(APP)}</h1>
     <div class="seg" role="tablist" style="margin:14px 0 18px">
       <button type="button" role="tab" data-mode="staff" aria-selected="${mode === "staff"}" class="${mode === "staff" ? "on" : ""}">Dojo staff</button>
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 8</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 9</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -679,8 +919,39 @@ function viewNewPassword() {
   });
 }
 
+// Instructors invited by a dojo: create a login with the invited email (or sign in), then they join automatically.
+function viewJoin() {
+  root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>Join your dojo</h1>
+    <p class="muted">Your dojo has invited you to ${esc(APP)}. Use the email address the invitation was sent to.</p>
+    <form id="f" style="margin-top:16px"><label>Email<input type="email" name="email" required autocomplete="email"></label>
+      <label>Choose a password (8 or more characters)<input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+      <div class="actions"><button class="btn" type="submit">Create my login</button><button class="btn ghost" type="button" id="have">I already have a login</button></div></form>
+    <p id="msg" class="form-msg" role="alert"></p></div>`;
+  const f = document.getElementById("f"), m = document.getElementById("msg");
+  f.onsubmit = guard(async e => {
+    e.preventDefault(); m.textContent = "";
+    const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value, options: { emailRedirectTo: appUrl() + "#/join" } });
+    if (error) { m.textContent = error.message; return; }
+    if (!data.session) { m.style.color = "var(--ok)"; m.textContent = `Nearly there! We've emailed ${f.email.value.trim()} a link. Tap it to confirm your email and you'll be in.`; }
+    else { ctx = null; route(); }
+  });
+  document.getElementById("have").onclick = guard(async () => {
+    m.textContent = "";
+    if (!f.reportValidity()) return;
+    const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
+    if (error) m.textContent = error.message; else { ctx = null; route(); }
+  });
+}
+
 // Signed in, but not dojo staff and no children linked yet.
-function viewWelcome() {
+function viewWelcome(mode) {
+  if (mode === "join") {
+    root.innerHTML = `<div class="auth"><h1>Invitation not found</h1><p class="muted">We couldn't find a dojo invitation for <b>${esc(ctx.email)}</b>. Ask the dojo owner to invite this exact email address (Settings › Staff logins), then tap Check again.</p>
+      <div class="actions" style="margin-top:16px"><button class="btn" id="again">Check again</button><button class="btn ghost" id="out">Sign out</button></div></div>`;
+    document.getElementById("again").onclick = () => { ctx = null; route(); };
+    document.getElementById("out").onclick = () => sb.auth.signOut();
+    return;
+  }
   root.innerHTML = `<div class="auth"><h1>Welcome</h1><p class="muted">Signed in as <b>${esc(ctx.email)}</b>.</p>
     <div class="card" style="margin-top:18px"><h3 style="margin-top:0">Are you a parent?</h3>
       <p class="note">We couldn't find any students linked to this email yet. Ask your dojo to add <b>${esc(ctx.email)}</b> under Parent access, then tap Check again.</p>
@@ -711,13 +982,14 @@ function viewPaywall() {
   root.innerHTML = `<div class="auth"><h1>${esc(sc.name)}</h1>
     ${IN_ANDROID_APP
       ? `<p class="muted">This dojo's account isn't active at the moment. Your data is safe.</p>`
-      : `<p class="muted">${ended} Subscribe for ${esc(cfg.PRICE_TEXT || "a monthly fee")} to keep using ${esc(APP)}. Your students, attendance and payments are all safe; nothing has been deleted.</p>
-         <div class="actions" style="margin-top:16px"><button class="btn" id="sub">Subscribe</button>${sc.stripe_customer ? `<button class="btn ghost" id="portal">Manage billing</button>` : ""}</div>`}
+      : `<p class="muted">${ended} Choose a plan to keep using ${esc(APP)}. Your students, attendance and payments are all safe; nothing has been deleted.</p>
+         <div id="paywall-plans"><p class="muted">Loading plans…</p></div>
+         ${sc.stripe_customer ? `<div class="actions" style="margin-top:12px"><button class="btn ghost" id="portal">Manage billing</button></div>` : ""}`}
     <div class="actions" style="margin-top:12px"><button class="btn ghost" id="out">Sign out</button></div>
-    ${cfg.SUPPORT_EMAIL ? `<p class="note" style="margin-top:18px">Questions? <a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">${esc(cfg.SUPPORT_EMAIL)}</a></p>` : ""}</div>`;
-  const sub = document.getElementById("sub"), portal = document.getElementById("portal");
-  if (sub) sub.onclick = guard(() => openBilling("checkout"));
+    <p class="note" style="margin-top:18px">Questions? <a href="mailto:${esc(SUPPORT)}">${esc(SUPPORT)}</a></p></div>`;
+  const portal = document.getElementById("portal"), box = document.getElementById("paywall-plans");
   if (portal) portal.onclick = guard(() => openBilling("portal"));
+  if (box) loadUsage().then(u => { box.innerHTML = planCards(sc, u) + (u ? `<p class="note">You have ${u.used} active student${u.used === 1 ? "" : "s"} (archived and on-hold students don't count).</p>` : ""); bindPlanCards(box); });
   document.getElementById("out").onclick = () => sb.auth.signOut();
 }
 
@@ -754,6 +1026,59 @@ function bindSettingsToc() {
   mark();
 }
 
+// Settings › Payment methods: how members can pay this dojo (shown on invoices, emails and the members page).
+function paymentSettingsHtml(sc) {
+  const m = sc.payment_methods || {};
+  const on = (k, label, body = "") => `<div class="pm"><label class="inline-check"><input type="checkbox" name="pm_${k}" ${m[k]?.on ? "checked" : ""}><b>${label}</b></label>${body ? `<div class="pm-body">${body}</div>` : ""}</div>`;
+  return `<h3 id="set-paymethods" class="sec hrow"><span>Payment methods</span>${helpBtn("paymethods")}</h3>
+    <p class="note" style="margin-top:0">Tick the ways members can pay. They appear on every invoice, in invoice emails and on the parents' members page.</p>
+    ${on("bank", "Bank transfer", `<label>Account name<input name="pm_bank_name" value="${esc(m.bank?.name)}" maxlength="80"></label>
+      <div class="grid2"><label>BSB<input name="pm_bank_bsb" value="${esc(m.bank?.bsb)}" maxlength="10" inputmode="numeric"></label><label>Account number<input name="pm_bank_account" value="${esc(m.bank?.account)}" maxlength="20" inputmode="numeric"></label></div>`)}
+    ${on("payid", "PayID", `<div class="grid2"><label>PayID (email, mobile or ABN)<input name="pm_payid_id" value="${esc(m.payid?.id)}" maxlength="100"></label><label>Name it shows<input name="pm_payid_name" value="${esc(m.payid?.name)}" maxlength="80"></label></div>`)}
+    ${on("link", "Pay online (any provider)", `<label>Payment link<input name="pm_link_url" type="url" value="${esc(m.link?.url)}" placeholder="https://…" maxlength="500"></label>
+      <label>Button text<input name="pm_link_label" value="${esc(m.link?.label || "Pay online")}" maxlength="40"></label>
+      <p class="note">Use the payment page from Square, PayPal, Stripe, Ezidebit or your bank. If your provider's link can include the amount or reference, type <b>{amount}</b> or <b>{invoice}</b> where they go, e.g. <code>https://paypal.me/yourdojo/{amount}</code>.</p>`)}
+    ${on("card", "Card or EFTPOS at the dojo")}
+    ${on("cash", "Cash at the dojo")}
+    <label>Anything else members should know (optional)<textarea name="pm_notes" rows="2" maxlength="500" placeholder="e.g. Please pay by the first class of each term.">${esc(m.notes ?? sc.payment_details ?? "")}</textarea></label>`;
+}
+function readPaymentSettings(f) {
+  const v = n => f[n] ? f[n].value.trim() : "";
+  const url = v("pm_link_url");
+  if (f.pm_link.checked && !/^https:\/\//.test(url)) throw new Error("The payment link must start with https://");
+  return { payment_methods: {
+    bank: { on: f.pm_bank.checked, name: v("pm_bank_name"), bsb: v("pm_bank_bsb"), account: v("pm_bank_account") },
+    payid: { on: f.pm_payid.checked, id: v("pm_payid_id"), name: v("pm_payid_name") },
+    link: { on: f.pm_link.checked, url, label: v("pm_link_label") || "Pay online" },
+    card: { on: f.pm_card.checked }, cash: { on: f.pm_cash.checked }, notes: v("pm_notes") } };
+}
+
+// Settings › Automatic billing: invoices created (and emailed) for each new month or school term.
+function automationSettingsHtml(sc) {
+  const b = sc.billing || {}, mode = b.mode || "off", cycle = b.cycle || "month";
+  return `<h3 id="set-automation" class="sec hrow"><span>Automatic billing</span>${helpBtn("automation")}</h3>
+    <div class="checks">
+      <label><input type="radio" name="ab_mode" value="off" ${mode === "off" ? "checked" : ""}>Off: I'll create invoices myself in Payments</label>
+      <label><input type="radio" name="ab_mode" value="review" ${mode === "review" ? "checked" : ""}>Prepare them for me to check and send (drafts)</label>
+      <label><input type="radio" name="ab_mode" value="auto" ${mode === "auto" ? "checked" : ""}>Fully automatic: create and email them</label></div>
+    <div class="grid2"><label>Bill every<select name="ab_cycle">${opt("month", "Month", cycle)}${opt("term", "School term", cycle)}</select></label>
+      <label>State (for school terms and holidays)<select name="school_state">${opt("NSW", "NSW", sc.state)}${opt("QLD", "Queensland", sc.state)}</select></label></div>
+    <div class="grid2"><label>Day of the month to bill<input name="ab_day" type="number" min="1" max="28" value="${b.day ?? 1}"></label>
+      <label>For terms: days before the term starts<input name="ab_days_before" type="number" min="0" max="60" value="${b.days_before ?? 14}"></label></div>
+    <div class="grid2"><label>Invoices are due after (days)<input name="ab_due_days" type="number" min="0" max="90" value="${b.due_days ?? 14}"></label>
+      <label>Description<input name="ab_desc" maxlength="60" value="${esc(b.description || "Membership fee")}"></label></div>
+    <label class="inline-check"><input type="checkbox" name="ab_reminders" ${b.reminders ? "checked" : ""}>Email one reminder when an invoice is overdue by
+      <input name="ab_reminder_days" type="number" min="1" max="60" value="${b.reminder_days ?? 7}" class="fee-input" aria-label="Days overdue before reminder"> days</label>
+    <label>Replies to invoice emails go to<input name="reply_email" type="email" value="${esc(sc.reply_email || ctx.email || "")}" maxlength="200"></label>
+    <p class="note">Automatic invoices use each student's plan amount (or the usual fee), one per family. Emails come from "${esc(sc.name)} via KyuConnect".</p>`;
+}
+function readAutomationSettings(f) {
+  const n = (k, d) => { const x = parseInt(f[k].value, 10); return Number.isFinite(x) ? x : d; };
+  return { state: f.school_state.value, reply_email: nullIfEmpty(f.reply_email.value),
+    billing: { mode: f.ab_mode.value || "off", cycle: f.ab_cycle.value, day: Math.min(28, Math.max(1, n("ab_day", 1))), days_before: n("ab_days_before", 14),
+      due_days: n("ab_due_days", 14), description: f.ab_desc.value.trim() || "Membership fee", reminders: f.ab_reminders.checked, reminder_days: n("ab_reminder_days", 7) } };
+}
+
 function subscriptionSummary(sc) {
   if (sc.comped) return `<p>Free account: no subscription needed.</p>`;
   const left = trialDaysLeft(sc), st = sc.subscription_status;
@@ -761,10 +1086,11 @@ function subscriptionSummary(sc) {
     : st === "active" ? `Subscription active${sc.current_period_end ? `, renews ${fmtDate(sc.current_period_end)}` : ""}.`
     : st === "past_due" ? `<span style="color:var(--warn)">Your last payment didn't go through. Stripe will retry; please check your card.</span>`
     : `Subscription cancelled.`;
-  if (IN_ANDROID_APP) return `<p>${line}</p>`;
-  const buttons = (st === "trialing" || st === "cancelled" ? `<button class="btn small" id="sub-go">Subscribe: ${esc(cfg.PRICE_TEXT || "monthly")}</button>` : "")
-    + (sc.stripe_customer ? `<button class="btn ghost small" id="sub-portal">Manage billing &amp; invoices</button>` : "");
-  return `<p>${line}</p>${buttons ? `<div class="actions" style="margin-top:10px">${buttons}</div>` : ""}`;
+  const p = planOf(sc.plan), onPlan = ["active", "past_due"].includes(st) && p;
+  const top = `<p>${line}</p>${onPlan ? `<p class="stat">Plan: <b>${esc(p.name)}</b> (${planLimitText(p).toLowerCase()})</p>` : ""}<div id="usage-line"></div>`;
+  if (IN_ANDROID_APP) return top;
+  return `${top}<p class="flabel" id="set-plans-anchor">${onPlan ? "Change plan" : st === "trialing" ? "Choose a plan for when your trial ends" : "Choose a plan"}</p><div id="plan-cards"></div>
+    ${sc.stripe_customer ? `<div class="actions" style="margin-top:10px"><button class="btn ghost small" id="sub-portal">Manage billing &amp; invoices</button></div>` : ""}`;
 }
 
 /* ---------- members page (parents) ---------- */
@@ -775,18 +1101,27 @@ async function viewParent(data) {
   const schools = [...new Map(kids.map(k => [k.school.id, k.school])).values()];
   const schoolName = schools.map(x => x.name).join(" & ") || APP;
   const unpaid = invs.filter(i => !i.paid_on), owing = sum(unpaid);
-  const pay = schools.find(x => x.payment_details)?.payment_details;
+  const paySchool = schools[0];
   const isStaff = !!ctx.school;
   const card = k => {
-    const g = gradingProgress(k, k.stats || {}, k.school), belts = k.school.belts || [];
+    const skills = k.skills || [], sylP = skills.length ? { total: skills.length, done: skills.filter(x => x.done).length } : null;
+    const g = gradingProgress(k, k.stats || {}, k.school, sylP), belts = k.school.belts || [];
+    const tot = k.stats?.total_classes || 0, nextM = MILESTONES.find(x => x > tot);
+    const cats = [...new Set(skills.map(x => x.category))];
     const i = belts.indexOf(k.belt), next = i >= 0 && i < belts.length - 1 ? belts[i + 1] : null;
     const att = k.attendance || [], st = k.stats || {};
     return `<section class="card kid">
       <h2 style="margin-bottom:2px">${esc(fullName(k))}</h2>
       <p class="stat">${k.dob ? `Age ${ageOn(k.dob)}${isBirthday(k.dob, todayIso()) ? " 🎂 Happy birthday!" : ""} · ` : ""}Training since ${fmtDate(k.joined)}</p>
+      ${k.class_now ? (k.class_now.checked_in ? `<p class="checked">✓ Checked in to ${esc(k.class_now.name)}</p>`
+        : `<button type="button" class="btn ci-now" data-ci="${k.id}">Check ${esc(k.first_name)} in to ${esc(k.class_now.name)} (${fmtTime(k.class_now.start_time)})</button>`) : ""}
+      ${k.on_hold_until ? `<p class="note">Membership on hold until ${fmtDate(k.on_hold_until)}.</p>` : ""}
+      ${MILESTONES.includes(tot) ? `<p class="mile">🎉 ${tot} classes! Great effort, ${esc(k.first_name)}.</p>` : nextM && nextM - tot <= 5 ? `<p class="mile">⭐ ${nextM - tot} more class${nextM - tot > 1 ? "es" : ""} until ${esc(k.first_name)}'s ${ordinal(nextM)}!</p>` : ""}
       <div class="beltline"><span class="beltchip">${esc(beltText(k))}</span>${next ? `<span class="muted">next: ${esc(next)}</span>` : ""}${g.ready ? ` <span class="tag ok">Ready for grading</span>` : ""}</div>
       ${next ? `<p class="stat" style="margin-top:10px">Towards next grading: <b>${g.classes}</b> of ${g.needC} classes · <b>${g.months}</b> of ${g.needM} months</p>
       <span class="meter" aria-hidden="true"><span style="width:${Math.round(g.pct * 100)}%"></span></span>` : ""}
+      ${next && skills.length ? `<details class="syl"><summary><strong>Syllabus for ${esc(next)}</strong> <span class="pill">${sylP.done}/${sylP.total}</span></summary>
+        ${cats.map(c => `${c ? `<p class="flabel">${esc(c)}</p>` : ""}${skills.filter(x => x.category === c).map(x => `<div class="skill ${x.done ? "done" : ""}"><span aria-hidden="true">${x.done ? "✓" : "○"}</span>${esc(x.name)}<span class="sr">${x.done ? " (passed)" : " (to learn)"}</span></div>`).join("")}`).join("")}</details>` : ""}
       <div class="kpis"><div><b>${st.total_classes || 0}</b><span>${st.total_classes === 1 ? "class" : "classes"}</span></div><div><b>${fmtHours(st.minutes_trained || 0)}</b><span>training</span></div>
         <div><b>${st.last_seen ? (daysAgo(st.last_seen) === 0 ? "Today" : fmtDate(st.last_seen).replace(/, \d{4}$/, "")) : "–"}</b><span>last class</span></div></div>
       ${(k.gradings || []).length ? `<h3>Gradings</h3>${k.gradings.map(x => `<div class="hist"><span>${esc(x.belt)}${x.stripes ? ` (${x.stripes} stripe${x.stripes > 1 ? "s" : ""})` : ""}</span><span class="muted">${fmtDate(x.graded_on)}</span></div>`).join("")}` : ""}
@@ -798,13 +1133,16 @@ async function viewParent(data) {
     <main class="members">
       ${isStaff ? `<p class="note" style="margin:0 0 12px">Preview of the members page for <b>${esc(ctx.email)}</b>. <a href="#/settings">Back to ${esc(ctx.school.name)}</a></p>` : ""}
       ${!kids.length && !invs.length ? `<div class="empty"><h2>Nothing linked yet</h2><p>${isStaff ? "Add your own email under Parent access on a family to preview what parents see." : "Ask your dojo to add this email."}</p></div>` : ""}
+      ${(data.announcements || []).map(a => `<section class="card notice ann-card"><p class="eyebrow">${esc(a.school || "")} · ${fmtDate(a.created_at)}</p><h2>${esc(a.title)}</h2>${a.body ? `<p class="ann-body">${esc(a.body)}</p>` : ""}</section>`).join("")}
       ${(data.forms || []).some(x => !x.completed_at) ? `<section class="card notice"><h2>Forms to fill in</h2>
         ${data.forms.filter(x => !x.completed_at).map(x => `<div class="hist" style="align-items:center"><span>${esc(x.title)}<span class="sub muted">for ${esc(x.student)}</span></span><a class="btn small" href="#/form/${x.token}">Fill in</a></div>`).join("")}</section>` : ""}
       ${kids.map(card).join("")}
       ${invs.length ? `<section class="card"><h2>Payments</h2>
         <p class="stat">${owing ? `Owing <b>${money(owing)}</b>` : "All paid up. Thank you!"}</p>
         ${invs.slice(0, 12).map(i => `<div class="hist"><span>${esc(i.description)} ${statusTag(i)}<span class="sub muted">${invNo(i)}${i.paid_on ? " · paid " + fmtDate(i.paid_on) : ""}</span></span><strong>${money(i.amount)}</strong></div>`).join("")}
-        ${owing && pay ? `<h3>How to pay</h3><p style="white-space:pre-line">${esc(pay)}</p><p class="note">Please use the invoice number (e.g. ${invNo(unpaid[0])}) as your payment reference.</p>` : ""}</section>` : ""}
+        ${owing && paySchool ? `${unpaid.map(i => { const pl = payLines(paySchool, i); return pl.link ? `<p><a class="btn small" href="${esc(pl.link)}" target="_blank" rel="noopener">${esc(pl.label)}: ${invNo(i)} (${money(i.amount)})</a></p>` : ""; }).join("")}
+          ${payLines(paySchool, null).lines.length ? `<h3>How to pay</h3><p style="white-space:pre-line">${payLines(paySchool, null).lines.filter(l => !/^https?:/.test(l.split(": ").pop())).map(esc).join("\n")}</p>` : ""}
+          <p class="note">Please use the invoice number (e.g. ${invNo(unpaid[0])}) as your payment reference.</p>` : ""}</section>` : ""}
       ${kids.length ? `<section class="card"><h2>Contact details</h2><p class="note" style="margin-top:0">Keep these up to date so the dojo can reach you.</p>
         <form id="contact" style="margin-top:12px">
           ${fams.map(f => `<label>${esc(f.payer_name || "Parent")} phone<input type="tel" data-fam="${f.id}" name="payer_phone" value="${esc(f.payer_phone)}" maxlength="40"></label>`).join("")}
@@ -816,6 +1154,16 @@ async function viewParent(data) {
       <div class="actions" style="margin:8px 0 30px"><button class="btn ghost" id="out">Sign out</button></div>
     </main>`;
   document.getElementById("out").onclick = () => sb.auth.signOut();
+  root.querySelectorAll("[data-ci]").forEach(b => b.onclick = guard(async () => {
+    b.disabled = true;
+    const { data: r, error } = await sb.rpc("guardian_checkin", { p_student: b.dataset.ci });
+    if (error) { toast(error.message, true); b.disabled = false; return; }
+    toast(`Checked in to ${r.class} ✓`);
+    const fresh = await q(sb.rpc("guardian_overview"));
+    if (ctx.parent) ctx.parent = fresh;
+    viewParent(fresh);
+  }));
+  if (location.hash.startsWith("#/here")) setTimeout(() => root.querySelector(".ci-now, .checked")?.scrollIntoView({ block: "center" }), 50);
   const form = document.getElementById("contact");
   if (form) form.onsubmit = guard(async e => {
     e.preventDefault();
@@ -1155,6 +1503,207 @@ async function viewResponse(id) {
   });
 }
 
+/* ---------- home: what needs attention today ---------- */
+const BLUE = "#338ced", ORANGE = "#e76624";   // chart colours, checked for colour-blind readers on the dark background
+async function viewHome() {
+  const v = loading(), today = todayIso(), owner = isOwner(), school = ctx.school.name;
+  const cnt = b => b.then(r => r.count || 0);
+  const [students, stats, classes, trials, reviewCount, anns, overdueN, draftN, rep] = await Promise.all([
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,joined,belt,stripes,family_id,hold_from,hold_until,last_contacted, families(name,payer_name,payer_email,payer_phone)").eq("active", true).order("first_name").order("id")),
+    loadStats(),
+    q(sb.from("classes").select("*").eq("active", true)),
+    q(sb.from("leads").select("id,name,student_name").eq("trial_date", today).in("status", ["new", "booked"])),
+    cnt(sb.from("students").select("id", { count: "exact", head: true }).eq("needs_review", true)),
+    q(sb.from("announcements").select("*, classes(name)").order("created_at", { ascending: false }).limit(40)),
+    owner ? cnt(sb.from("invoices").select("id", { count: "exact", head: true }).is("paid_on", null).eq("draft", false).lt("due_on", today)) : 0,
+    owner ? cnt(sb.from("invoices").select("id", { count: "exact", head: true }).eq("draft", true)) : 0,
+    owner ? sb.rpc("school_report", { p_months: 2 }).then(r => r.data || null) : null
+  ]);
+  const usage = owner ? await loadUsage() : null;
+
+  // The class on now, or the next one.
+  const now = new Date(), nowM = now.getHours() * 60 + now.getMinutes(), dow = now.getDay();
+  const endM = c => c.end_time ? mins(c.end_time) : mins(c.start_time) + 90;
+  let next = null, inDays = 0;
+  for (let d = 0; d < 7 && !next; d++) {
+    const wd = (dow + d) % 7;
+    next = classes.filter(c => c.weekday === wd && (d > 0 || endM(c) + 15 >= nowM)).sort((a, b) => a.start_time.localeCompare(b.start_time))[0] || null;
+    inDays = d;
+  }
+  const onNow = next && inDays === 0 && mins(next.start_time) - 45 <= nowM;
+  const when = !next ? "" : onNow ? "On now" : inDays === 0 ? "Next class today" : inDays === 1 ? "Next class tomorrow" : "Next class " + DAYS[next.weekday];
+
+  // Missing: active, not on hold, no class for 14+ days (or never came, 14+ days after joining).
+  const total = s => stats.get(s.id)?.total_classes || 0, last = s => stats.get(s.id)?.last_seen || null;
+  const away = s => last(s) ? daysAgo(last(s)) : daysAgo(s.joined);
+  const missing = students.filter(s => !onHold(s) && away(s) >= LAPSED_DAYS).sort((a, b) => away(a) - away(b));
+  const recentlyMessaged = s => s.last_contacted && daysAgo(s.last_contacted) < 7;
+  // Birthdays (next 7 days) and milestones (just reached, or next class).
+  const bdays = students.map(s => ({ s, d: birthdayIn(s.dob, 7) })).filter(x => x.d >= 0).sort((a, b) => a.d - b.d);
+  const reached = students.filter(s => MILESTONES.includes(total(s)) && last(s) && daysAgo(last(s)) <= 7);
+  const soon = students.filter(s => MILESTONES.includes(total(s) + 1) && last(s) && daysAgo(last(s)) <= 14);
+  const dayName = d => d === 0 ? "today" : d === 1 ? "tomorrow" : "on " + new Date(addDays(today, d) + "T00:00:00").toLocaleDateString(undefined, { weekday: "long" });
+  const current = anns.filter(a => !a.expires_on || a.expires_on >= today), older = anns.filter(a => a.expires_on && a.expires_on < today);
+  const thisM = rep?.months?.[rep.months.length - 1];
+
+  const chips = [
+    trials.length ? `<a class="chip" href="#/leads">${trials.length} trial${trials.length > 1 ? "s" : ""} today: ${esc(trials.map(t => firstWord(t.student_name || t.name)).join(", "))}</a>` : "",
+    reviewCount ? `<a class="chip" href="#/students/review">${reviewCount} new sign-up${reviewCount > 1 ? "s" : ""} to check</a>` : "",
+    draftN ? `<a class="chip" href="#/payments">${draftN} draft invoice${draftN > 1 ? "s" : ""} to send</a>` : "",
+    overdueN ? `<a class="chip warn" href="#/payments">${overdueN} overdue invoice${overdueN > 1 ? "s" : ""}</a>` : ""
+  ].filter(Boolean);
+  const missRow = s => {
+    const c = contactFor(s), l = last(s);
+    return `<div class="inv"><a href="#/student/${s.id}"><strong>${esc(fullName(s))}</strong>
+        <span class="sub">${l ? `${away(s)} days since their last class` : `Joined ${away(s)} days ago, hasn't trained yet`}${s.last_contacted ? ` · <b>Messaged ${daysAgo(s.last_contacted) === 0 ? "today" : daysAgo(s.last_contacted) + " days ago"}</b>` : ""}</span></a>
+      <div class="actions">${c.email ? `<button type="button" class="btn ghost small" data-miss="${s.id}">Email</button>` : ""}${c.phone ? `<a class="btn ghost small" data-sms="${s.id}" href="${esc(smsHref(c.phone, missYouText(s)))}">Text</a>` : ""}${!c.email && !c.phone ? `<span class="note">No email or phone on file</span>` : ""}</div></div>`;
+  };
+  const annRow = a => `<div class="ann"><div class="inv-top"><strong>${esc(a.title)}</strong><button type="button" class="btn ghost small" data-ann-del="${a.id}">Delete</button></div>
+      ${a.body ? `<p class="ann-body">${esc(a.body)}</p>` : ""}
+      <p class="sub">${a.class_id ? esc(a.classes?.name || "One class") : "Everyone"} · ${a.expires_on ? `shows until ${fmtDate(a.expires_on)}` : "no end date"} · ${a.emailed_at ? `emailed ${fmtDate(a.emailed_at)}` : `<button type="button" class="linkbtn" data-ann-mail="${a.id}">Email it now</button>`}</p></div>`;
+
+  v.innerHTML = `${planBanner(usage)}
+    <div class="card today">
+      ${next ? `<p class="eyebrow">${when}</p><h2 style="margin:2px 0 4px">${esc(next.name)}</h2><p class="stat">${esc(classWhen(next))}</p>
+        <div class="actions"><button class="btn" id="go-checkin">Check in</button><a class="btn ghost" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`
+      : `<h2>Welcome</h2><p class="muted">Add your weekly classes to start checking people in.</p><a class="btn" href="#/classes">Add classes</a>`}
+    </div>
+    ${chips.length ? `<div class="chips" aria-label="Today">${chips.join("")}</div>` : ""}
+
+    <section class="card">
+      ${head("h3", `Missing students${missing.length ? ` <span class="pill">${missing.length}</span>` : ""}`, "missing", "Not seen for 2 weeks or more. A quick message brings a lot of people back.")}
+      ${missing.length ? `<div class="list">${missing.slice(0, 5).map(missRow).join("")}</div>
+        ${missing.length > 5 ? `<div id="miss-more" hidden class="list">${missing.slice(5).map(missRow).join("")}</div><button type="button" class="linkbtn" id="miss-show">Show all ${missing.length}</button>` : ""}
+        <div class="actions" style="margin-top:12px"><button type="button" class="btn small" id="miss-all">Email everyone</button></div>`
+      : `<p class="muted">Everyone has trained in the last 2 weeks. 👏</p>`}
+    </section>
+
+    <section class="card">
+      ${head("h3", "Birthdays and milestones", "celebrate", "Celebrate the little wins. Parents love it.")}
+      ${bdays.map(({ s, d }) => `<div class="hist"><span>🎂 <a href="#/student/${s.id}">${esc(s.first_name)}</a> ${ageOn(s.dob, addDays(today, d)) ? `turns ${ageOn(s.dob, addDays(today, d))} ` : "has a birthday "}${dayName(d)}</span>
+          ${contactFor(s).email ? `<button type="button" class="btn ghost small" data-bday="${s.id}">Send wishes</button>` : ""}</div>`).join("")}
+      ${reached.map(s => `<div class="hist"><span>🎉 <a href="#/student/${s.id}">${esc(s.first_name)}</a> reached ${total(s)} classes</span>
+          ${contactFor(s).email ? `<button type="button" class="btn ghost small" data-mile="${s.id}">Congratulate</button>` : ""}</div>`).join("")}
+      ${soon.map(s => `<div class="hist"><span>⭐ Next class will be <a href="#/student/${s.id}">${esc(s.first_name)}</a>'s ${ordinal(total(s) + 1)}</span></div>`).join("")}
+      ${bdays.length || reached.length || soon.length ? "" : `<p class="muted">No birthdays or milestones this week.</p>`}
+    </section>
+
+    <section class="card">
+      ${head("h3", "Announcements", "announce", "Shown on the parents' members page, and emailed if you choose.")}
+      ${current.map(annRow).join("") || `<p class="muted">Nothing posted right now.</p>`}
+      ${older.length ? `<details><summary class="note">Ended (${older.length})</summary>${older.map(annRow).join("")}</details>` : ""}
+      <button type="button" class="btn small" id="ann-new" style="margin-top:12px">New announcement</button>
+    </section>
+
+    ${owner && thisM ? `<section class="card">
+      ${head("h3", "This month", "reports", "")}
+      <div class="kpis"><div><b>${thisM.active}</b><span>active</span></div><div><b>+${thisM.new}</b><span>new</span></div><div><b>${thisM.lost ? "−" + thisM.lost : "0"}</b><span>left</span></div><div><b>${money(rep.owing)}</b><span>owing</span></div></div>
+      <a class="btn ghost small" href="#/reports" style="margin-top:12px">Full report</a></section>` : ""}
+    <p class="note" style="text-align:center">Tap any ${helpBtn("home")} for help. <a href="${esc(mailHref(SUPPORT, `${APP} support – ${school}`, ""))}">Contact support</a></p>`;
+
+  const gc = document.getElementById("go-checkin");
+  if (gc) gc.onclick = () => { ci.classId = next.id; ci.date = addDays(today, inDays); location.hash = "#/checkin"; };
+  const more = document.getElementById("miss-show");
+  if (more) more.onclick = () => { document.getElementById("miss-more").hidden = false; more.remove(); };
+  const sOf = id => students.find(x => x.id === id);
+  const greet = (s, ownText, parentText) => { const c = contactFor(s); return c.viaParent ? `Hi ${c.first},\n\n${parentText}\n\n${school}` : `Hi ${s.first_name},\n\n${ownText}\n\n${school}`; };
+  v.addEventListener("click", guard(async e => {
+    const t = e.target;
+    const m = t.closest("[data-miss]");
+    if (m) { const s = sOf(m.dataset.miss), c = contactFor(s);
+      return messageSheet({ title: `Email ${c.viaParent ? c.first + " (" + s.first_name + "'s parent)" : s.first_name}`, ids: [s.id], subject: `We miss you at ${school}`, text: missYouText(s),
+        markContacted: true, fallback: { email: c.email }, onSent: route }); }
+    const sm = t.closest("[data-sms]");
+    if (sm) { await markContacted(sm.dataset.sms); return setTimeout(route, 500); }
+    if (t.closest("#miss-all")) {
+      const todo = missing.filter(s => !recentlyMessaged(s));
+      if (!todo.length) { toast("Everyone on the list was messaged in the last week"); return; }
+      return messageSheet({ title: `Email ${todo.length} missing student${todo.length > 1 ? "s" : ""}`, ids: todo.map(s => s.id), subject: `We miss you at ${school}`,
+        text: `Hi {first},\n\nWe've missed {student} at ${school} lately! Hope all is well. Classes are running as usual and we'd love to see {student} back on the mat soon. Let us know if there's anything we can help with.\n\n${school}`,
+        markContacted: true, onSent: route, note: missing.length > todo.length ? `${missing.length - todo.length} messaged in the last week are left out.` : "" });
+    }
+    const b = t.closest("[data-bday]");
+    if (b) { const s = sOf(b.dataset.bday);
+      return messageSheet({ title: `Birthday wishes for ${s.first_name}`, ids: [s.id], subject: `Happy birthday from ${school}! 🎂`, fallback: { email: contactFor(s).email },
+        text: greet(s, `Happy birthday from everyone at ${school}! 🎂 Have a fantastic day.`, `Happy birthday to ${s.first_name} from everyone at ${school}! 🎂 We hope ${s.first_name} has a fantastic day.`) }); }
+    const ml = t.closest("[data-mile]");
+    if (ml) { const s = sOf(ml.dataset.mile), n = total(s);
+      return messageSheet({ title: `Congratulate ${s.first_name}`, ids: [s.id], subject: `${ordinal(n)} class at ${school}! 🎉`, fallback: { email: contactFor(s).email },
+        text: greet(s, `You've just trained your ${ordinal(n)} class at ${school}! 🎉 That's a big effort. Keep it up!`, `${s.first_name} has just trained their ${ordinal(n)} class at ${school}! 🎉 That's a big effort. Well done, ${s.first_name}!`) }); }
+    if (t.closest("#ann-new")) return announcementSheet(classes);
+    const am = t.closest("[data-ann-mail]");
+    if (am) { if (!confirm("Email this announcement to everyone it's for?")) return; if (reportSend(await sendEmailFn({ announcement_id: am.dataset.annMail }))) route(); return; }
+    const ad = t.closest("[data-ann-del]");
+    if (ad) { if (!confirm("Delete this announcement? It disappears from the members page.")) return; await q(sb.from("announcements").delete().eq("id", ad.dataset.annDel)); toast("Announcement deleted"); route(); }
+  }));
+}
+
+function announcementSheet(classes) {
+  const sorted = [...classes].sort((a, b) => a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
+  return sheet("New announcement", `
+    <label>Title<input name="title" required maxlength="120" placeholder="e.g. Closed on Monday 26 January"></label>
+    <label>Message<textarea name="body" rows="5" maxlength="4000" placeholder="e.g. No classes on the public holiday. See you Tuesday!"></textarea></label>
+    <label>Who it's for<select name="class_id">${opt("", "Everyone")}${sorted.map(c => opt(c.id, `${classWhen(c)} ${c.name} (students who've come in the last 8 weeks)`)).join("")}</select></label>
+    <label>Show on the members page until<input type="date" name="expires_on" value="${addDays(todayIso(), 14)}"></label>
+    <label class="inline-check"><input type="checkbox" name="email" checked>Also email it now</label>`, async f => {
+    const row = await q(sb.from("announcements").insert({ title: f.title.value.trim(), body: f.body.value.trim(), class_id: nullIfEmpty(f.class_id.value),
+      expires_on: nullIfEmpty(f.expires_on.value) }).select("id").single());
+    if (f.email.checked) reportSend(await sendEmailFn({ announcement_id: row.id }));
+    else toast("Announcement posted");
+    route();
+  }, "Post");
+}
+
+/* ---------- reports (owners) ---------- */
+async function viewReports() {
+  const v = loading();
+  const r = await q(sb.rpc("school_report", { p_months: 12 }));
+  const M = r.months || [];
+  let sel = M.length - 1;
+  const mName = (m, style = "long") => new Date(m.start + "T00:00:00").toLocaleDateString("en-AU", { month: style, year: style === "long" ? "numeric" : undefined });
+  const perWeek = m => { const days = (new Date(m.end) - new Date(m.start)) / 864e5 + 1; return m.training ? m.checkins / m.training / (days / 7) : 0; };
+  const bars = (series, fmt) => {
+    const max = Math.max(1, ...M.flatMap(m => series.map(x => Number(m[x.key]) || 0)));
+    return `<div class="bars" role="img" aria-label="${esc(series.map(x => x.name).join(" and "))} by month">${M.map((m, i) => `<div class="bar-group ${i === sel ? "on" : ""}" data-m="${i}">
+      <div class="bar-stack">${series.map(x => { const val = Number(m[x.key]) || 0;
+        return `<span class="bar" style="height:${Math.max(val ? 3 : 0, Math.round(val / max * 100))}%;background:${x.color}" title="${esc(mName(m))}: ${esc(x.name)} ${esc(fmt(val))}"></span>`; }).join("")}</div>
+      <span class="bar-label">${mName(m, "short").slice(0, 1)}</span></div>`).join("")}</div>`;
+  };
+  const legend = series => series.length > 1 ? `<p class="legend">${series.map(x => `<span><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join("")}</p>` : "";
+  const chart = (title, series, fmt) => `<div class="card chart"><h3 style="margin-top:0">${title}</h3>${legend(series)}${bars(series, fmt)}</div>`;
+  function draw() {
+    const m = M[sel], prev = M[sel - 1];
+    const delta = prev ? m.active - prev.active : 0;
+    v.innerHTML = `<div class="no-print"><a class="link" href="#/home" style="margin-top:0">‹ Home</a></div>
+      ${head("h2", "Reports", "reports", "How your dojo is tracking, month by month.")}
+      <div class="no-print"><label>Month<select id="r-month">${M.map((x, i) => opt(i, mName(x) + (i === M.length - 1 ? " (so far)" : ""), sel)).join("")}</select></label>
+        <button class="btn ghost small" id="r-print" style="margin:-4px 0 14px">Print or save as PDF</button></div>
+      <h3 class="print-only">${esc(ctx.school.name)}: ${esc(mName(m))}</h3>
+      <div class="tiles">
+        <div class="tile"><span>Active members</span><b>${m.active}</b><small>${prev ? (delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : "no change") + " on " + mName(prev, "long").split(" ")[0] : ""}</small></div>
+        <div class="tile"><span>New</span><b>${m.new}</b><small>joined</small></div>
+        <div class="tile"><span>Left</span><b>${m.lost}</b><small>archived</small></div>
+        <div class="tile"><span>Check-ins</span><b>${m.checkins}</b><small>${m.training} students trained</small></div>
+        <div class="tile"><span>Classes per week</span><b>${perWeek(m).toFixed(1)}</b><small>per student who trained</small></div>
+        <div class="tile"><span>Collected</span><b>${money(m.collected)}</b><small>invoiced ${money(m.invoiced)}</small></div></div>
+      <h3>Right now</h3>
+      <div class="tiles"><div class="tile"><span>Active</span><b>${r.active_now}</b><small>${r.on_hold} on hold</small></div>
+        <div class="tile"><span>Owing</span><b>${money(r.owing)}</b><small>not paid yet</small></div>
+        <div class="tile"><span>Overdue</span><b>${money(r.overdue)}</b><small><a href="#/payments" class="no-print">see who</a></small></div></div>
+      <h3>Last 12 months</h3><p class="note no-print" style="margin-top:0">Tap a month to see it above. The highlighted bar is the month you're looking at.</p>
+      ${chart("Active members", [{ key: "active", name: "Active members", color: BLUE }], x => String(x))}
+      ${chart("New and left", [{ key: "new", name: "New", color: BLUE }, { key: "lost", name: "Left", color: ORANGE }], x => String(x))}
+      ${chart("Collected", [{ key: "collected", name: "Collected", color: BLUE }], money)}
+      <details class="card no-print"><summary><strong>Show as a table</strong></summary><div class="table-wrap"><table class="tbl">
+        <thead><tr><th>Month</th><th>Active</th><th>New</th><th>Left</th><th>Check-ins</th><th>Per week</th><th>Collected</th></tr></thead>
+        <tbody>${M.map(x => `<tr><td>${esc(mName(x, "short"))} ${x.month.slice(0, 4)}</td><td>${x.active}</td><td>${x.new}</td><td>${x.lost}</td><td>${x.checkins}</td><td>${perWeek(x).toFixed(1)}</td><td>${money(x.collected)}</td></tr>`).join("")}</tbody></table></div></details>`;
+    document.getElementById("r-month").onchange = e => { sel = Number(e.target.value); draw(); };
+    document.getElementById("r-print").onclick = () => window.print();
+    v.querySelectorAll("[data-m]").forEach(g => g.onclick = () => { sel = Number(g.dataset.m); draw(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+  }
+  draw();
+}
+
 /* ---------- check-in ---------- */
 async function viewCheckin() {
   const v = loading();
@@ -1186,10 +1735,9 @@ async function viewCheckin() {
   const overdueN = students.filter(isOverdue).length;
   const chips = [
     trials.length ? `<a class="chip" href="#/leads">${trials.length} trial${trials.length > 1 ? "s" : ""} today: ${esc(trials.map(t => firstWord(t.student_name || t.name)).join(", "))}</a>` : "",
-    bdays.length ? `<span class="chip">🎂 ${bdays.map(({ s, d }) => `${esc(s.first_name)} ${d === 0 ? "today" : d === 1 ? "tomorrow" : new Date(addDays(today, d) + "T00:00:00").toLocaleDateString(undefined, { weekday: "short" })}`).join(", ")}</span>` : "",
-    reviewCount ? `<a class="chip" href="#/students">${reviewCount} new sign-up${reviewCount > 1 ? "s" : ""} to check</a>` : "",
-    overdueN ? `<a class="chip warn" href="#/payments">${overdueN} with overdue payments</a>` : ""
+    bdays.some(x => x.d === 0) ? `<span class="chip">🎂 ${bdays.filter(x => x.d === 0).map(({ s }) => esc(s.first_name)).join(", ")} today</span>` : ""
   ].filter(Boolean);
+  void reviewCount; void overdueN;
 
   v.innerHTML = `${chips.length ? `<div class="chips" aria-label="Today">${chips.join("")}</div>` : ""}
     <div class="card controls">
@@ -1198,7 +1746,7 @@ async function viewCheckin() {
     <div class="bar"><input type="search" id="ci-q" placeholder="Search students" aria-label="Search students"><span class="pill" id="ci-count">0</span></div>
     <p class="stat"><button type="button" class="linkbtn" id="ci-order"></button></p>
     <div class="list" id="ci-list"></div>
-    <a class="link" href="#/student/new">+ New student</a>`;
+    <div class="actions" style="margin-top:14px"><a class="btn ghost small" href="#/student/new">+ New student</a><a class="btn ghost small" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`;
 
   const list = document.getElementById("ci-list");
   function draw() {
@@ -1263,11 +1811,11 @@ async function viewCheckin() {
 }
 
 /* ---------- students list ---------- */
-async function viewStudents() {
+async function viewStudents(startFilter) {
   const v = loading();
-  const [students, stats, isOverdue, plans] = await Promise.all([
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
-    loadStats(), overdueCheck(), loadPlans()
+  const [students, stats, isOverdue, plans, usage] = await Promise.all([
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted,hold_from,hold_until, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
+    loadStats(), overdueCheck(), loadPlans(), isOwner() ? loadUsage() : null
   ]);
   const P = new Map(plans.map(p => [p.id, p]));
   const last = new Map([...stats].filter(([, st]) => st.last_seen).map(([id, st]) => [id, st.last_seen]));
@@ -1279,14 +1827,14 @@ async function viewStudents() {
   let sortBy = "name";
   try { sortBy = localStorage.getItem("s-sort") || "name"; } catch { /* storage unavailable */ }
   const away = s => { const l = last.get(s.id); return l ? daysAgo(l) : daysAgo(s.joined); };
-  const isLapsed = s => s.active && away(s) > LAPSED_DAYS;
-  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],["overdue","Overdue"],["archived","Archived"]];
-  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), archived: s => !s.active };
+  const isLapsed = s => s.active && !onHold(s) && away(s) >= LAPSED_DAYS;
+  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],["archived","Archived"]];
+  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), hold: s => s.active && (onHold(s) || !!holdTag(s)), archived: s => !s.active };
   const counts = Object.fromEntries(FILTERS.map(([k]) => [k, students.filter(match[k]).length]));
-  let term = "", filter = counts.review ? "review" : "active", selecting = false;
+  let term = "", filter = match[startFilter] ? startFilter : counts.review ? "review" : "active", selecting = false;
   const sel = new Set();
 
-  v.innerHTML = `${subnav("students")}
+  v.innerHTML = `${subnav("students")}${planBanner(usage)}
     <div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><span id="sel-slot">${selectToggle(false)}</span><a class="btn" href="#/student/new">Add</a></div>
     <div class="seg" id="s-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}${counts[k] && k !== "active" && k !== "archived" ? ` <b>${counts[k]}</b>` : ""}</button>`).join("")}</div>
     <div class="bar" style="margin-bottom:6px"><div class="stat" id="s-stat" style="flex:1;margin:0"></div>
@@ -1299,13 +1847,14 @@ async function viewStudents() {
     const t = term.toLowerCase();
     const rows = shown = students.filter(match[filter]).filter(s => fullName(s).toLowerCase().includes(t)).sort(SORTS[sortBy] || SORTS.name);
     document.getElementById("sel-slot").innerHTML = selectToggle(selecting);
-    bulkBar(selecting ? sel.size : 0, STUDENT_BULK, guard(async k => {
+    bulkBar(selecting ? sel.size : 0, studentBulk(), guard(async k => {
       if (k === "clear") { sel.clear(); return draw(); }
       await bulkStudents(k, students.filter(x => sel.has(x.id)));
     }));
     document.getElementById("s-stat").innerHTML = (selecting ? `<button type="button" class="linkbtn" id="sel-all">${rows.length && rows.every(x => sel.has(x.id)) ? "Unselect all shown" : `Select all ${rows.length} shown`}</button> · ` : "") + {
       active: `<b>${counts.active}</b> active students`,
-      lapsed: `<b>${counts.lapsed}</b> not seen in ${LAPSED_DAYS}+ days. A quick message brings a lot of people back.`,
+      lapsed: `<b>${counts.lapsed}</b> not seen in ${LAPSED_DAYS}+ days (not counting holds). A quick message brings a lot of people back.`,
+      hold: `<b>${counts.hold}</b> on hold. Billing skips them. ${helpBtn("hold")}`,
       review: `<b>${counts.review}</b> signed up online. Open each one to check their details.`,
       overdue: `<b>${counts.overdue}</b> with an overdue payment`,
       archived: `<b>${counts.archived}</b> archived`
@@ -1316,7 +1865,7 @@ async function viewStudents() {
       const seen = l ? (daysAgo(l) === 0 ? "Today" : daysAgo(l) + " days ago") : "Never attended";
       const tags = (s.active ? "" : ' <span class="tag off">Archived</span>')
         + (s.needs_review ? ' <span class="tag new">New sign-up</span>' : "")
-        + (isLapsed(s) && filter !== "lapsed" ? ' <span class="tag warn">Not seen</span>' : "")
+        + (isLapsed(s) && filter !== "lapsed" ? ' <span class="tag warn">Not seen</span>' : "") + holdTag(s)
         + (isOverdue(s) ? ' <span class="tag warn">Payment overdue</span>' : "");
       const plan = (s.dob ? ", age " + ageOn(s.dob) : "") + (s.plan_id && P.get(s.plan_id) ? ", " + P.get(s.plan_id).name : "");
       const fam = s.families ? ", " + s.families.name : "";
@@ -1347,7 +1896,7 @@ async function viewStudents() {
 async function viewStudent(id, leadId) {
   const v = loading(), isNew = !id || id === "new", belts = ctx.school.belts || [];
   let s = { first_name:"", last_name:"", email:"", phone:"", dob:"", emergency_name:"", emergency_phone:"", belt: belts[0] || "", stripes:0, notes:"", active:true, joined: todayIso(), plan_id: null, family_id: null };
-  let att = [], grades = [], classMap = new Map(), invs = [], waivers = [], lead = null, st = null, freqs = [];
+  let att = [], grades = [], classMap = new Map(), invs = [], waivers = [], lead = null, st = null, freqs = [], sylItems = [], mySkills = new Set();
   const [plans, families] = await Promise.all([loadPlans(), q(sb.from("families").select("id,name").order("name"))]);
   if (isNew && leadId) {
     lead = await q(sb.from("leads").select("*").eq("id", leadId).maybeSingle());
@@ -1370,15 +1919,22 @@ async function viewStudent(id, leadId) {
     if (!row) { v.innerHTML = `<div class="empty"><h2>Student not found</h2><a class="btn" href="#/students">Back</a></div>`; return; }
     s = row; att = a; grades = g; cl.forEach(c => classMap.set(c.id, c));
     const invQ = sb.from("invoices").select("*").order("issued_on", { ascending: false }).limit(100);
-    [invs, waivers, freqs] = await Promise.all([
-      q(s.family_id ? invQ.or(`student_id.eq.${id},family_id.eq.${s.family_id}`) : invQ.eq("student_id", id)),
+    const nb = nextBelt(s.belt, belts);
+    let skillRows;
+    [invs, waivers, freqs, sylItems, skillRows] = await Promise.all([
+      isOwner() ? q(s.family_id ? invQ.or(`student_id.eq.${id},family_id.eq.${s.family_id}`) : invQ.eq("student_id", id)) : [],
       q(sb.from("waivers").select("*").eq("student_id", id).order("signed_at", { ascending: false })),
-      q(sb.from("form_requests").select("id,title,sent_at,completed_at,created_at").eq("student_id", id).order("created_at", { ascending: false }))
+      q(sb.from("form_requests").select("id,title,sent_at,completed_at,created_at").eq("student_id", id).order("created_at", { ascending: false })),
+      nb ? q(sb.from("syllabus_items").select("*").eq("belt", nb).order("sort").order("created_at")) : [],
+      q(sb.from("student_skills").select("item_id").eq("student_id", id))
     ]);
+    mySkills = new Set(skillRows.map(r => r.item_id));
   }
   const beltOpts = (sel) => { const list = [...belts]; if (sel && !list.includes(sel)) list.unshift(sel);
     return list.map(b => `<option ${b===sel?"selected":""}>${esc(b)}</option>`).join(""); };
-  const gp = isNew ? null : gradingProgress(s, st);
+  const gp = isNew ? null : gradingProgress(s, st, ctx.school, sylItems.length ? { total: sylItems.length, done: sylItems.filter(x => mySkills.has(x.id)).length } : null);
+  const nb = isNew ? null : nextBelt(s.belt, belts);
+  const sylGroups = [...new Set(sylItems.map(x => x.category))];
   // Total time on the mat, worked out by the database from each class's start and finish time.
   const trained = st?.minutes_trained || 0, totalClasses = st?.total_classes ?? att.length;
   const noFinish = att.filter(a => !classLength(classMap.get(a.class_id))).length;
@@ -1410,28 +1966,32 @@ async function viewStudent(id, leadId) {
       <div class="grid2"><label>Plan<select name="plan_id">${opt("", plans.length ? "No plan (usual fee)" : "No plans yet", s.plan_id)}${plans.map(p => opt(p.id, planLabel(p), s.plan_id)).join("")}</select></label>
       <label>Family<select name="family_id">${opt("", "Not in a family", s.family_id)}${families.map(f => opt(f.id, f.name, s.family_id)).join("")}</select></label></div>
       ${isNew ? `<div class="grid2"><label>Belt<select name="belt">${beltOpts(s.belt)}</select></label>
-      <label>Stripes<select name="stripes">${[0,1,2,3,4].map(n=>`<option ${n===s.stripes?"selected":""}>${n}</option>`).join("")}</select></label></div>` : ""}
+      <label>Stripes<select name="stripes">${stripeOpts(s.stripes)}</select></label></div>` : ""}
       <label>Notes (injuries, goals, anything useful)<textarea name="notes">${esc(s.notes)}</textarea></label>
       <div class="actions"><button class="btn" type="submit">${isNew ? "Add student" : "Save changes"}</button></div>
     </form>
     ${isNew ? "" : `
     <h3>Belt and grading</h3>
-    <div class="card"><p><strong>${esc(beltText(s))}</strong> ${gp.ready ? `<span class="tag ok">Ready to grade</span>` : ""}</p>
-      <p class="stat">Since ${grades[0] ? "last grading" : "joining"} (${fmtDate(gp.since)}): <b>${gp.classes}</b> of ${gp.needC} classes, <b>${gp.months}</b> of ${gp.needM} months</p>
+    <div class="card"><p><strong>${esc(beltText(s))}</strong> ${gp.ready ? `<span class="tag ok">Ready to grade</span>` : ""}
+        ${maxStripes() > 0 && (s.stripes || 0) < maxStripes() ? `<button type="button" class="btn ghost small" id="stripe-up" style="margin-left:6px">+1 stripe</button>${helpBtn("stripes")}` : ""}</p>
+      <p class="stat">Since ${grades[0] ? "last grading" : "joining"} (${fmtDate(gp.since)}): <b>${gp.classes}</b> of ${gp.needC} classes, <b>${gp.months}</b> of ${gp.needM} months${gp.syl ? `, syllabus <b>${gp.syl.done}</b> of ${gp.syl.total}` : ""}</p>
+      ${nb ? `<details class="syl" ${sylItems.length && gp.syl.done < gp.syl.total ? "open" : ""}><summary><strong>Syllabus for ${esc(nb)}</strong> ${sylItems.length ? `<span class="pill">${gp.syl.done}/${gp.syl.total}</span>` : ""}</summary>
+        ${sylItems.length ? sylGroups.map(g => `${g ? `<p class="flabel">${esc(g)}</p>` : ""}<div class="checks">${sylItems.filter(x => x.category === g).map(x => `<label><input type="checkbox" data-skill="${x.id}" ${mySkills.has(x.id) ? "checked" : ""}>${esc(x.name)}</label>`).join("")}</div>`).join("")
+          : `<p class="note">No syllabus for ${esc(nb)} yet. <a href="#/syllabus/${encodeURIComponent(nb)}">Add one</a></p>`}</details>` : ""}
       <form id="gf"><div class="grid2"><label>New belt<select name="belt">${beltOpts(s.belt)}</select></label>
-        <label>Stripes<select name="stripes">${[0,1,2,3,4].map(n=>`<option ${n===s.stripes?"selected":""}>${n}</option>`).join("")}</select></label></div>
+        <label>Stripes<select name="stripes">${stripeOpts(s.stripes)}</select></label></div>
         <div class="grid2"><label>Date<input type="date" name="graded_on" value="${todayIso()}" required></label>
         <label>Note<input name="notes" placeholder="optional"></label></div>
         ${gradingFeeField()}
         <button class="btn small" type="submit">Record grading</button></form>
       ${grades.length ? `<h3>History</h3>${grades.map(g => `<div class="hist"><span>${esc(g.belt)}${g.stripes ? ` (${g.stripes} stripe${g.stripes>1?"s":""})` : ""}${g.notes ? ` – ${esc(g.notes)}` : ""}</span>
-        <span class="muted">${fmtDate(g.graded_on)} <button type="button" class="btn ghost small" data-ungrade="${g.id}" aria-label="Remove grading on ${fmtDate(g.graded_on)}">Remove</button></span></div>`).join("")}` : ""}
+        <span class="muted">${fmtDate(g.graded_on)} <a class="btn ghost small" href="#/certificate/grading/${g.id}">Certificate</a> <button type="button" class="btn ghost small" data-ungrade="${g.id}" aria-label="Remove grading on ${fmtDate(g.graded_on)}">Remove</button></span></div>`).join("")}` : ""}
     </div>
-    <h3>Payments</h3>
+    ${isOwner() ? `<h3>Payments</h3>
     <div class="card"><p class="stat">${owed ? `Owing: <b>${money(owed)}</b>` : "Nothing owing"}${fam ? ` · Billed with the <a href="#/family/${fam.id}">${esc(fam.name)}</a>` : (s.email ? "" : ` · <span style="color:var(--warn)">Add an email to send invoices</span>`)}</p>
       ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
       <a class="btn small" href="#/invoice/new/${fam ? "f_" + fam.id : "s_" + s.id}" style="margin-top:12px">New invoice</a></div>
-    ${fam ? "" : autopayCard({ kind: "s", id: s.id, autopay: s.autopay, email: s.email, first_name: s.first_name, plan_id: s.plan_id }, plans)}
+    ${fam ? "" : autopayCard({ kind: "s", id: s.id, autopay: s.autopay, email: s.email, first_name: s.first_name, plan_id: s.plan_id }, plans)}` : ""}
     ${fam ? `<h3>Parent access</h3><div class="card"><p class="note" style="margin:0">Parents get access through the <a href="#/family/${fam.id}">${esc(fam.name)}</a> page.</p></div>` : parentAccessBox()}
     <h3>Forms</h3>
     <div class="card">${freqs.map(r => `<a class="hist" href="#/response/${r.id}" style="text-decoration:none"><span>${esc(r.title)} ${r.completed_at ? '<span class="tag ok">Filled in</span>' : '<span class="tag warn">Waiting</span>'}</span>
@@ -1445,6 +2005,11 @@ async function viewStudent(id, leadId) {
       + att.slice(0, 10).map(attRow).join("")
       + (att.length > 10 ? `<div id="att-more" hidden>${att.slice(10).map(attRow).join("")}${totalClasses > att.length ? `<p class="note">Showing the latest ${att.length}. Download everything from Settings.</p>` : ""}</div><button type="button" class="btn ghost small" id="att-show" style="margin-top:10px">Show all ${totalClasses}</button>` : "")
       : `<p class="muted">No classes attended yet.</p>`}</div>
+    ${head("h3", "Membership hold", "hold", "")}
+    <div class="card">${onHold(s) || holdTag(s) ? `<p>${holdTag(s)}${s.hold_reason ? ` <span class="muted">${esc(s.hold_reason)}</span>` : ""}</p>` : `<p class="note" style="margin-top:0">Pause billing for an injury or a break. They won't show as missing while on hold.</p>`}
+      <form id="hold-f"><div class="grid2"><label>From<input type="date" name="hold_from" value="${esc(s.hold_from || todayIso())}"></label><label>Until<input type="date" name="hold_until" required value="${esc(s.hold_until || addDays(todayIso(), 28))}"></label></div>
+        <label>Reason (optional)<input name="hold_reason" maxlength="100" value="${esc(s.hold_reason)}" placeholder="e.g. Broken wrist"></label>
+        <div class="actions"><button class="btn small" type="submit">${s.hold_until ? "Update hold" : "Put on hold"}</button>${s.hold_until ? `<button class="btn ghost small" type="button" id="hold-end">End hold</button>` : ""}</div></form></div>
     <h3>Manage</h3>
     <div class="actions"><button class="btn ghost" id="arch">${s.active ? "Archive student" : "Restore student"}</button>
       <button class="btn danger" id="del">Delete permanently</button></div>`}`;
@@ -1480,6 +2045,27 @@ async function viewStudent(id, leadId) {
   if (rv) rv.onclick = guard(async () => { await q(sb.from("students").update({ needs_review: false }).eq("id", id)); toast("Marked as checked"); route(); });
   const nudge = document.getElementById("nudge");
   if (nudge) nudge.onclick = guard(async e => { if (e.target.closest("[data-nudge]")) await markContacted(id); });
+  v.querySelectorAll("[data-skill]").forEach(c => c.onchange = guard(async () => {
+    if (c.checked) await q(sb.from("student_skills").upsert({ student_id: id, item_id: c.dataset.skill }, { onConflict: "student_id,item_id", ignoreDuplicates: true }));
+    else await q(sb.from("student_skills").delete().eq("student_id", id).eq("item_id", c.dataset.skill));
+    c.checked ? mySkills.add(c.dataset.skill) : mySkills.delete(c.dataset.skill);
+    const pill = v.querySelector(".syl .pill"); if (pill) pill.textContent = `${sylItems.filter(x => mySkills.has(x.id)).length}/${sylItems.length}`;
+  }));
+  const su = document.getElementById("stripe-up");
+  if (su) su.onclick = guard(async () => {
+    const stripes = (s.stripes || 0) + 1;
+    await q(sb.from("gradings").insert({ student_id: id, belt: s.belt || belts[0], stripes, graded_on: todayIso(), notes: "Stripe", prev_belt: s.belt, prev_stripes: s.stripes || 0 }));
+    await q(sb.from("students").update({ stripes }).eq("id", id));
+    toast(`${s.first_name} now has ${stripes} stripe${stripes > 1 ? "s" : ""} 🎉`); route();
+  });
+  document.getElementById("hold-f").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target;
+    if (f.hold_from.value && f.hold_until.value < f.hold_from.value) { toast("The end date must be after the start date", true); return; }
+    await q(sb.from("students").update({ hold_from: nullIfEmpty(f.hold_from.value), hold_until: f.hold_until.value, hold_reason: nullIfEmpty(f.hold_reason.value) }).eq("id", id));
+    toast(`On hold until ${fmtDate(f.hold_until.value)}`); route();
+  });
+  const he = document.getElementById("hold-end");
+  if (he) he.onclick = guard(async () => { await q(sb.from("students").update({ hold_from: null, hold_until: null, hold_reason: null }).eq("id", id)); toast("Hold ended"); route(); });
   document.getElementById("gf").onsubmit = guard(async e => {
     e.preventDefault();
     const f = e.target, belt = f.belt.value, stripes = Number(f.stripes.value);
@@ -1559,14 +2145,14 @@ async function viewFamily(id) {
       <label>Parent or guardian who pays<input name="payer_name" maxlength="100" value="${esc(f.payer_name)}"></label>
       <div class="grid2"><label>Their email<input type="email" name="payer_email" value="${esc(f.payer_email)}"></label>
       <label>Their phone<input type="tel" name="payer_phone" value="${esc(f.payer_phone)}"></label></div>
-      <label>Family plan<select name="plan_id">${opt("", "None: add up each member's plan", f.plan_id)}${plans.map(p => opt(p.id, planLabel(p), f.plan_id)).join("")}</select></label>
+      <label ${isOwner() ? "" : "hidden"}>Family plan<select name="plan_id">${opt("", "None: add up each member's plan", f.plan_id)}${plans.map(p => opt(p.id, planLabel(p), f.plan_id)).join("")}</select></label>
       <label>Notes<textarea name="notes" rows="2">${esc(f.notes)}</textarea></label>
       <button class="btn" type="submit">Save family</button></form>
-    <h3>Payments</h3>
+    ${!isOwner() ? "" : `<h3>Payments</h3>
     <div class="card"><p class="stat">${owed ? `Owing: <b>${money(owed)}</b>` : "Nothing owing"}</p>
       ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
-      <a class="btn small" href="#/invoice/new/f_${f.id}" style="margin-top:12px">New invoice</a></div>
-    ${autopayCard({ kind: "f", id: f.id, autopay: f.autopay, email: f.payer_email, first_name: firstWord(f.payer_name || f.name), plan_id: f.plan_id }, plans)}
+      <a class="btn small" href="#/invoice/new/f_${f.id}" style="margin-top:12px">New invoice</a></div>`}
+    ${!isOwner() ? "" : autopayCard({ kind: "f", id: f.id, autopay: f.autopay, email: f.payer_email, first_name: firstWord(f.payer_name || f.name), plan_id: f.plan_id }, plans)}
     ${parentAccessBox()}
     <h3>Manage</h3>
     <button class="btn danger" id="del">Delete family</button>`;
@@ -1606,15 +2192,17 @@ async function viewGrading() {
     fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,joined,family_id").eq("active", true).order("first_name").order("id")),
     loadStats()
   ]);
+  const syl = await loadSyllabusProgress(students);
   const belts = ctx.school.belts || [];
-  const rows = students.map(s => ({ s, g: gradingProgress(s, stats.get(s.id)) }))
+  const rows = students.map(s => ({ s, g: gradingProgress(s, stats.get(s.id), ctx.school, syl.get(s.id)) }))
     .sort((a, b) => (b.g.ready - a.g.ready) || (b.g.pct - a.g.pct));
   const ready = rows.filter(r => r.g.ready).length;
   let onlyReady = false, selecting = false, shown = [];
   const sel = new Set();
 
-  v.innerHTML = `${subnav("grading")}
-    <p class="stat"><b>${ready}</b> of ${rows.length} students are ready: at least <b>${ctx.school.grading_min_classes}</b> classes and <b>${ctx.school.grading_min_months}</b> months since their last grading. <a href="#/settings">Change</a></p>
+  v.innerHTML = `${trainNav("grading")}
+    ${head("h2", "Grading readiness", "readiness", "")}
+    <p class="stat"><b>${ready}</b> of ${rows.length} students are ready: at least <b>${ctx.school.grading_min_classes}</b> classes and <b>${ctx.school.grading_min_months}</b> months since their last grading${ctx.school.grading_need_syllabus ? ", and their syllabus finished" : ""}.${isOwner() ? ` <a href="#/settings">Change</a>` : ""}</p>
     <div class="bar" style="justify-content:space-between"><label style="margin:0"><input type="checkbox" id="g-only">Only show students who are ready</label><span id="sel-slot"></span></div>
     <p class="stat" id="g-selall"></p>
     <div class="list" id="g-list"></div>`;
@@ -1629,9 +2217,9 @@ async function viewGrading() {
     document.getElementById("g-list").innerHTML = rows.filter(r => !onlyReady || r.g.ready).map(({ s, g }) => {
       const i = belts.indexOf(s.belt), next = i >= 0 && i < belts.length - 1 ? belts[i + 1] : null;
       if (selecting) return `<label class="inv pick ${sel.has(s.id) ? "on" : ""}"><input type="checkbox" data-sel="${s.id}" ${sel.has(s.id) ? "checked" : ""}>
-        <span><strong>${esc(fullName(s))}</strong> ${g.ready ? '<span class="tag ok">Ready</span>' : ""}<span class="sub">${esc(beltText(s))}${next ? " → " + esc(next) : ""} · ${g.classes}/${g.needC} classes · ${g.months}/${g.needM} months</span></span></label>`;
+        <span><strong>${esc(fullName(s))}</strong> ${g.ready ? '<span class="tag ok">Ready</span>' : ""}<span class="sub">${esc(beltText(s))}${next ? " → " + esc(next) : ""} · ${g.classes}/${g.needC} classes · ${g.months}/${g.needM} months${g.syl?.total ? ` · syllabus ${g.syl.done}/${g.syl.total}` : ""}</span></span></label>`;
       return `<a class="row" href="#/student/${s.id}"><span style="flex:1"><strong>${esc(fullName(s))}</strong> ${g.ready ? '<span class="tag ok">Ready</span>' : ""}
-        <span class="sub">${esc(beltText(s))}${next ? " → " + esc(next) : ""} · ${g.classes}/${g.needC} classes · ${g.months}/${g.needM} months</span>
+        <span class="sub">${esc(beltText(s))}${next ? " → " + esc(next) : ""} · ${g.classes}/${g.needC} classes · ${g.months}/${g.needM} months${g.syl?.total ? ` · syllabus ${g.syl.done}/${g.syl.total}` : ""}</span>
         <span class="meter" aria-hidden="true"><span style="width:${Math.round(g.pct * 100)}%"></span></span></span><span aria-hidden="true">›</span></a>`;
     }).join("") || `<p class="muted">Nobody ready yet.</p>`;
   }
@@ -1642,6 +2230,240 @@ async function viewGrading() {
     if (e.target.closest("#sel-all")) { const all = shown.every(x => sel.has(x.id)); shown.forEach(x => all ? sel.delete(x.id) : sel.add(x.id)); draw(); }
   });
   draw();
+}
+
+/* ---------- syllabus: what students need to know for each belt ---------- */
+async function viewSyllabus(beltArg) {
+  const v = loading(), belts = ctx.school.belts || [];
+  const [items, skills, students] = await Promise.all([
+    q(sb.from("syllabus_items").select("*").order("sort").order("created_at")),
+    fetchAll(() => sb.from("student_skills").select("student_id,item_id").order("student_id").order("item_id")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes").eq("active", true).order("first_name").order("id"))
+  ]);
+  let belt = decodeURIComponent(beltArg || "");
+  if (!belts.includes(belt)) belt = belts[1] || belts[0] || "";
+  const mine = items.filter(i => i.belt === belt);
+  const working = students.filter(s => nextBelt(s.belt, belts) === belt);
+  const passed = id => skills.filter(k => k.item_id === id && working.some(s => s.id === k.student_id)).length;
+  const groups = [...new Set(mine.map(i => i.category))];
+  const count = b => items.filter(i => i.belt === b).length;
+
+  v.innerHTML = `${trainNav("syllabus")}
+    ${head("h2", "Syllabus", "syllabus", "What a student must know before grading to each belt. Tick items off as they pass them.")}
+    <label>Belt<select id="sy-belt">${belts.map(b => opt(b, `To ${b}${count(b) ? ` (${count(b)} item${count(b) > 1 ? "s" : ""})` : ""}`, belt)).join("")}</select></label>
+    <p class="stat"><b>${working.length}</b> student${working.length === 1 ? " is" : "s are"} working towards ${esc(belt)}.</p>
+    ${mine.length ? groups.map(g => `<div class="card"><h3 style="margin-top:0">${esc(g || "General")}</h3>
+        ${mine.filter(i => i.category === g).map(i => `<button type="button" class="row sy-item" data-item="${i.id}"><span><strong>${esc(i.name)}</strong>
+          <span class="sub">${working.length ? `${passed(i.id)} of ${working.length} passed` : "Nobody working towards this belt yet"}</span></span><span aria-hidden="true">›</span></button>`).join("")}</div>`).join("")
+      : `<div class="empty"><h2>No items for ${esc(belt)} yet</h2><p>Add the kata, techniques and terms students need for this grading.</p></div>`}
+    <details class="card" ${mine.length ? "" : "open"}><summary><strong>+ Add items</strong></summary>
+      <form id="sy-add" style="margin-top:12px"><label>One per line. Start with a category and a colon to group them.
+        <textarea name="lines" rows="6" placeholder="Kata: Taikyoku Sono Ichi&#10;Kihon: Seiken chudan tsuki&#10;Kumite: Light contact, 2 x 1 minute&#10;Terminology: Count to ten in Japanese"></textarea></label>
+        <button class="btn small" type="submit">Add to ${esc(belt)}</button></form></details>`;
+
+  document.getElementById("sy-belt").onchange = e => { location.hash = "#/syllabus/" + encodeURIComponent(e.target.value); };
+  document.getElementById("sy-add").onsubmit = guard(async e => {
+    e.preventDefault();
+    let sort = Math.max(0, ...mine.map(i => i.sort));
+    const rows = e.target.lines.value.split("\n").map(l => l.trim()).filter(Boolean).map(l => {
+      const m = l.match(/^([^:]{1,40}):\s*(.+)$/);
+      return { belt, category: m ? m[1].trim() : "", name: (m ? m[2] : l).slice(0, 200), sort: ++sort };
+    });
+    if (!rows.length) { toast("Type at least one item", true); return; }
+    await q(sb.from("syllabus_items").insert(rows));
+    toast(`${rows.length} item${rows.length > 1 ? "s" : ""} added`); route();
+  });
+  v.onclick = guard(async e => {
+    const b = e.target.closest("[data-item]"); if (!b) return;
+    const it = mine.find(i => i.id === b.dataset.item), siblings = mine.filter(i => i.category === it.category);
+    const has = new Set(skills.filter(k => k.item_id === it.id).map(k => k.student_id));
+    const f = sheet(it.name, `<div class="grid2"><label>Category<input name="category" maxlength="40" value="${esc(it.category)}"></label><label>Item<input name="name" required maxlength="200" value="${esc(it.name)}"></label></div>
+      <p class="flabel">Who has passed this (students working towards ${esc(belt)})</p>
+      ${working.length ? `<p class="stat"><button type="button" class="linkbtn" id="sy-all">Tick everyone</button></p><div class="checks">${working.map(s => `<label><input type="checkbox" name="sid" value="${s.id}" ${has.has(s.id) ? "checked" : ""}>${esc(fullName(s))} <span class="muted">${esc(beltText(s))}</span></label>`).join("")}</div>` : `<p class="muted">Nobody is on the belt before ${esc(belt)} right now.</p>`}
+      <div class="actions" style="margin-top:12px"><button type="button" class="btn ghost small" data-mv="-1" ${siblings[0] === it ? "disabled" : ""}>Move up</button><button type="button" class="btn ghost small" data-mv="1" ${siblings[siblings.length - 1] === it ? "disabled" : ""}>Move down</button><button type="button" class="btn danger small" id="sy-del">Delete item</button></div>`, async f => {
+      await q(sb.from("syllabus_items").update({ category: f.category.value.trim(), name: f.name.value.trim() }).eq("id", it.id));
+      const now = new Set([...f.querySelectorAll("[name=sid]:checked")].map(x => x.value));
+      const add = [...now].filter(x => !has.has(x)), del = [...has].filter(x => !now.has(x) && working.some(s => s.id === x));
+      if (add.length) await q(sb.from("student_skills").upsert(add.map(sid => ({ student_id: sid, item_id: it.id })), { onConflict: "student_id,item_id", ignoreDuplicates: true }));
+      if (del.length) await q(sb.from("student_skills").delete().eq("item_id", it.id).in("student_id", del));
+      toast("Saved"); route();
+    }, "Save");
+    const all = f.querySelector("#sy-all");
+    if (all) all.onclick = () => f.querySelectorAll("[name=sid]").forEach(c => { c.checked = true; });
+    f.querySelector("#sy-del").onclick = guard(async () => {
+      if (!confirm(`Delete "${it.name}"? Students' ticks for it are removed too.`)) return;
+      await q(sb.from("syllabus_items").delete().eq("id", it.id)); toast("Item deleted"); route();
+    });
+    f.querySelectorAll("[data-mv]").forEach(m => m.onclick = guard(async () => {
+      const i = siblings.indexOf(it), other = siblings[i + Number(m.dataset.mv)]; if (!other) return;
+      await q(sb.from("syllabus_items").update({ sort: other.sort }).eq("id", it.id));
+      await q(sb.from("syllabus_items").update({ sort: it.sort === other.sort ? it.sort + Number(m.dataset.mv) : it.sort }).eq("id", other.id));
+      route();
+    }));
+  });
+}
+
+/* ---------- grading days ---------- */
+async function viewGradingDays() {
+  const v = loading();
+  const [events, entries] = await Promise.all([
+    q(sb.from("grading_events").select("*").order("held_on", { ascending: false })),
+    fetchAll(() => sb.from("grading_entries").select("event_id,result").order("event_id"))
+  ]);
+  const today = todayIso();
+  const upcoming = events.filter(e => e.held_on >= today || e.status === "planned").reverse(), past = events.filter(e => !upcoming.includes(e));
+  const row = e => { const en = entries.filter(x => x.event_id === e.id), pass = en.filter(x => x.result === "pass").length;
+    return `<a class="row" href="#/grading-day/${e.id}"><span><strong>${esc(e.name)}</strong> ${e.status === "done" ? '<span class="tag ok">Results saved</span>' : ""}
+      <span class="sub">${fmtDate(e.held_on)}${e.starts_at ? " · " + fmtTime(e.starts_at) : ""}${e.location ? " · " + esc(e.location) : ""}</span>
+      <span class="sub">${en.length} student${en.length === 1 ? "" : "s"}${e.status === "done" ? `, ${pass} passed` : ""}</span></span><span aria-hidden="true">›</span></a>`; };
+  v.innerHTML = `${trainNav("gradings")}
+    ${head("h2", "Grading days", "gradingdays", "Invite students, take fees, record results and print certificates for a grading.")}
+    <button class="btn" id="gd-new" style="margin-bottom:14px">New grading day</button>
+    ${upcoming.length ? `<h3>Coming up</h3><div class="list">${upcoming.map(row).join("")}</div>` : ""}
+    ${past.length ? `<h3>Past</h3><div class="list">${past.map(row).join("")}</div>` : ""}
+    ${events.length ? "" : `<div class="empty"><h2>No grading days yet</h2><p>Create one to invite students who are ready.</p></div>`}`;
+  document.getElementById("gd-new").onclick = () => gradingEventSheet();
+}
+function gradingEventSheet(ev = null) {
+  return sheet(ev ? "Edit grading day" : "New grading day", `
+    <label>Name<input name="name" required maxlength="80" value="${esc(ev?.name || "Grading")}"></label>
+    <div class="grid2"><label>Date<input type="date" name="held_on" required value="${esc(ev?.held_on || addDays(todayIso(), 21))}"></label><label>Start time<input type="time" name="starts_at" value="${esc((ev?.starts_at || "").slice(0, 5))}"></label></div>
+    <label>Where<input name="location" maxlength="120" value="${esc(ev?.location)}" placeholder="e.g. Main dojo"></label>
+    ${isOwner() ? `<label>Grading fee per student (optional)<input type="number" name="fee" min="0" step="0.01" value="${ev ? ev.fee ?? "" : ctx.school.grading_fee ?? ""}"></label>` : ""}
+    <label>Signed by (printed on certificates)<input name="signer" maxlength="80" value="${esc(ev?.signer || "")}" placeholder="e.g. Sensei Bradley Chisholm"></label>
+    <label>Notes for students (optional)<textarea name="notes" rows="3" maxlength="1000" placeholder="e.g. Arrive 15 minutes early in a clean gi.">${esc(ev?.notes)}</textarea></label>`, async f => {
+    const rec = { name: f.name.value.trim(), held_on: f.held_on.value, starts_at: nullIfEmpty(f.starts_at.value), location: nullIfEmpty(f.location.value),
+      signer: nullIfEmpty(f.signer.value), notes: nullIfEmpty(f.notes.value), ...(f.fee ? { fee: f.fee.value === "" ? null : Number(f.fee.value) } : {}) };
+    if (ev) { await q(sb.from("grading_events").update(rec).eq("id", ev.id)); toast("Saved"); route(); }
+    else { const row = await q(sb.from("grading_events").insert(rec).select("id").single()); location.hash = "#/grading-day/" + row.id; }
+  }, ev ? "Save" : "Create");
+}
+async function viewGradingDay(id) {
+  const v = loading(), belts = ctx.school.belts || [], school = ctx.school.name;
+  const [ev, entries] = await Promise.all([
+    q(sb.from("grading_events").select("*").eq("id", id).maybeSingle()),
+    q(sb.from("grading_entries").select("*, students(id,first_name,last_name,belt,stripes,family_id)").eq("event_id", id).order("created_at"))
+  ]);
+  if (!ev) { v.innerHTML = `<div class="empty"><h2>Grading day not found</h2><a class="btn" href="#/gradings">Back</a></div>`; return; }
+  entries.sort((a, b) => fullName(a.students).localeCompare(fullName(b.students)));
+  const n = k => entries.filter(e => e.result === k).length;
+  const toPay = entries.filter(e => !e.invoice_id && e.result !== "absent"), toSave = entries.filter(e => e.result === "pass" && !e.grading_id);
+  const RES = [["invited", "Grading"], ["pass", "Pass"], ["fail", "Not yet"], ["absent", "Absent"]];
+  v.innerHTML = `<a class="link" href="#/gradings" style="margin-top:0">‹ Grading days</a>
+    <h2 style="margin-bottom:2px">${esc(ev.name)}</h2>
+    <p class="stat">${fmtDate(ev.held_on)}${ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""}${ev.location ? " · " + esc(ev.location) : ""}${ev.fee ? " · fee " + money(ev.fee) : ""} <button type="button" class="linkbtn" id="gd-edit">Edit</button></p>
+    <div class="card">${head("h3", `1. Who's grading <span class="pill">${entries.length}</span>`, "gradingdays", "Ready students are ticked for you when you add people.")}
+      ${entries.map(e => `<div class="gd-row" data-entry="${e.id}"><div class="inv-top"><a href="#/student/${e.student_id}"><strong>${esc(fullName(e.students))}</strong></a>
+          ${e.grading_id ? '<span class="tag ok">Belt updated</span>' : `<button type="button" class="btn ghost small" data-rm="${e.id}" aria-label="Remove ${esc(e.students.first_name)}">Remove</button>`}</div>
+        <div class="grid2 gd-belt"><label>From<input value="${esc((e.from_belt || "No belt") + (e.from_stripes ? ` (${e.from_stripes})` : ""))}" disabled></label>
+          <label>To<select data-to="${e.id}" ${e.grading_id ? "disabled" : ""}>${[...new Set([e.to_belt, ...belts].filter(Boolean))].map(b => opt(b, b, e.to_belt)).join("")}</select></label></div>
+        <div class="seg small-seg" role="group" aria-label="Result for ${esc(e.students.first_name)}">${RES.map(([k, l]) => `<button type="button" data-res="${k}" class="${e.result === k ? "on" : ""}" ${e.grading_id && k !== "pass" ? "disabled" : ""}>${l}</button>`).join("")}</div>
+        <p class="sub">${e.invited_at ? "Invited " + fmtDate(e.invited_at) : "Not invited yet"}${e.invoice_id ? " · fee invoiced" : ""}</p></div>`).join("") || `<p class="muted">Nobody added yet.</p>`}
+      <button type="button" class="btn small" id="gd-add" style="margin-top:12px">Add students</button></div>
+    ${entries.length ? `<div class="card"><h3 style="margin-top:0">2. Invite${isOwner() && ev.fee ? " and invoice" : ""}</h3>
+      ${desc("Email everyone the date and details. Parents can reply to you.")}
+      <div class="actions"><button type="button" class="btn ghost small" id="gd-invite">Email invitations (${entries.length})</button>
+      ${isOwner() && ev.fee ? `<button type="button" class="btn ghost small" id="gd-bill" ${toPay.length ? "" : "disabled"}>${toPay.length ? `Invoice fee to ${toPay.length}` : "Fees invoiced"}</button>` : ""}</div></div>
+    <div class="card"><h3 style="margin-top:0">3. Results</h3>
+      ${desc(`Mark each student above, then save. Passing students move to their new belt. <b>${n("pass")}</b> pass, <b>${n("fail")}</b> not yet, <b>${n("absent")}</b> absent, <b>${n("invited")}</b> still to mark.`)}
+      <button type="button" class="btn small" id="gd-save" ${toSave.length ? "" : "disabled"}>${toSave.length ? `Save results and update ${toSave.length} belt${toSave.length > 1 ? "s" : ""}` : "Results saved"}</button></div>
+    <div class="card">${head("h3", "4. Certificates", "certificates", "One landscape A4 page for each student who passed.")}
+      <a class="btn ghost small ${n("pass") ? "" : "disabled"}" href="#/certificate/event/${ev.id}" ${n("pass") ? "" : 'aria-disabled="true" tabindex="-1"'}>Print certificates (${n("pass")})</a></div>` : ""}
+    <h3>Manage</h3><button class="btn danger" id="gd-del">Delete grading day</button>`;
+
+  document.getElementById("gd-edit").onclick = () => gradingEventSheet(ev);
+  v.addEventListener("change", guard(async e => {
+    const t = e.target.closest("[data-to]"); if (!t) return;
+    await q(sb.from("grading_entries").update({ to_belt: t.value, to_stripes: 0 }).eq("id", t.dataset.to)); toast("Saved");
+  }));
+  v.addEventListener("click", guard(async e => {
+    const r = e.target.closest("[data-res]");
+    if (r) { const id2 = r.closest("[data-entry]").dataset.entry; await q(sb.from("grading_entries").update({ result: r.dataset.res }).eq("id", id2)); return route(); }
+    const rm = e.target.closest("[data-rm]");
+    if (rm) { await q(sb.from("grading_entries").delete().eq("id", rm.dataset.rm)); return route(); }
+  }));
+  document.getElementById("gd-add").onclick = guard(async () => {
+    const [students, stats] = await Promise.all([
+      fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,joined").eq("active", true).order("first_name").order("id")),
+      loadStats()]);
+    const syl = await loadSyllabusProgress(students);
+    const inIt = new Set(entries.map(e => e.student_id));
+    const opts = students.filter(s => !inIt.has(s.id)).map(s => ({ s, g: gradingProgress(s, stats.get(s.id), ctx.school, syl.get(s.id)) }))
+      .sort((a, b) => (b.g.ready - a.g.ready) || fullName(a.s).localeCompare(fullName(b.s)));
+    const f = sheet("Add students", opts.length ? `<p class="stat"><button type="button" class="linkbtn" id="gd-allr">Tick everyone</button></p>
+      <div class="checks">${opts.map(({ s, g }) => `<label><input type="checkbox" name="sid" value="${s.id}" ${g.ready ? "checked" : ""}>${esc(fullName(s))}
+        <span class="muted">${esc(beltText(s))}${nextBelt(s.belt, belts) ? " → " + esc(nextBelt(s.belt, belts)) : ""}</span>${g.ready ? ' <span class="tag ok">Ready</span>' : ""}</label>`).join("")}</div>`
+      : `<p class="muted">Everyone is already added.</p>`, async f => {
+      const ids = [...f.querySelectorAll("[name=sid]:checked")].map(x => x.value);
+      if (!ids.length) { toast("Tick at least one student", true); return false; }
+      await q(sb.from("grading_entries").insert(ids.map(sid => { const s = students.find(x => x.id === sid);
+        return { event_id: ev.id, student_id: sid, from_belt: s.belt, from_stripes: s.stripes || 0, to_belt: nextBelt(s.belt, belts) || s.belt || belts[0], to_stripes: 0 }; })));
+      toast(`${ids.length} added`); route();
+    }, "Add");
+    const all = f.querySelector("#gd-allr"); if (all) all.onclick = () => f.querySelectorAll("[name=sid]").forEach(c => { c.checked = true; });
+  });
+  const inv = document.getElementById("gd-invite");
+  if (inv) inv.onclick = () => messageSheet({ title: "Email grading invitations", ids: entries.map(e => e.student_id), subject: `${ev.name} – ${fmtDate(ev.held_on)}`,
+    text: `Hi {first},\n\nWe'd like to invite {student} to our ${ev.name.toLowerCase()} on ${fmtDate(ev.held_on)}${ev.starts_at ? " at " + fmtTime(ev.starts_at) : ""}${ev.location ? ", at " + ev.location : ""}.${ev.fee ? ` The grading fee is ${money(ev.fee)}.` : ""}${ev.notes ? "\n\n" + ev.notes : ""}\n\nPlease reply to let us know you'll be there.\n\n${school}`,
+    onSent: async () => { await q(sb.from("grading_entries").update({ invited_at: new Date().toISOString() }).eq("event_id", ev.id)); route(); } });
+  const bill = document.getElementById("gd-bill");
+  if (bill) bill.onclick = guard(async () => {
+    if (!confirm(`Invoice the ${money(ev.fee)} grading fee to ${toPay.length} student${toPay.length > 1 ? "s" : ""} (their family if they have one)?`)) return;
+    const due = ev.held_on > todayIso() ? ev.held_on : addDays(todayIso(), 14);
+    const made = await q(sb.from("invoices").insert(toPay.map(e => ({ student_id: e.students.family_id ? null : e.student_id, family_id: e.students.family_id || null,
+      description: `${ev.name} fee – ${e.students.first_name}, ${e.to_belt} (${fmtDate(ev.held_on)})`, amount: ev.fee, due_on: due }))).select("id"));
+    await Promise.all(toPay.map((e, k) => made[k] && q(sb.from("grading_entries").update({ invoice_id: made[k].id }).eq("id", e.id))));
+    if (confirm(`${made.length} invoice${made.length > 1 ? "s" : ""} created. Email them now?`)) reportSend(await emailInvoices(made.map(x => x.id)));
+    route();
+  });
+  const save = document.getElementById("gd-save");
+  if (save) save.onclick = guard(async () => {
+    const left = n("invited");
+    if (!confirm(`Update ${toSave.length} student${toSave.length > 1 ? "s" : ""} to their new belt?${left ? ` ${left} still to mark will stay as they are.` : ""}`)) return;
+    const made = await q(sb.from("gradings").insert(toSave.map(e => ({ student_id: e.student_id, belt: e.to_belt, stripes: e.to_stripes || 0, graded_on: ev.held_on,
+      notes: ev.name, prev_belt: e.students.belt, prev_stripes: e.students.stripes || 0 }))).select("id"));
+    await Promise.all(toSave.map((e, k) => Promise.all([
+      q(sb.from("students").update({ belt: e.to_belt, stripes: e.to_stripes || 0 }).eq("id", e.student_id)),
+      made[k] && q(sb.from("grading_entries").update({ grading_id: made[k].id }).eq("id", e.id))])));
+    if (!left) await q(sb.from("grading_events").update({ status: "done" }).eq("id", ev.id));
+    toast(`Results saved. ${toSave.length} belt${toSave.length > 1 ? "s" : ""} updated 🥋`); route();
+  });
+  document.getElementById("gd-del").onclick = guard(async () => {
+    if (!confirm("Delete this grading day? Belts already updated and invoices already made stay as they are.")) return;
+    await q(sb.from("grading_events").delete().eq("id", ev.id)); toast("Deleted"); location.hash = "#/gradings";
+  });
+}
+
+/* ---------- certificates (print) ---------- */
+async function viewCertificate(kind, id) {
+  root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`;
+  const school = ctx.school.name;
+  let certs = [], signer = "", back = "#/gradings";
+  if (kind === "event") {
+    const [ev, entries] = await Promise.all([
+      q(sb.from("grading_events").select("*").eq("id", id).maybeSingle()),
+      q(sb.from("grading_entries").select("*, students(first_name,last_name)").eq("event_id", id).eq("result", "pass"))]);
+    if (ev) { signer = ev.signer || ""; back = "#/grading-day/" + id;
+      certs = entries.map(e => ({ name: fullName(e.students), belt: e.to_belt, stripes: e.to_stripes, date: ev.held_on })).sort((a, b) => a.name.localeCompare(b.name)); }
+  } else {
+    const g = await q(sb.from("gradings").select("*, students(id,first_name,last_name)").eq("id", id).maybeSingle());
+    if (g) { back = "#/student/" + g.students.id; certs = [{ name: fullName(g.students), belt: g.belt, stripes: g.stripes, date: g.graded_on }]; }
+  }
+  try { signer = signer || localStorage.getItem("cert-signer") || ""; } catch { /* storage unavailable */ }
+  const draw = () => document.getElementById("certs").innerHTML = certs.map(c => `<section class="cert"><div class="cert-in">
+      <p class="cert-school">${esc(school)}</p><h1 class="cert-title">Certificate of Grading</h1>
+      <p class="cert-small">This certifies that</p><p class="cert-name">${esc(c.name)}</p>
+      <p class="cert-small">has been awarded the rank of</p><p class="cert-belt">${esc(c.belt)}${c.stripes ? ` <span>(${c.stripes} stripe${c.stripes > 1 ? "s" : ""})</span>` : ""}</p>
+      <p class="cert-small">on ${esc(new Date(c.date + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" }))}</p>
+      <div class="cert-sign"><div><span class="line"></span><b>${esc(signer) || "&nbsp;"}</b><small>Instructor</small></div><div><span class="line"></span><b>&nbsp;</b><small>Date</small></div></div>
+    </div></section>`).join("") || `<p class="muted" style="padding:20px">Nobody has passed yet, so there are no certificates to print.</p>`;
+  root.innerHTML = `<div class="cert-bar no-print"><a class="btn ghost small" href="${back}">‹ Back</a>
+      <label class="signer">Signed by<input id="c-signer" value="${esc(signer)}" maxlength="80" placeholder="Name under the signature line"></label>
+      <button class="btn small" id="c-print" ${certs.length ? "" : "disabled"}>Print ${certs.length > 1 ? certs.length + " certificates" : ""}</button>${helpBtn("certificates")}</div>
+    <div id="certs" class="certs"></div>`;
+  draw();
+  document.getElementById("c-signer").oninput = e => { signer = e.target.value; try { localStorage.setItem("cert-signer", signer); } catch { /* ignore */ } draw(); };
+  document.getElementById("c-print").onclick = () => window.print();
 }
 
 /* ---------- leads (enquiries and trials) ---------- */
@@ -1754,7 +2576,7 @@ async function viewClasses() {
       <label>Day<select name="weekday">${DAYS.map((d, i) => opt(i, d, c.weekday ?? 1)).join("")}</select></label>
       <div class="grid2"><label>Start time<input type="time" name="start_time" required value="${esc((c.start_time || "17:00").slice(0, 5))}"></label>
       <label>Finish time<input type="time" name="end_time" value="${esc((c.end_time || "").slice(0, 5))}"></label></div>`;
-  v.innerHTML = `<h2>Weekly classes</h2>
+  v.innerHTML = `${trainNav("classes")}<h2>Weekly classes</h2>
     <div class="list" style="margin-bottom:16px">${classes.map(c => `<details class="row cls"><summary><span><strong>${esc(c.name)}</strong>
         <span class="sub">${DAYS[c.weekday]} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}</span></span><span class="muted">Edit</span></summary>
         <form data-edit="${c.id}" style="margin-top:12px">${fields(c)}
@@ -1786,156 +2608,378 @@ async function viewClasses() {
 }
 
 /* ---------- payments ---------- */
+let billPrefill = null;   // students picked on the Payments board to invoice next
+
 async function viewPayments() {
   const v = loading();
-  const [invs, students, families, plans] = await Promise.all([
+  const [invs, students] = await Promise.all([
     fetchAll(() => sb.from("invoices").select(INV_SEL).order("issued_on", { ascending: false }).order("number", { ascending: false })),
-    q(sb.from("students").select("id,first_name,last_name,active,family_id,plan_id,autopay")),
-    q(sb.from("families").select("id,name,plan_id,autopay")),
-    loadPlans()
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,family_id,active").eq("active", true).order("first_name").order("id"))
   ]);
   const today = todayIso(), monthStart = today.slice(0, 8) + "01";
-  const { payers } = billingRun(students, families, plans);
-  let filter = "unpaid", term = "", selecting = false, shown = [];
-  const sel = new Set();
-  const FILTERS = [["unpaid","Unpaid"],["overdue","Overdue"],["unsent","Not emailed"],["paid","Paid"],["all","All"]];
-  const match = {
-    unpaid: i => !i.paid_on, overdue: i => invStatus(i) === "overdue",
-    unsent: i => !i.paid_on && !i.emailed_at, paid: i => !!i.paid_on, all: () => true
-  };
+  const real = invs.filter(i => !i.draft), drafts = invs.filter(i => i.draft);
+  const unsent = real.filter(i => !i.paid_on && !i.emailed_at);
 
-  v.innerHTML = `<div class="stat" id="p-stat"></div>
-    <div class="seg" id="p-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}</button>`).join("")}</div>
-    <div class="bar"><input type="search" id="p-q" placeholder="Search name or invoice" aria-label="Search invoices"><span id="sel-slot"></span><a class="btn" href="#/invoice/new">New</a></div>
-    <details class="card"><summary><strong>Bill everyone for the month</strong></summary>
-      <form id="bulk" style="margin-top:12px">
-        <p class="note" style="margin:0 0 12px">One invoice per family, and one per student who isn't in a family. Amounts come from their plans${ctx.school.default_fee != null ? `, or your usual fee of ${money(ctx.school.default_fee)}` : ""}. Families and students on autopay are skipped because Stripe bills them.</p>
-        <label>Description<input name="description" required maxlength="100" value="${esc("Membership fee – " + thisMonth())}"></label>
-        <label>Due date<input name="due_on" type="date" required value="${addDays(today, 14)}"></label>
-        <p class="stat" id="bulk-preview"></p>
-        <button class="btn" type="submit">Create invoices</button></form></details>
+  // Billing periods that have invoices, newest first
+  const periods = [...new Map(invs.filter(i => i.period_key).map(i => [i.period_key, { key: i.period_key, label: i.period_label || i.period_key, start: i.period_start || i.issued_on }])).values()]
+    .sort((a, b) => String(b.start).localeCompare(String(a.start)));
+  let period = periods[0]?.key || "", boardFilter = "unpaid", filter = "unpaid", term = "", selecting = false, shown = [];
+  const sel = new Set();
+
+  const unpaid = real.filter(i => !i.paid_on), overdue = unpaid.filter(i => invStatus(i) === "overdue");
+  const got = real.filter(i => i.paid_on && i.paid_on >= monthStart);
+  v.innerHTML = `<div class="stat">Owing <b>${money(sum(unpaid))}</b> (${unpaid.length}) · Overdue <b>${money(sum(overdue))}</b> (${overdue.length}) · Received this month <b>${money(sum(got))}</b></div>
+    <div class="actions" style="margin-bottom:12px"><a class="btn" href="#/bill">+ Create invoices</a>
+      ${unsent.length ? `<button class="btn ghost" id="send-unsent">Email ${unsent.length} unsent</button>` : ""}</div>
+    ${drafts.length ? `<div class="card notice"><p><strong>${drafts.length} draft invoice${drafts.length > 1 ? "s" : ""}</strong> prepared by automatic billing, waiting for you to check (${money(sum(drafts))}).</p>
+      <div class="actions" style="margin-top:10px"><button class="btn small" id="drafts-send">Send all drafts</button><button class="btn ghost small" id="drafts-view">Review them</button></div></div>` : ""}
+    ${head("h3", "Who's paid", "payboard", "")}
+    ${periods.length ? `<div class="card"><label style="margin-top:0">Billing period<select id="pb-period">${periods.map(x => opt(x.key, x.label, period)).join("")}</select></label>
+      <div class="seg" id="pb-seg" role="group" aria-label="Show"></div><div id="pb-list"></div></div>`
+      : `<div class="card"><p class="muted">Invoices you create from now on are grouped by billing period here, showing who has paid, who hasn't, and who hasn't been invoiced.</p></div>`}
+    <h3>All invoices</h3>
+    <div class="seg" id="p-seg" role="group" aria-label="Show">${[["unpaid","Unpaid"],["overdue","Overdue"],["unsent","Not emailed"],["paid","Paid"],["draft","Drafts"],["all","All"]].map(([k,l]) => `<button type="button" data-f="${k}">${l}</button>`).join("")}</div>
+    <div class="bar"><input type="search" id="p-q" placeholder="Search name or invoice" aria-label="Search invoices"><span id="sel-slot"></span></div>
     <div class="list" id="p-list"></div>`;
 
-  const list = document.getElementById("p-list"), bulk = document.getElementById("bulk");
-  function plan() {
-    const base = bulk.description.value.trim(), low = base.toLowerCase();
-    const has = new Set(invs.filter(i => i.description.toLowerCase().startsWith(low)).map(i => payerOf(i).key));
-    const r = { todo: [], autopay: 0, noPrice: [], zero: 0, dup: 0 };
-    payers.forEach(p => {
-      if (p.autopay) r.autopay++;
-      else if (has.has(p.key)) r.dup++;
-      else if (p.amount == null) r.noPrice.push(p.name);
-      else if (p.amount <= 0) r.zero++;
-      else r.todo.push({ ...p, description: p.family_id ? `${base} (${p.names.join(", ")})` : base });
+  // ---- who's paid board ----
+  function drawBoard() {
+    if (!periods.length) return;
+    const pi = invs.filter(i => i.period_key === period);
+    const famInv = new Map(), stuInv = new Map();
+    pi.forEach(i => { if (i.family_id) famInv.set(i.family_id, i); if (i.student_id) stuInv.set(i.student_id, i); });
+    const rows = students.map(s => {
+      const i = stuInv.get(s.id) || (s.family_id && famInv.get(s.family_id));
+      const st = !i ? "none" : i.draft ? "draft" : i.paid_on ? "paid" : invStatus(i) === "overdue" ? "overdue" : "unpaid";
+      return { s, i, st };
     });
-    return r;
+    const c = k => rows.filter(r => k === "unpaid" ? ["unpaid", "overdue"].includes(r.st) : r.st === k).length;
+    const chips = [["unpaid", `Not paid ${c("unpaid")}`], ["paid", `Paid ${c("paid")}`], ["none", `Not invoiced ${c("none")}`], ...(c("draft") ? [["draft", `Draft ${c("draft")}`]] : []), ["all", "Everyone"]];
+    document.getElementById("pb-seg").innerHTML = chips.map(([k, l]) => `<button type="button" data-b="${k}" class="${k === boardFilter ? "on" : ""}">${l}</button>`).join("");
+    const list = rows.filter(r => boardFilter === "all" || (boardFilter === "unpaid" ? ["unpaid", "overdue"].includes(r.st) : r.st === boardFilter));
+    const tag = { paid: `<span class="tag ok">Paid</span>`, unpaid: `<span class="tag">Not paid</span>`, overdue: `<span class="tag warn">Overdue</span>`, none: `<span class="tag off">Not invoiced</span>`, draft: `<span class="tag new">Draft</span>` };
+    document.getElementById("pb-list").innerHTML = (list.map(({ s, i, st }) => `<${i ? `a href="#/invoice/${i.id}"` : "div"} class="hist" style="text-decoration:none"><span>${esc(fullName(s))}${i && i.family_id ? ` <span class="muted">(family)</span>` : ""}</span>
+        <span>${i ? money(i.amount) + " " : ""}${tag[st]}</span></${i ? "a" : "div"}>`).join("") || `<p class="muted">Nobody here.</p>`)
+      + (boardFilter === "none" && list.length ? `<button type="button" class="btn small" id="pb-bill" style="margin-top:12px">Invoice these ${list.length}</button>` : "")
+      + (boardFilter === "unpaid" && list.some(r => r.i && !r.i.draft) ? `<button type="button" class="btn ghost small" id="pb-remind" style="margin-top:12px">Email a reminder to these ${list.filter(r => r.i && !r.i.draft).length}</button>` : "");
+    const pb = document.getElementById("pb-bill");
+    if (pb) pb.onclick = () => { billPrefill = { studentIds: list.map(r => r.s.id) }; location.hash = "#/bill"; };
+    const pr = document.getElementById("pb-remind");
+    if (pr) pr.onclick = guard(async () => {
+      const ids = [...new Set(list.filter(r => r.i && !r.i.draft).map(r => r.i.id))];
+      if (!confirm(`Email a payment reminder for ${ids.length} invoice${ids.length > 1 ? "s" : ""}?`)) return;
+      if (reportSend(await emailInvoices(ids, true))) route();
+    });
   }
-  function preview() {
-    const r = plan();
-    document.getElementById("bulk-preview").innerHTML = `Will create <b>${r.todo.length}</b> invoices totalling <b>${money(sum(r.todo))}</b>.`
-      + (r.autopay ? ` ${r.autopay} on autopay skipped.` : "") + (r.dup ? ` ${r.dup} already billed skipped.` : "") + (r.zero ? ` ${r.zero} on free plans skipped.` : "")
-      + (r.noPrice.length ? `<br><span style="color:var(--warn)">${r.noPrice.length} have no plan and there's no usual fee set: ${esc(r.noPrice.slice(0, 5).join(", "))}${r.noPrice.length > 5 ? "…" : ""}</span>` : "");
-  }
+
+  // ---- invoice list ----
+  const list = document.getElementById("p-list");
+  const match = { unpaid: i => !i.paid_on && !i.draft, overdue: i => !i.draft && invStatus(i) === "overdue", unsent: i => !i.paid_on && !i.draft && !i.emailed_at,
+    paid: i => !!i.paid_on, draft: i => i.draft, all: () => true };
   function draw() {
-    const unpaid = invs.filter(i => !i.paid_on);
-    const overdue = unpaid.filter(i => invStatus(i) === "overdue");
-    const got = invs.filter(i => i.paid_on && i.paid_on >= monthStart);
-    document.getElementById("p-stat").innerHTML =
-      `Owing <b>${money(sum(unpaid))}</b> (${unpaid.length}) · Overdue <b>${money(sum(overdue))}</b> (${overdue.length}) · Received this month <b>${money(sum(got))}</b>`;
     document.querySelectorAll("#p-seg button").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
     const t = term.toLowerCase();
     const rows = shown = invs.filter(match[filter]).filter(i => { const p = payerOf(i);
       return !t || (p.name + " " + p.sub).toLowerCase().includes(t) || invNo(i).toLowerCase().includes(t) || i.description.toLowerCase().includes(t); });
     document.getElementById("sel-slot").innerHTML = selectToggle(selecting);
-    if (selecting) document.getElementById("p-stat").innerHTML += `<br><button type="button" class="linkbtn" id="sel-all">${rows.length && rows.every(x => sel.has(x.id)) ? "Unselect all shown" : `Select all ${rows.length} shown`}</button>`;
-    bulkBar(selecting ? sel.size : 0, [["paid","Mark paid"],["due","Change due date"],["remind","Email reminder"],["delete","Delete"],["clear","Clear"]], guard(async k => bulkInvoices(k)));
-    if (!invs.length) { list.innerHTML = `<div class="empty"><h2>No invoices yet</h2><p>Create one, or bill everyone at once above.</p><a class="btn" href="#/invoice/new">New invoice</a></div>`; return; }
-    list.innerHTML = rows.map(i => {
+    bulkBar(selecting ? sel.size : 0, [["email","Email"],["remind","Send reminder"],["paid","Mark paid"],["due","Change due date"],["delete","Delete"],["clear","Clear"]], guard(async k => bulkInvoices(k)));
+    if (!invs.length) { list.innerHTML = `<div class="empty"><h2>No invoices yet</h2><p>Create invoices for a month, a school term, or a number of weeks or classes.</p><a class="btn" href="#/bill">Create invoices</a></div>`; return; }
+    list.innerHTML = (selecting ? `<p class="stat"><button type="button" class="linkbtn" id="sel-all">${rows.length && rows.every(x => sel.has(x.id)) ? "Unselect all shown" : `Select all ${rows.length} shown`}</button></p>` : "") + (rows.map(i => {
       const p = payerOf(i);
       const sent = i.emailed_at ? `Emailed ${fmtDate(i.emailed_at)}` : "Not emailed";
+      const st = i.draft ? `<span class="tag new">Draft</span>` : statusTag(i);
       if (selecting) return `<label class="inv pick ${sel.has(i.id) ? "on" : ""}"><input type="checkbox" data-sel="${i.id}" ${sel.has(i.id) ? "checked" : ""}>
         <span style="flex:1"><span class="inv-top"><strong>${esc(p.name)}</strong><strong>${money(i.amount)}</strong></span>
-        <span class="sub">${invNo(i)} · ${esc(i.description)}</span><span class="sub">${statusTag(i)}${i.paid_on ? "" : " · " + sent}</span></span></label>`;
+        <span class="sub">${invNo(i)} · ${esc(i.description)}</span><span class="sub">${st}${i.paid_on ? "" : " · " + sent}</span></span></label>`;
       return `<div class="inv"><a href="#/invoice/${i.id}"><span class="inv-top"><strong>${esc(p.name)}</strong><strong>${money(i.amount)}</strong></span>
           <span class="sub">${invNo(i)} · ${esc(i.description)}</span>
-          <span class="sub">${statusTag(i)}${i.paid_on ? ` ${fmtDate(i.paid_on)}${i.method ? ", " + esc(i.method) : ""}` : ` · ${sent}`}</span></a>
-        ${i.paid_on ? "" : `<div class="actions">
-          ${p.email ? `<a class="btn ghost small" href="${esc(invoiceMailto(i, p))}" data-mail="${i.id}">${i.emailed_at ? "Email again" : "Email"}</a>` : `<span class="note">No email on file</span>`}
-          <button class="btn ghost small" data-paid="${i.id}">Mark paid</button></div>`}</div>`;
-    }).join("") || `<p class="muted">Nothing here.</p>`;
+          <span class="sub">${st}${i.paid_on ? ` ${fmtDate(i.paid_on)}${i.method ? ", " + esc(i.method) : ""}` : ` · ${sent}`}</span></a>
+        ${i.paid_on ? "" : `<div class="actions">${p.email ? `<button type="button" class="btn ghost small" data-email="${i.id}">${i.draft ? "Send" : i.emailed_at ? "Email again" : "Email"}</button>` : `<span class="note">No email on file</span>`}
+          ${i.draft ? "" : `<button class="btn ghost small" data-paid="${i.id}">Mark paid</button>`}</div>`}</div>`;
+    }).join("") || `<p class="muted">Nothing here.</p>`);
   }
+  async function bulkInvoices(k) {
+    if (k === "clear") { sel.clear(); return draw(); }
+    const picked = invs.filter(i => sel.has(i.id)), open = picked.filter(i => !i.paid_on), ids = picked.map(i => i.id);
+    const word = n => `${n} invoice${n === 1 ? "" : "s"}`;
+    if (k === "email" || k === "remind") {
+      if (!open.length) { toast("Those are already paid", true); return; }
+      if (!confirm(`${k === "remind" ? "Email a payment reminder for" : "Email"} ${word(open.length)}?`)) return;
+      if (reportSend(await emailInvoices(open.map(i => i.id), k === "remind"))) route();
+      return;
+    }
+    if (k === "paid") {
+      if (!open.length) { toast("Those are already paid", true); return; }
+      return sheet(`Mark ${word(open.length)} as paid`, `<p class="note" style="margin-top:0">Total ${money(sum(open))}${open.length < picked.length ? `. ${picked.length - open.length} already paid are left as they are.` : ""}</p>
+        <div class="grid2"><label>Date paid<input type="date" name="paid_on" required value="${todayIso()}"></label>
+        <label>Method<select name="method">${METHODS.map(m => `<option>${m}</option>`).join("")}</select></label></div>`, async f => {
+        await q(sb.from("invoices").update({ paid_on: f.paid_on.value, method: f.method.value, draft: false }).in("id", open.map(i => i.id)));
+        toast(`${word(open.length)} marked as paid`); route();
+      }, "Mark paid");
+    }
+    if (k === "due") return sheet(`Change due date for ${word(picked.length)}`, `<label>New due date<input type="date" name="due_on" required value="${addDays(todayIso(), 7)}"></label>`, async f => {
+      await q(sb.from("invoices").update({ due_on: f.due_on.value }).in("id", ids)); toast("Due dates updated"); route();
+    });
+    if (k === "delete") {
+      if (!confirm(`Delete ${word(picked.length)}? This cannot be undone.`)) return;
+      await q(sb.from("invoices").delete().in("id", ids)); toast(`${word(picked.length)} deleted`); route();
+    }
+  }
+
+  // ---- events ----
+  const pp = document.getElementById("pb-period");
+  if (pp) pp.onchange = e => { period = e.target.value; drawBoard(); };
+  const pbs = document.getElementById("pb-seg");
+  if (pbs) pbs.onclick = e => { const b = e.target.closest("[data-b]"); if (b) { boardFilter = b.dataset.b; drawBoard(); } };
   document.getElementById("p-seg").onclick = e => { const b = e.target.closest("[data-f]"); if (b) { filter = b.dataset.f; draw(); } };
   document.getElementById("p-q").oninput = e => { term = e.target.value; draw(); };
-  bulk.description.oninput = preview;
+  list.onchange = e => { const c = e.target.closest("[data-sel]"); if (!c) return; c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); draw(); };
+  v.addEventListener("click", e => {
+    if (e.target.closest("#sel-toggle")) { selecting = !selecting; if (!selecting) sel.clear(); draw(); }
+    if (e.target.closest("#sel-all")) { const all = shown.every(x => sel.has(x.id)); shown.forEach(x => all ? sel.delete(x.id) : sel.add(x.id)); draw(); }
+  });
   list.onclick = guard(async e => {
-    const m = e.target.closest("[data-mail]");
-    if (m) { // the mail app opens; record that it was sent
-      const i = invs.find(x => x.id === m.dataset.mail);
-      const row = await q(sb.from("invoices").update({ emailed_at: new Date().toISOString() }).eq("id", i.id).select("emailed_at").single());
-      i.emailed_at = row.emailed_at; setTimeout(draw, 300); return;
+    const m = e.target.closest("[data-email]");
+    if (m) {
+      const i = invs.find(x => x.id === m.dataset.email);
+      m.disabled = true; m.textContent = "Sending…";
+      const r = await emailInvoices([i.id]);
+      if (r.error && payerOf(i).email && confirm(`Couldn't send through KyuConnect (${r.error}). Open it in your mail app instead?`)) {
+        location.href = invoiceMailto(i, payerOf(i));
+        await q(sb.from("invoices").update({ emailed_at: new Date().toISOString(), draft: false }).eq("id", i.id));
+        return setTimeout(route, 400);
+      }
+      if (reportSend(r)) route(); else { m.disabled = false; m.textContent = "Email"; }
+      return;
     }
     const pb = e.target.closest("[data-paid]"); if (!pb) return;
     const i = invs.find(x => x.id === pb.dataset.paid);
     const method = prompt(`Mark ${invNo(i)} (${money(i.amount)}) as paid today.\nHow was it paid? (${METHODS.join(", ")})`, METHODS[0]);
     if (method === null) return;
     await q(sb.from("invoices").update({ paid_on: todayIso(), method: nullIfEmpty(method) }).eq("id", i.id));
-    i.paid_on = todayIso(); i.method = nullIfEmpty(method); toast("Marked as paid"); draw();
+    i.paid_on = todayIso(); i.method = nullIfEmpty(method); toast("Marked as paid"); draw(); drawBoard();
   });
-  list.onchange = e => { const c = e.target.closest("[data-sel]"); if (!c) return; c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); draw(); };
-  v.addEventListener("click", e => {
-    if (e.target.closest("#sel-toggle")) { selecting = !selecting; if (!selecting) sel.clear(); draw(); }
-    if (e.target.closest("#sel-all")) { const all = shown.every(x => sel.has(x.id)); shown.forEach(x => all ? sel.delete(x.id) : sel.add(x.id)); draw(); }
+  const su = document.getElementById("send-unsent");
+  if (su) su.onclick = guard(async () => {
+    if (!confirm(`Email ${unsent.length} invoice${unsent.length > 1 ? "s" : ""} that haven't been sent yet?`)) return;
+    if (reportSend(await emailInvoices(unsent.map(i => i.id)))) route();
   });
-  async function bulkInvoices(k) {
-    if (k === "clear") { sel.clear(); return draw(); }
-    const picked = invs.filter(i => sel.has(i.id)), unpaid = picked.filter(i => !i.paid_on), ids = picked.map(i => i.id);
-    const word = n => `${n} invoice${n === 1 ? "" : "s"}`;
-    if (k === "paid") {
-      if (!unpaid.length) { toast("Those are already paid", true); return; }
-      return sheet(`Mark ${word(unpaid.length)} as paid`, `<p class="note" style="margin-top:0">Total ${money(sum(unpaid))}${unpaid.length < picked.length ? `. ${picked.length - unpaid.length} already paid are left as they are.` : ""}</p>
-        <div class="grid2"><label>Date paid<input type="date" name="paid_on" required value="${todayIso()}"></label>
-        <label>Method<select name="method">${METHODS.map(m => `<option>${m}</option>`).join("")}</select></label></div>`, async f => {
-        await q(sb.from("invoices").update({ paid_on: f.paid_on.value, method: f.method.value }).in("id", unpaid.map(i => i.id)));
-        toast(`${word(unpaid.length)} marked as paid`); route();
-      }, "Mark paid");
+  const ds = document.getElementById("drafts-send");
+  if (ds) ds.onclick = guard(async () => {
+    if (!confirm(`Send all ${drafts.length} draft invoices (${money(sum(drafts))})?`)) return;
+    const r = await emailInvoices(drafts.map(i => i.id));
+    if (r.error) { reportSend(r); return; }
+    const notSent = drafts.filter(i => r.skipped?.some(x => x.id === i.id)).map(i => i.id);
+    if (notSent.length) await q(sb.from("invoices").update({ draft: false }).in("id", notSent));   // no email: still make them real invoices
+    reportSend(r); route();
+  });
+  const dv = document.getElementById("drafts-view");
+  if (dv) dv.onclick = () => { filter = "draft"; draw(); document.getElementById("p-seg").scrollIntoView({ behavior: "smooth" }); };
+  drawBoard(); draw();
+}
+
+/* ---------- create invoices: month, school term, weeks or classes ---------- */
+const DAYMS = 864e5;
+const dIso = d => iso(d);
+const dateOf = s => new Date(s + "T00:00:00");
+const shortDate = d => dateOf(d).toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+const inRanges = (d, ranges) => ranges.some(r => d >= r.starts && d <= r.ends);
+
+async function viewBill() {
+  const v = loading();
+  const [students, families, plans, classes, terms, schoolHols, pubHols, existing] = await Promise.all([
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,plan_id,family_id,autopay,hold_from,hold_until").eq("active", true).order("first_name").order("id")),
+    q(sb.from("families").select("id,name,payer_name,payer_email,plan_id,autopay")),
+    loadPlans(),
+    q(sb.from("classes").select("*").eq("active", true)),
+    q(sb.from("school_terms").select("*").order("starts")),
+    q(sb.from("school_holidays").select("*").order("starts")),
+    q(sb.from("public_holidays").select("*").order("day")),
+    fetchAll(() => sb.from("invoices").select("id,period_key,student_id,family_id").not("period_key", "is", null).order("id"))
+  ]);
+  classes.sort((a, b) => a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
+  const allStudents = students;
+  const P = new Map(plans.map(p => [p.id, p])), fee = ctx.school.default_fee;
+  const famById = new Map(families.map(f => [f.id, f]));
+  const prefill = billPrefill; billPrefill = null;
+  const now = todayIso(), thisMonth = now.slice(0, 7);
+  const st = { type: "month", month: thisMonth, state: ctx.school.state || "NSW", termKey: "", withHols: false,
+    wStart: now, wCount: 4, from: now, to: addDays(now, 27), classIds: classes.map(c => c.id), skipSchool: true, skipPublic: true,
+    amountMode: "same", amount: fee ?? "", group: true };
+  const futureTerms = s => terms.filter(t => t.state === s && t.ends >= now);
+  st.termKey = (futureTerms(st.state)[0] && `${st.state}-${futureTerms(st.state)[0].year}-T${futureTerms(st.state)[0].term}`) || "";
+  const manual = new Map();          // amounts the dojo typed per row
+  const picked = new Set();          // payer keys ticked
+  let firstDraw = true;
+
+  // Works out the period: key, label, start, end, and units (weeks or classes) for price × units.
+  function period() {
+    if (st.type === "month") {
+      const [y, m] = st.month.split("-").map(Number), start = `${st.month}-01`, end = dIso(new Date(y, m, 0));
+      return { key: st.month, label: dateOf(start).toLocaleDateString("en-AU", { month: "long", year: "numeric" }), start, end, unit: null, note: "" };
     }
-    if (k === "due") return sheet(`Change due date for ${word(picked.length)}`, `<label>New due date<input type="date" name="due_on" required value="${addDays(todayIso(), 7)}"></label>`, async f => {
-      await q(sb.from("invoices").update({ due_on: f.due_on.value }).in("id", ids));
-      toast("Due dates updated"); route();
-    });
-    if (k === "remind") {
-      const emails = [...new Set(unpaid.map(i => payerOf(i).email).filter(Boolean))];
-      if (!emails.length) { toast("No emails on file for the unpaid ones selected", true); return; }
-      return sheet(`Payment reminder to ${emails.length} ${emails.length === 1 ? "person" : "people"}`, `<p class="note" style="margin-top:0">Opens your mail app with everyone in BCC. For each person's exact amount, use the Email button on their invoice instead.</p>
-        <label>Subject<input name="subject" required value="${esc("Payment reminder – " + ctx.school.name)}"></label>
-        <label>Message<textarea name="body" rows="7">${esc(`Hi,
-
-This is a friendly reminder that you have an unpaid invoice with ${ctx.school.name}.${ctx.school.payment_details ? `
-
-How to pay:
-${ctx.school.payment_details}` : ""}
-
-If you've already paid, thank you, and please ignore this email.
-
-${ctx.school.name}`)}</textarea></label>`, async f => {
-        location.href = `mailto:?bcc=${emails.map(encodeURIComponent).join(",")}&subject=${encodeURIComponent(f.subject.value)}&body=${encodeURIComponent(f.body.value.replace(/\n/g, "\r\n"))}`;
-      }, "Open in mail app");
+    if (st.type === "term") {
+      const t = terms.find(x => `${x.state}-${x.year}-T${x.term}` === st.termKey);
+      if (!t) return null;
+      let end = t.ends, note = `${shortDate(t.starts)} – ${shortDate(t.ends)} ${t.year}, ${Math.ceil(((dateOf(t.ends) - dateOf(t.starts)) / DAYMS + 1) / 7)} weeks`;
+      if (st.withHols) { const h = schoolHols.find(x => x.state === t.state && x.starts > t.ends && x.starts <= addDays(t.ends, 10)); if (h) { end = h.ends; note += ` + ${h.name.toLowerCase()} to ${shortDate(h.ends)}`; } }
+      return { key: st.termKey, label: `Term ${t.term} ${t.year}`, start: t.starts, end, unit: null, note };
     }
-    if (k === "delete") {
-      if (!confirm(`Delete ${word(picked.length)}? This cannot be undone.`)) return;
-      await q(sb.from("invoices").delete().in("id", ids));
-      toast(`${word(picked.length)} deleted`); route();
+    const sh = schoolHols.filter(h => h.state === st.state), ph = pubHols.filter(h => h.state === st.state).map(h => h.day);
+    if (st.type === "weeks") {
+      let monday = dateOf(st.wStart); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+      let n = 0, skipped = 0, first = null, last = null, guardN = 0;
+      while (n < Math.max(1, Number(st.wCount) || 1) && guardN++ < 104) {
+        const mon = dIso(monday);
+        if (st.skipSchool && inRanges(mon, sh)) skipped++;
+        else { n++; first = first || mon; last = mon; }
+        monday.setDate(monday.getDate() + 7);
+      }
+      const end = addDays(last, 6);
+      return { key: `${first}_${end}`, label: `${n} weeks from ${shortDate(first)}`, start: first, end, unit: { n, name: "week" },
+        note: `${shortDate(first)} – ${shortDate(end)}${skipped ? `, skipping ${skipped} school holiday week${skipped > 1 ? "s" : ""}` : ""}` };
     }
+    // classes
+    if (!st.from || !st.to || st.to < st.from) return null;
+    const chosen = classes.filter(c => st.classIds.includes(c.id));
+    let n = 0, sk = 0, pk = 0;
+    for (let d = dateOf(st.from); dIso(d) <= st.to; d.setDate(d.getDate() + 1)) {
+      const ds = dIso(d), cnt = chosen.filter(c => c.weekday === d.getDay()).length;
+      if (!cnt) continue;
+      if (st.skipSchool && inRanges(ds, sh)) { sk += cnt; continue; }
+      if (st.skipPublic && ph.includes(ds)) { pk += cnt; continue; }
+      n += cnt;
+    }
+    return { key: `${st.from}_${st.to}_c`, label: `${n} classes ${shortDate(st.from)} – ${shortDate(st.to)}`, start: st.from, end: st.to, unit: { n, name: "class" },
+      note: `${n} class${n === 1 ? "" : "es"}${sk ? `, skipping ${sk} in school holidays` : ""}${pk ? `, ${pk} on public holidays` : ""}` };
   }
-  bulk.onsubmit = guard(async e => {
-    e.preventDefault();
-    const r = plan();
-    if (!r.todo.length) { toast("Nobody to bill", true); return; }
-    if (!confirm(`Create ${r.todo.length} invoices totalling ${money(sum(r.todo))}?`)) return;
-    await q(sb.from("invoices").insert(r.todo.map(p => ({ student_id: p.student_id, family_id: p.family_id, description: p.description, amount: p.amount, due_on: bulk.due_on.value }))));
-    toast(`${r.todo.length} invoices created. Use "Not emailed" to send them.`); route();
+
+  // Who gets an invoice: families (if grouping) and students.
+  function payers(per) {
+    const students = allStudents.filter(s => !onHold(s, per?.start || now));
+    const billed = new Set(existing.filter(x => per && x.period_key === per.key).flatMap(x => [x.student_id, x.family_id]).filter(Boolean));
+    const out = [];
+    const each = s => {
+      if (st.amountMode === "plan") return s.plan_id && P.has(s.plan_id) ? Number(P.get(s.plan_id).amount) : (fee == null ? null : Number(fee));
+      const a = st.amount === "" ? null : Number(st.amount);
+      return a == null ? null : (per?.unit ? a * per.unit.n : a);
+    };
+    const grouped = new Set();
+    if (st.group) for (const f of families) {
+      const kids = students.filter(s => s.family_id === f.id); if (!kids.length) continue;
+      kids.forEach(k => grouped.add(k.id));
+      const fp = st.amountMode === "plan" && f.plan_id && P.has(f.plan_id) ? Number(P.get(f.plan_id).amount) : null;
+      const parts = kids.map(each);
+      out.push({ key: "f_" + f.id, family_id: f.id, student_id: null, name: f.name, kids, email: f.payer_email,
+        auto: fp ?? (parts.some(x => x == null) ? null : parts.reduce((a, b) => a + b, 0)), billed: billed.has(f.id) || kids.some(k => billed.has(k.id)), autopay: f.autopay === "active" });
+    }
+    for (const s of students.filter(s => !grouped.has(s.id))) {
+      const f = s.family_id && famById.get(s.family_id);
+      out.push({ key: "s_" + s.id, family_id: null, student_id: s.id, name: fullName(s), kids: [s], email: s.email || f?.payer_email,
+        auto: each(s), billed: billed.has(s.id), autopay: s.autopay === "active" });
+    }
+    return out;
+  }
+
+  v.innerHTML = `<a class="link" href="#/payments" style="margin-top:0">‹ Payments</a>${head("h2", "Create invoices", "bill", "")}
+    <div class="card"><h3 style="margin-top:0">1. Billing period</h3>
+      <div class="seg" id="b-type" role="group" aria-label="Bill for">${[["month","Month"],["term","School term"],["weeks","Weeks"],["classes","Classes"]].map(([k,l]) => `<button type="button" data-t="${k}">${l}</button>`).join("")}</div>
+      <div id="b-period"></div><p class="stat" id="b-note"></p></div>
+    <div class="card"><h3 style="margin-top:0">2. Amount</h3><div id="b-amount"></div></div>
+    <div class="card"><h3 style="margin-top:0">3. Who to invoice</h3>
+      <label class="inline-check"><input type="checkbox" id="b-group" checked>Bill brothers and sisters together (one invoice per family, sent to the parent)</label>
+      <p class="stat" id="b-sel"></p><div id="b-payers"></div></div>
+    <div class="card"><h3 style="margin-top:0">4. Details</h3>
+      <label>Description<input id="b-desc" maxlength="100"></label>
+      <label>Due date<input type="date" id="b-due"></label>
+      <p class="stat" id="b-total"></p>
+      <div class="actions"><button class="btn" id="b-go-email">Create and email</button><button class="btn ghost" id="b-go">Create without emailing</button></div></div>`;
+  const $ = id => document.getElementById(id);
+  let descTouched = false, dueTouched = false;
+
+  function drawPeriod() {
+    document.querySelectorAll("#b-type button").forEach(b => b.classList.toggle("on", b.dataset.t === st.type));
+    const stateSel = `<label>State<select data-k="state">${["NSW", "QLD"].map(x => opt(x, x === "NSW" ? "NSW (Eastern division)" : "Queensland", st.state)).join("")}</select></label>`;
+    const skip = (pub = true) => `<label class="inline-check"><input type="checkbox" data-k="skipSchool" ${st.skipSchool ? "checked" : ""}>Skip school holidays</label>
+      ${pub ? `<label class="inline-check"><input type="checkbox" data-k="skipPublic" ${st.skipPublic ? "checked" : ""}>Skip public holidays</label>` : ""}`;
+    $("b-period").innerHTML = {
+      month: `<label>Month<input type="month" data-k="month" value="${st.month}"></label>`,
+      term: `<div class="grid2">${stateSel}<label>Term<select data-k="termKey">${futureTerms(st.state).map(t => opt(`${t.state}-${t.year}-T${t.term}`, `Term ${t.term} ${t.year}`, st.termKey)).join("") || opt("", "No upcoming terms loaded")}</select></label></div>
+        <label class="inline-check"><input type="checkbox" data-k="withHols" ${st.withHols ? "checked" : ""}>Also cover the school holidays after this term</label>`,
+      weeks: `<div class="grid2"><label>Starting<input type="date" data-k="wStart" value="${st.wStart}"></label><label>Number of weeks<input type="number" min="1" max="52" data-k="wCount" value="${st.wCount}"></label></div>
+        <div class="grid2">${stateSel}<div style="align-self:end">${skip(false)}</div></div>`,
+      classes: `<div class="grid2"><label>From<input type="date" data-k="from" value="${st.from}"></label><label>To<input type="date" data-k="to" value="${st.to}"></label></div>
+        <p class="flabel">Which classes</p><div class="checks">${classes.map(c => `<label><input type="checkbox" data-class="${c.id}" ${st.classIds.includes(c.id) ? "checked" : ""}>${esc(classWhen(c))} ${esc(c.name)}</label>`).join("") || `<p class="muted">Add classes first.</p>`}</div>
+        ${stateSel}${skip(true)}`
+    }[st.type];
+  }
+  function drawAmount() {
+    const per = period(), unit = per?.unit?.name;
+    $("b-amount").innerHTML = unit
+      ? `<label>Price per ${unit} (per student)<input type="number" min="0" step="0.01" data-k="amount" value="${esc(st.amount)}" placeholder="e.g. ${unit === "week" ? "20" : "12"}"></label>`
+      : `<div class="checks"><label><input type="radio" name="am" data-am="same" ${st.amountMode === "same" ? "checked" : ""}>Same amount for every student</label>
+          <label><input type="radio" name="am" data-am="plan" ${st.amountMode === "plan" ? "checked" : ""}>Each student's plan amount (or the usual fee)</label></div>
+        ${st.amountMode === "same" ? `<label>Amount per student<input type="number" min="0" step="0.01" data-k="amount" value="${esc(st.amount)}" placeholder="e.g. 39"></label>` : ""}`;
+  }
+  function drawRest() {
+    const per = period(), ps = payers(per);
+    const held = per ? allStudents.filter(s => onHold(s, per.start)).length : 0;
+    $("b-note").textContent = (per ? per.note || per.label : "Choose a valid period.") + (held ? ` · ${held} on hold left out` : "");
+    if (firstDraw) {
+      ps.forEach(p => { if (!p.billed && !p.autopay && (!prefill || p.kids.some(k => prefill.studentIds.includes(k.id)))) picked.add(p.key); });
+      firstDraw = false;
+    }
+    if (!descTouched && per) $("b-desc").value = `${st.type === "classes" || st.type === "weeks" ? "Training fees" : "Membership fee"} – ${per.label}`;
+    if (!dueTouched && per) $("b-due").value = per.start > now ? per.start : addDays(now, 14);
+    const amt = p => manual.has(p.key) ? manual.get(p.key) : p.auto;
+    $("b-payers").innerHTML = ps.map(p => `<label class="payer ${picked.has(p.key) ? "on" : ""}"><input type="checkbox" data-pk="${p.key}" ${picked.has(p.key) ? "checked" : ""}>
+        <span class="payer-name"><strong>${esc(p.name)}</strong>${p.family_id ? `<span class="sub">${esc(p.kids.map(k => k.first_name).join(", "))}</span>` : ""}
+        ${p.billed ? `<span class="tag ok">Already invoiced</span>` : ""}${p.autopay ? `<span class="tag">Autopay</span>` : ""}${p.email ? "" : `<span class="tag off">No email</span>`}</span>
+        <input type="number" min="0" step="0.01" class="payer-amt" data-amt="${p.key}" value="${amt(p) == null ? "" : Number(amt(p)).toFixed(2)}" aria-label="Amount for ${esc(p.name)}" placeholder="0.00"></label>`).join("") || `<p class="muted">No active students.</p>`;
+    const chosen = ps.filter(p => picked.has(p.key));
+    const total = chosen.reduce((t, p) => t + (Number(amt(p)) || 0), 0), missing = chosen.filter(p => !(Number(amt(p)) > 0)).length;
+    $("b-sel").innerHTML = `<button type="button" class="linkbtn" id="b-all">${chosen.length === ps.length ? "Untick everyone" : "Tick everyone"}</button> · <b>${chosen.length}</b> of ${ps.length} ticked`;
+    $("b-total").innerHTML = `<b>${chosen.length}</b> invoice${chosen.length === 1 ? "" : "s"} totalling <b>${money(total)}</b>${missing ? ` · <span style="color:var(--warn)">${missing} without an amount will be skipped</span>` : ""}`;
+    return { per, ps, chosen, amt };
+  }
+  const redraw = (full = true) => { if (full) { drawPeriod(); drawAmount(); } drawRest(); };
+
+  $("b-type").onclick = e => { const b = e.target.closest("[data-t]"); if (!b) return; st.type = b.dataset.t; manual.clear(); redraw(); };
+  v.addEventListener("change", e => {
+    const k = e.target.dataset.k;
+    if (k) { st[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+      if (k === "state") { const ft = futureTerms(st.state)[0]; st.termKey = ft ? `${ft.state}-${ft.year}-T${ft.term}` : ""; }
+      manual.clear(); return redraw(k === "state" || k === "termKey" ? true : k !== "amount"); }
+    if (e.target.dataset.class) { const id = e.target.dataset.class; st.classIds = e.target.checked ? [...st.classIds, id] : st.classIds.filter(x => x !== id); manual.clear(); return redraw(false); }
+    if (e.target.dataset.am) { st.amountMode = e.target.dataset.am; manual.clear(); drawAmount(); return drawRest(); }
+    if (e.target.dataset.pk) { e.target.checked ? picked.add(e.target.dataset.pk) : picked.delete(e.target.dataset.pk); return drawRest(); }
+    if (e.target.id === "b-group") { st.group = e.target.checked; picked.clear(); firstDraw = true; manual.clear(); return drawRest(); }
   });
-  draw(); preview();
+  v.addEventListener("input", e => {
+    if (e.target.dataset.k === "amount") { st.amount = e.target.value; manual.clear(); return drawRest(); }
+    if (e.target.dataset.amt) { manual.set(e.target.dataset.amt, e.target.value === "" ? null : Number(e.target.value)); const pos = e.target.dataset.amt; drawRest(); const el = v.querySelector(`[data-amt="${pos}"]`); if (el) el.focus(); }
+    if (e.target.id === "b-desc") descTouched = true;
+    if (e.target.id === "b-due") dueTouched = true;
+  });
+  v.addEventListener("click", e => { if (e.target.closest("#b-all")) { const { ps, chosen } = drawRest(); if (chosen.length === ps.length) picked.clear(); else ps.forEach(p => picked.add(p.key)); drawRest(); } });
+
+  const create = guard(async sendNow => {
+    const { per, chosen, amt } = drawRest();
+    if (!per) { toast("Choose a valid billing period", true); return; }
+    const rows = chosen.filter(p => Number(amt(p)) > 0);
+    if (!rows.length) { toast("Tick at least one person with an amount", true); return; }
+    const desc = $("b-desc").value.trim() || per.label, due = $("b-due").value || addDays(now, 14);
+    if (!confirm(`Create ${rows.length} invoice${rows.length > 1 ? "s" : ""} totalling ${money(rows.reduce((t, p) => t + Number(amt(p)), 0))}${sendNow ? " and email them" : ""}?`)) return;
+    const made = await q(sb.from("invoices").insert(rows.map(p => ({ student_id: p.student_id, family_id: p.family_id,
+      description: p.family_id ? `${desc} (${p.kids.map(k => k.first_name).join(", ")})` : desc, amount: Number(amt(p)), due_on: due,
+      period_key: per.key, period_label: per.label, period_start: per.start, period_end: per.end }))).select("id"));
+    toast(`${made.length} invoice${made.length > 1 ? "s" : ""} created`);
+    if (sendNow) reportSend(await emailInvoices(made.map(x => x.id)));
+    location.hash = "#/payments";
+  });
+  $("b-go").onclick = () => create(false);
+  $("b-go-email").onclick = () => create(true);
+  redraw();
 }
 
 /* ---------- one invoice ---------- */
@@ -1986,12 +3030,12 @@ async function viewInvoice(id, payerKey) {
       <div class="paper-line total"><span>Total</span><strong>${money(i.amount)}</strong></div>
       ${i.notes ? `<p>${esc(i.notes)}</p>` : ""}
       ${i.paid_on ? `<p class="paid-stamp">PAID ${fmtDate(i.paid_on)}</p>`
-        : (school.payment_details ? `<p class="paper-label">How to pay</p><p style="white-space:pre-line">${esc(school.payment_details)}</p><p>Reference: <strong>${invNo(i)}</strong></p>` : "")}
+        : (payLines(school, i).lines.length ? `${payHtml(school, i)}<p>Reference: <strong>${invNo(i)}</strong></p>` : "")}
     </div>
     <div class="actions no-print" style="margin-bottom:6px">
-      ${p.email ? `<a class="btn" id="mail" href="${esc(invoiceMailto(i, p))}">${i.emailed_at ? "Email again" : "Email invoice"}</a>` : `<a class="btn ghost" href="${p.href}">Add an email to send</a>`}
+      ${p.email && !i.paid_on ? `<button class="btn" id="mail">${i.draft ? "Send invoice" : i.emailed_at ? "Email again" : "Email invoice"}</button><button class="btn ghost" id="mail-remind" ${i.emailed_at ? "" : "hidden"}>Send reminder</button>` : p.email ? "" : `<a class="btn ghost" href="${p.href}">Add an email to send</a>`}
       <button class="btn ghost" id="print">Print / save PDF</button></div>
-    <p class="note no-print">${i.emailed_at ? "Last emailed " + fmtDate(i.emailed_at) : "Not emailed yet"}. Emails open in your own mail app, ready to send.${i.stripe_invoice_id ? " Created by Stripe autopay." : ""}</p>
+    <p class="note no-print">${i.draft ? "Draft: not sent to the parent yet. " : ""}${i.emailed_at ? "Last emailed " + fmtDate(i.emailed_at) : "Not emailed yet"}${i.reminder_sent_at ? ", reminder sent " + fmtDate(i.reminder_sent_at) : ""}.${i.period_label ? " Billing period: " + esc(i.period_label) + "." : ""}${i.stripe_invoice_id ? " Created by Stripe autopay." : ""}</p>
     <div class="no-print">
     <h3>Payment</h3>
     <div class="card">${i.paid_on
@@ -2010,11 +3054,18 @@ async function viewInvoice(id, payerKey) {
     </div>`;
 
   document.getElementById("print").onclick = () => window.print();
-  const mail = document.getElementById("mail");
-  if (mail) mail.onclick = guard(async () => {
-    await q(sb.from("invoices").update({ emailed_at: new Date().toISOString() }).eq("id", id));
-    setTimeout(route, 400);
+  const mail = document.getElementById("mail"), remind = document.getElementById("mail-remind");
+  const sendOne = guard(async reminder => {
+    const r = await emailInvoices([id], reminder);
+    if (r.error && confirm(`Couldn't send through KyuConnect (${r.error}). Open it in your mail app instead?`)) {
+      location.href = invoiceMailto(i, p);
+      await q(sb.from("invoices").update({ emailed_at: new Date().toISOString(), draft: false }).eq("id", id));
+      return setTimeout(route, 400);
+    }
+    if (reportSend(r)) route();
   });
+  if (mail) mail.onclick = () => sendOne(false);
+  if (remind) remind.onclick = () => sendOne(true);
   const pf = document.getElementById("pf");
   if (pf) pf.onsubmit = guard(async e => {
     e.preventDefault();
@@ -2040,33 +3091,43 @@ async function viewInvoice(id, payerKey) {
 }
 
 /* ---------- settings ---------- */
-async function viewSettings() {
+async function viewSettings(id) {
   const v = loading(), school = ctx.school;
   const plans = await loadPlans();
   const base = location.origin + location.pathname;
   const signupUrl = `${base}#/signup/${school.id}`, trialUrl = `${base}#/trial/${school.id}`;
   const embed = `<iframe src="${trialUrl}" title="Book a free trial" style="width:100%;height:1100px;border:0"></iframe>`;
 
-  const SECTIONS = [["school", "School"], ["grading", "Grading"], ["invoices", "Invoices"], ["waiver", "Waiver"], ["plans", "Plans"], ["online", "Online forms"], ["backup", "Back up"], ["members", "Members page"], ["subscription", "Subscription"], ["account", "Account"]];
+  const owner = isOwner();
+  const SECTIONS = owner
+    ? [["school", "School"], ["grading", "Grading"], ["invoices", "Invoices"], ["paymethods", "Payment methods"], ["automation", "Automatic billing"], ["waiver", "Waiver"], ["plans", "Plans"],
+       ["online", "Online forms"], ["checkin", "Self check-in"], ["staff", "Staff logins"], ["backup", "Xero and backups"], ["members", "Members page"], ["subscription", "Subscription"], ["account", "Your login"], ["support", "Help and support"]]
+    : [["checkin", "Self check-in"], ["members", "Members page"], ["account", "Your login"], ["support", "Help and support"]];
+  const fy = (() => { const d = new Date(), y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return `${y}-07-01`; })();
+  const acc = school.accounting || {};
+  const sec = (k, title, help = "") => `<h3 id="set-${k}" class="sec hrow"><span>${title}</span>${helpBtn(help)}</h3>`;
   v.classList.add("wide");
   v.innerHTML = `<h2>Settings</h2><div class="settings-wrap">
     <nav class="toc" id="settings-toc" aria-label="Settings sections">${SECTIONS.map(([k, l]) => `<a href="#set-${k}" data-sec="${k}">${l}</a>`).join("")}</nav>
     <div class="settings-body">
-    <form id="sf" class="card"><h3 id="set-school" class="sec" style="margin-top:0">School</h3><label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
+    ${owner ? `<form id="sf" class="card"><h3 id="set-school" class="sec" style="margin-top:0">School</h3><label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
       <label>Belt ranks, one per line, lowest first<textarea name="belts" rows="7">${esc((school.belts || []).join("\n"))}</textarea></label>
       <h3 id="set-grading" class="sec">Grading readiness</h3>
       <div class="grid2"><label>Classes needed since last grading<input name="grading_min_classes" type="number" min="0" required value="${school.grading_min_classes ?? 30}"></label>
       <label>Months needed since last grading<input name="grading_min_months" type="number" min="0" required value="${school.grading_min_months ?? 3}"></label></div>
-      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label>
+      <label class="inline-check"><input type="checkbox" name="grading_need_syllabus" ${school.grading_need_syllabus ? "checked" : ""}>Students must also finish their syllabus to be "Ready" <a href="#/syllabus">Edit syllabus</a></label>
+      <div class="grid2"><label>Stripes between belts (0 = don't use stripes) ${helpBtn("stripes")}<input name="max_stripes" type="number" min="0" max="10" required value="${school.max_stripes ?? 4}"></label>
+      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label></div>
       <h3 id="set-invoices" class="sec">Invoices</h3>
       <label>Usual fee, for students without a plan<input name="default_fee" type="number" min="0" step="0.01" value="${school.default_fee ?? ""}" placeholder="e.g. 90"></label>
-      <label>How to pay (shown on every invoice: bank name, BSB, account, ABN if you have one)<textarea name="payment_details" rows="4" placeholder="Bank transfer to: Your Dojo Name&#10;BSB 000-000  Account 12345678">${esc(school.payment_details)}</textarea></label>
+      ${paymentSettingsHtml(school)}
+      ${automationSettingsHtml(school)}
       <h3 id="set-waiver" class="sec">Waiver</h3>
       <label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>
       <button class="btn" type="submit">Save settings</button></form>
 
     <h3 id="set-plans" class="sec">Plans</h3>
-    <div class="card"><p class="note" style="margin:0 0 10px">Give each student or family a plan so invoices fill in the right amount. Add a Stripe payment link to a plan to offer autopay.</p>
+    <div class="card"><p class="note" style="margin:0 0 10px">Give each student or family a plan so invoices fill in the right amount.${cfg.MEMBER_AUTOPAY ? " Add a Stripe payment link to a plan to offer autopay." : ""}</p>
       ${plans.map(p => `<details class="plan"><summary><strong>${esc(p.name)}</strong> ${money(p.amount)}${p.per_family ? ' <span class="tag">Whole family</span>' : ""}${p.stripe_link ? ' <span class="tag ok">Autopay</span>' : ""}</summary>
         <form data-plan="${p.id}" style="margin-top:10px">${planFields(p)}<div class="actions"><button class="btn small" type="submit">Save plan</button><button class="btn danger small" type="button" data-rmplan="${p.id}">Remove</button></div></form></details>`).join("") || `<p class="muted">No plans yet.</p>`}
       <details class="plan"><summary><strong>+ Add a plan</strong></summary><form data-plan="new" style="margin-top:10px">${planFields({})}<button class="btn small" type="submit">Add plan</button></form></details></div>
@@ -2076,23 +3137,82 @@ async function viewSettings() {
       <p><strong>Sign-up form with waiver</strong></p><p class="note">New members fill in their details and sign. Their student record (and family) is created and shows under People › New sign-ups.</p>
       <div class="actions" style="margin-bottom:16px"><button class="btn ghost small" data-copy="${esc(signupUrl)}">Copy link</button><a class="btn ghost small" href="${esc(signupUrl)}" target="_blank" rel="noopener">Open</a></div>
       <p><strong>Free trial booking form</strong></p><p class="note">Enquiries land in People › Leads. Link to it from your website's "Book a trial" button, or paste the code below into a page.</p>
-      <div class="actions"><button class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button></div></div>
+      <div class="actions"><button class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button></div></div>` : ""}
 
-    <h3 id="set-backup" class="sec">Back up your data</h3>
-    <div class="card"><p class="muted" style="margin-bottom:12px">Download spreadsheets you can open in Excel or Google Sheets. Do this regularly.</p>
-      <div class="actions"><button class="btn ghost" id="ex-s">Students</button><button class="btn ghost" id="ex-a">Attendance</button><button class="btn ghost" id="ex-p">Payments</button><button class="btn ghost" id="ex-l">Leads</button></div></div>
+    ${sec("checkin", "Self check-in", "kiosk")}
+    <div class="card">${desc("Let students check themselves in: a tablet at the door, or a QR code poster parents scan with their phone.")}
+      <div class="qr-wrap"><div id="qr-box" class="qr-box"></div>
+        <div><p><strong>QR code poster</strong></p><p class="note">Parents scan it, sign in to the members page and tap Check in. It works from 45 minutes before a class until 15 minutes after it.</p>
+        <div class="actions"><a class="btn ghost small" href="#/poster">Print poster</a><button class="btn ghost small" data-copy="${esc(appUrl() + "#/here")}">Copy link</button></div></div></div>
+      <p style="margin-top:14px"><strong>Tablet at the door</strong></p><p class="note">Open ${esc(APP)} on a tablet, sign in, and tap below. Students tap their own name.</p>
+      <a class="btn ghost small" href="#/kiosk">Start self check-in mode</a></div>
+
+    ${owner ? `${sec("staff", "Staff logins", "staff")}
+    <div class="card" id="staff-box">${desc("Give instructors their own login. They can't see payments or change settings.")}<p class="muted">Loading…</p></div>
+
+    ${sec("backup", "Xero and backups", "xero")}
+    <div class="card"><p><strong>Accounting export for Xero</strong></p>
+      <form id="xf"><div class="grid2"><label>From<input type="date" name="from" value="${fy}"></label><label>To<input type="date" name="to" value="${todayIso()}"></label></div>
+        <div class="grid2"><label>GST<select name="tax">${opt("none", "Not registered for GST", acc.tax || "none")}${opt("gst", "Registered: fees include GST", acc.tax)}</select></label>
+        <label>Sales account code<input name="account" maxlength="10" value="${esc(acc.account || "200")}"></label></div>
+        <div class="actions"><button class="btn ghost" type="submit" name="kind" value="invoices">Invoices for Xero</button><button class="btn ghost" type="button" id="x-pay">Payments received</button></div></form>
+      <p style="margin-top:16px"><strong>Back up your data</strong></p><p class="note" style="margin-bottom:12px">Spreadsheets you can open in Excel or Google Sheets. Do this regularly.</p>
+      <div class="actions"><button class="btn ghost" id="ex-s">Students</button><button class="btn ghost" id="ex-a">Attendance</button><button class="btn ghost" id="ex-p">Payments</button><button class="btn ghost" id="ex-l">Leads</button></div></div>` : ""}
+
     <h3 id="set-members" class="sec">Members page for parents</h3>
     <div class="card"><p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email or mobile. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
       <div class="actions"><button class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div></div>
-    <h3 id="set-subscription" class="sec">Subscription</h3>
-    <div class="card" id="subcard">${subscriptionSummary(school)}</div>
-    <h3 id="set-account" class="sec">Account</h3><p class="note" style="margin-top:0">Signed in as ${esc(ctx.email || "")}</p><button class="btn ghost" id="out">Sign out</button>
+    ${owner ? `<h3 id="set-subscription" class="sec">Subscription</h3>
+    <div class="card" id="subcard">${subscriptionSummary(school)}</div>` : ""}
+    ${sec("account", "Your login", "account")}
+    <div class="card"><p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
+      <form id="acc-email" class="bar" style="margin-top:10px"><input type="email" name="email" required placeholder="New email address" aria-label="New email address" style="margin-top:0"><button class="btn small" type="submit">Change email</button></form>
+      <form id="acc-pass" class="bar" style="margin-top:10px"><input type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="New password (8+ characters)" aria-label="New password" style="margin-top:0"><button class="btn small" type="submit">Change password</button></form>
+      <button class="btn ghost" id="out" style="margin-top:14px">Sign out</button></div>
+    <h3 id="set-support" class="sec">Help and support</h3>
+    <div class="card"><p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
+      <div class="actions"><a class="btn" id="support" href="#">Contact support</a>${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
+      <p class="note">${esc(SUPPORT)} · Build 9</p></div>
     </div></div>`;
   bindSettingsToc();
-  const subBtn = document.getElementById("sub-go"), portalBtn = document.getElementById("sub-portal");
-  if (subBtn) subBtn.onclick = guard(() => openBilling("checkout"));
+  const portalBtn = document.getElementById("sub-portal");
   if (portalBtn) portalBtn.onclick = guard(() => openBilling("portal"));
+  const cards = document.getElementById("plan-cards"), uline = document.getElementById("usage-line");
+  if (uline) loadUsage().then(u => {
+    if (!u) return;
+    uline.innerHTML = `<p class="stat">Active students: <b>${u.used}</b>${u.limit ? ` of ${u.limit}` : ""}${u.limit ? "" : school.subscription_status === "trialing" ? " (no limit during your trial)" : ""}</p>
+      ${u.limit ? `<span class="meter" aria-hidden="true"><span style="width:${Math.min(100, Math.round(u.used / u.limit * 100))}%"></span></span>` : ""}`;
+    if (cards) { cards.innerHTML = planCards(school, u); bindPlanCards(cards); }
+  });
+  if (id === "plans") setTimeout(() => document.getElementById("set-subscription")?.scrollIntoView({ behavior: "smooth" }), 300);
 
+  const qrBox = document.getElementById("qr-box");
+  if (qrBox) qrBox.innerHTML = window.KCQR ? window.KCQR(appUrl() + "#/here", 150) : `<p class="note">QR code unavailable</p>`;
+  document.getElementById("support").href = mailHref(SUPPORT, `${APP} support – ${school.name}`, [
+    "Hi,", "", "(Describe your question or what went wrong here.)", "", "", "----", `Dojo: ${school.name}`, `Login: ${ctx.email || ""}`,
+    `Role: ${ctx.role || "owner"}`, `App: build 9, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
+  document.getElementById("acc-email").onsubmit = guard(async e => {
+    e.preventDefault();
+    const email = e.target.email.value.trim();
+    const { error } = await sb.auth.updateUser({ email }, { emailRedirectTo: appUrl() + "#/settings" });
+    if (error) { toast(error.message, true); return; }
+    toast(`Check ${email} (and your current inbox) for a confirmation link. Your login changes once you tap it.`); e.target.reset();
+  });
+  document.getElementById("acc-pass").onsubmit = guard(async e => {
+    e.preventDefault();
+    const { error } = await sb.auth.updateUser({ password: e.target.password.value });
+    if (error) { toast(/reauth|recent/i.test(error.message) ? "For security, sign out and back in, then change your password." : error.message, true); return; }
+    toast("Password changed"); e.target.reset();
+  });
+  document.getElementById("out").onclick = () => sb.auth.signOut();
+  v.onclick = guard(async e => { const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy); });
+  if (!owner) return;
+  bindStaff();
+  document.getElementById("xf").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target;
+    await xeroExport(f, "invoices");
+  });
+  document.getElementById("x-pay").onclick = guard(() => xeroExport(document.getElementById("xf"), "payments"));
   document.getElementById("sf").onsubmit = guard(async e => {
     e.preventDefault(); const f = e.target;
     const belts = f.belts.value.split("\n").map(b => b.trim()).filter(Boolean);
@@ -2101,7 +3221,8 @@ async function viewSettings() {
       grading_min_classes: Number(f.grading_min_classes.value), grading_min_months: Number(f.grading_min_months.value),
       default_fee: f.default_fee.value === "" ? null : Number(f.default_fee.value),
       grading_fee: f.grading_fee.value === "" ? null : Number(f.grading_fee.value),
-      payment_details: nullIfEmpty(f.payment_details.value), waiver_text: f.waiver_text.value.trim() }).eq("id", school.id));
+      max_stripes: Math.min(10, Math.max(0, Number(f.max_stripes.value) || 0)), grading_need_syllabus: f.grading_need_syllabus.checked,
+      waiver_text: f.waiver_text.value.trim(), ...readPaymentSettings(f), ...readAutomationSettings(f) }).eq("id", school.id));
     ctx = null; toast("Settings saved"); route();
   });
   v.querySelectorAll("form[data-plan]").forEach(f => f.onsubmit = guard(async e => {
@@ -2122,7 +3243,6 @@ async function viewSettings() {
     await q(sb.from("families").update({ plan_id: null }).eq("plan_id", r.dataset.rmplan));
     toast("Plan removed"); route();
   });
-  document.getElementById("out").onclick = () => sb.auth.signOut();
   document.getElementById("ex-s").onclick = guard(async () => {
     const rows = await fetchAll(() => sb.from("students").select("*, families(name), plans(name)").order("first_name").order("id"));
     download("students.csv", ["first_name","last_name","email","phone","dob","joined","belt","stripes","family","plan","emergency_name","emergency_phone","active","notes"],
@@ -2150,6 +3270,168 @@ function planFields(p) {
     <label>Amount per invoice<input name="amount" type="number" min="0" step="0.01" required value="${p.amount ?? ""}"></label></div>
     <label><input type="checkbox" name="per_family" ${p.per_family ? "checked" : ""}>One price covers the whole family</label>
     ${cfg.MEMBER_AUTOPAY ? `<label>Stripe payment link for autopay (optional)<input name="stripe_link" type="url" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/…"></label>` : ""}`;
+}
+
+// Settings › Staff logins: the team, pending invitations, and inviting someone new.
+async function bindStaff() {
+  const box = document.getElementById("staff-box"); if (!box) return;
+  const [team, invites] = await Promise.all([q(sb.rpc("staff_list")), q(sb.from("staff_invites").select("*").is("accepted_at", null).order("created_at"))]);
+  const school = ctx.school.name;
+  const inviteMail = email => mailHref(email, `You're invited to ${school} on ${APP}`, ["Hi,", "",
+    `You've been invited to help run ${school} on ${APP}.`, "",
+    `1. Open ${appUrl()}#/join`, `2. Create your login using this email address: ${email}`, "3. Check your inbox and tap the link to confirm your email. You'll go straight in.", "",
+    "Thanks,", school].join("\r\n"));
+  const roleSel = (val, attr) => `<select ${attr} aria-label="Role">${opt("instructor", "Instructor", val)}${opt("owner", "Owner (everything)", val)}</select>`;
+  box.innerHTML = `${desc("Give instructors their own login. They can't see payments or change settings.")}
+    ${team.map(t => `<div class="hist staff-row"><span>${esc(t.email)}${t.is_me ? " <span class=\"muted\">(you)</span>" : ""}<span class="sub muted">${t.last_sign_in_at ? "Last signed in " + fmtDate(t.last_sign_in_at) : "Hasn't signed in yet"}</span></span>
+      <span class="staff-actions">${t.is_me ? `<span class="tag">${t.role === "owner" ? "Owner" : "Instructor"}</span>` : `${roleSel(t.role, `data-role="${t.user_id}"`)}<button type="button" class="btn ghost small" data-rmstaff="${t.user_id}">Remove</button>`}</span></div>`).join("")}
+    ${invites.map(i => `<div class="hist"><span>${esc(i.email)}<span class="sub muted">Invited ${fmtDate(i.created_at)} as ${i.role === "owner" ? "an owner" : "an instructor"}, not joined yet</span></span>
+      <span><a class="btn ghost small" href="${esc(inviteMail(i.email))}">Send invite</a><button type="button" class="btn ghost small" data-rminv="${i.id}">Cancel</button></span></div>`).join("")}
+    <form id="inv-f" style="margin-top:12px"><div class="grid2"><label>Their email<input type="email" name="email" required></label><label>Role${roleSel("instructor", 'name="role"')}</label></div>
+      <button class="btn small" type="submit">Invite</button></form>`;
+  box.querySelector("#inv-f").onsubmit = guard(async e => {
+    e.preventDefault();
+    const email = e.target.email.value.trim().toLowerCase();
+    const { error } = await sb.from("staff_invites").insert({ email, role: e.target.role.value });
+    if (error) { toast(/duplicate/i.test(error.message) ? "That email is already invited" : error.message, true); return; }
+    toast("Invited. Now tap Send invite to email them the steps."); bindStaff();
+  });
+  box.onchange = guard(async e => {
+    const r = e.target.closest("[data-role]"); if (!r) return;
+    await q(sb.from("staff").update({ role: r.value }).eq("user_id", r.dataset.role)); toast("Role updated");
+  });
+  box.onclick = guard(async e => {
+    const rs = e.target.closest("[data-rmstaff]");
+    if (rs) { if (!confirm("Remove this person's access to your dojo? Their login stays, but they can't see your dojo any more.")) return;
+      await q(sb.from("staff").delete().eq("user_id", rs.dataset.rmstaff)); toast("Access removed"); return bindStaff(); }
+    const ri = e.target.closest("[data-rminv]");
+    if (ri) { await q(sb.from("staff_invites").delete().eq("id", ri.dataset.rminv)); toast("Invitation cancelled"); bindStaff(); }
+  });
+}
+
+// Settings › Xero: invoices in Xero's sales invoice import format, or a list of payments received.
+async function xeroExport(f, kind) {
+  const from = f.from.value, to = f.to.value, tax = f.tax.value, account = f.account.value.trim() || "200";
+  if (!from || !to || to < from) { toast("Choose a date range", true); return; }
+  q(sb.from("schools").update({ accounting: { tax, account } }).eq("id", ctx.school.id)).then(() => { ctx.school.accounting = { tax, account }; }).catch(() => {});
+  const au = d => d ? d.slice(8, 10) + "/" + d.slice(5, 7) + "/" + d.slice(0, 4) : "";
+  const col = kind === "invoices" ? "issued_on" : "paid_on";
+  const rows = await fetchAll(() => sb.from("invoices").select(INV_SEL).eq("draft", false).gte(col, from).lte(col, to).order(col).order("number"));
+  const range = `${from}_to_${to}`;
+  if (kind === "invoices") {
+    const cols = ["*ContactName", "EmailAddress", "*InvoiceNumber", "Reference", "*InvoiceDate", "*DueDate", "*Description", "*Quantity", "*UnitAmount", "*AccountCode", "*TaxType", "Currency"];
+    download(`xero-invoices-${range}.csv`, cols, rows.map(i => { const p = payerOf(i); return {
+      "*ContactName": p.name || "Member", EmailAddress: p.email || "", "*InvoiceNumber": invNo(i), Reference: i.period_label || invNo(i),
+      "*InvoiceDate": au(i.issued_on), "*DueDate": au(i.due_on), "*Description": i.description, "*Quantity": "1", "*UnitAmount": Number(i.amount).toFixed(2),
+      "*AccountCode": account, "*TaxType": tax === "gst" ? "GST on Income" : "BAS Excluded", Currency: CURRENCY }; }));
+    toast(rows.length ? `${rows.length} invoice${rows.length > 1 ? "s" : ""} exported. In Xero: Sales › Invoices › Import.` : "No invoices in those dates", !rows.length);
+  } else {
+    download(`payments-received-${range}.csv`, ["Date", "Amount", "Payee", "Reference", "Description", "Method"], rows.map(i => ({
+      Date: au(i.paid_on), Amount: Number(i.amount).toFixed(2), Payee: payerOf(i).name, Reference: invNo(i), Description: i.description, Method: i.method || "" })));
+    toast(rows.length ? `${rows.length} payment${rows.length > 1 ? "s" : ""} exported` : "No payments in those dates", !rows.length);
+  }
+}
+
+/* ---------- self check-in: tablet at the door, and the QR poster ---------- */
+async function viewKiosk() {
+  root.innerHTML = `<div class="kiosk"><p class="muted">Loading…</p></div>`;
+  const today = todayIso(), dow = new Date().getDay();
+  const [classes, students, stats, nowc] = await Promise.all([
+    q(sb.from("classes").select("*").eq("active", true)),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,dob").eq("active", true).order("first_name").order("id")),
+    loadStats(),
+    sb.rpc("kc_class_now", { p_school: ctx.school.id }).then(r => (r.data && r.data.id ? r.data : null))
+  ]);
+  const todays = classes.filter(c => c.weekday === dow).sort((a, b) => a.start_time.localeCompare(b.start_time));
+  let cls = nowc || todays.find(c => mins(c.start_time) + 120 >= new Date().getHours() * 60 + new Date().getMinutes()) || todays[0] || null;
+  let pin = null, search = "";
+  try { pin = sessionStorage.getItem("kiosk-pin"); } catch { /* ignore */ }
+  const present = new Set(), regular = new Map(), total = new Map(students.map(s => [s.id, stats.get(s.id)?.total_classes || 0]));
+  const box = root.firstElementChild;
+  async function loadAtt() {
+    present.clear(); regular.clear();
+    if (!cls) return;
+    const [rows, recent] = await Promise.all([
+      q(sb.from("attendance").select("student_id").eq("class_id", cls.id).eq("class_date", today)),
+      fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", cls.id).gte("class_date", addDays(today, -56)).order("class_date"))]);
+    rows.forEach(r => present.add(r.student_id)); recent.forEach(r => regular.set(r.student_id, (regular.get(r.student_id) || 0) + 1));
+  }
+  const overlay = html => { const o = document.createElement("div"); o.className = "k-over"; o.innerHTML = `<div class="k-card">${html}</div>`; box.appendChild(o); return o; };
+  function draw() {
+    const t = search.trim().toLowerCase();
+    let rows = students.filter(s => !t || fullName(s).toLowerCase().includes(t));
+    if (!t) rows = rows.sort((a, b) => (regular.get(b.id) || 0) - (regular.get(a.id) || 0) || fullName(a).localeCompare(fullName(b)));
+    document.getElementById("k-grid").innerHTML = rows.slice(0, t ? 60 : 40).map(s => `<button type="button" class="k-tile ${present.has(s.id) ? "on" : ""}" data-k="${s.id}">
+      <strong>${esc(s.first_name)}</strong><span>${esc(s.last_name || "")}</span>${present.has(s.id) ? `<em>✓ Checked in</em>` : ""}</button>`).join("")
+      || `<p class="muted">No one called "${esc(search)}". Ask your instructor.</p>`;
+    document.getElementById("k-count").textContent = `${present.size} checked in`;
+  }
+  function screen() {
+    box.innerHTML = `<header class="k-top"><div><strong>${esc(ctx.school.name)}</strong>
+        ${todays.length ? `<select id="k-class" aria-label="Class">${todays.map(c => opt(c.id, `${fmtTime(c.start_time)} ${c.name}`, cls?.id)).join("")}</select>` : ""}</div>
+        <span id="k-count" class="pill"></span><button type="button" class="btn ghost small" id="k-exit">Exit</button></header>
+      ${cls ? `<h1 class="k-h">Tap your name to check in</h1>
+        <input type="search" id="k-q" class="k-search" placeholder="Start typing your name" autocomplete="off" aria-label="Your name">
+        <div class="k-grid" id="k-grid"></div>` : `<div class="empty"><h2>No classes today</h2><p>Self check-in works on days you have a class.</p></div>`}`;
+    const kc = document.getElementById("k-class");
+    if (kc) kc.onchange = guard(async e => { cls = classes.find(c => c.id === e.target.value); await loadAtt(); draw(); });
+    const kq = document.getElementById("k-q");
+    if (kq) kq.oninput = e => { search = e.target.value; draw(); };
+    document.getElementById("k-exit").onclick = () => {
+      if (!pin) { location.hash = "#/checkin"; return; }
+      const o = overlay(`<h2>Enter the PIN to exit</h2><input type="password" inputmode="numeric" maxlength="8" id="k-pin" class="k-search" aria-label="PIN"><div class="actions"><button class="btn" id="k-pin-go">Exit</button><button class="btn ghost" id="k-pin-no">Cancel</button></div><p class="form-msg" id="k-pin-msg"></p>`);
+      const go = () => { if (document.getElementById("k-pin").value === pin) { o.remove(); location.hash = "#/checkin"; } else document.getElementById("k-pin-msg").textContent = "That's not the PIN."; };
+      document.getElementById("k-pin-go").onclick = go;
+      document.getElementById("k-pin").onkeydown = e => { if (e.key === "Enter") go(); };
+      document.getElementById("k-pin-no").onclick = () => o.remove();
+      setTimeout(() => document.getElementById("k-pin").focus(), 50);
+    };
+    const grid = document.getElementById("k-grid");
+    if (grid) grid.onclick = e => {
+      const b = e.target.closest("[data-k]"); if (!b) return;
+      const s = students.find(x => x.id === b.dataset.k);
+      if (present.has(s.id)) { const o = overlay(`<h2>${esc(s.first_name)}, you're already checked in ✓</h2>`); setTimeout(() => o.remove(), 1800); return; }
+      const o = overlay(`<p class="muted">${esc(cls.name)} · ${fmtTime(cls.start_time)}</p><h2>Are you ${esc(fullName(s))}?</h2>
+        <div class="actions k-yes"><button class="btn" id="k-yes">Yes, check me in</button><button class="btn ghost" id="k-no">No</button></div>`);
+      document.getElementById("k-no").onclick = () => o.remove();
+      document.getElementById("k-yes").onclick = guard(async () => {
+        document.getElementById("k-yes").disabled = true;
+        await q(sb.from("attendance").upsert({ student_id: s.id, class_id: cls.id, class_date: today }, { onConflict: "student_id,class_id,class_date", ignoreDuplicates: true }));
+        present.add(s.id); total.set(s.id, (total.get(s.id) || 0) + 1);
+        const n = total.get(s.id);
+        o.querySelector(".k-card").innerHTML = `<div class="k-done">✓</div><h2>Welcome, ${esc(s.first_name)}!</h2>
+          ${isBirthday(s.dob, today) ? `<p class="k-extra">🎂 Happy birthday!</p>` : ""}${MILESTONES.includes(n) ? `<p class="k-extra">🎉 That's your ${ordinal(n)} class!</p>` : ""}`;
+        search = ""; if (kq) kq.value = ""; draw();
+        setTimeout(() => o.remove(), MILESTONES.includes(n) || isBirthday(s.dob, today) ? 3500 : 2000);
+      });
+    };
+    draw();
+  }
+  await loadAtt();
+  if (pin === null) {
+    box.innerHTML = `<div class="auth"><h1>Self check-in</h1><p class="muted">Students will tap their own name. Set a PIN so only staff can leave this screen (optional).</p>
+      <form id="k-setup" style="margin-top:16px"><label>4-digit PIN<input name="pin" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="off" placeholder="e.g. 2580"></label>
+      <div class="actions"><button class="btn" type="submit">Start</button><a class="btn ghost" href="#/checkin">Cancel</a></div></form></div>`;
+    document.getElementById("k-setup").onsubmit = e => {
+      e.preventDefault(); pin = e.target.pin.value.trim();
+      try { sessionStorage.setItem("kiosk-pin", pin); } catch { /* ignore */ }
+      try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch { /* not supported */ }
+      screen();
+    };
+    return;
+  }
+  screen();
+}
+
+// A printable A4 poster with the QR code parents scan to check in.
+function viewPoster() {
+  const url = appUrl() + "#/here";
+  root.innerHTML = `<div class="cert-bar no-print"><a class="btn ghost small" href="#/settings">‹ Back</a><button class="btn small" id="p-print">Print</button></div>
+    <div class="poster"><p class="poster-school">${esc(ctx.school.name)}</p><h1>Check in here</h1>
+      <div class="poster-qr">${window.KCQR ? window.KCQR(url, 520) : ""}</div>
+      <ol><li>Scan with your phone's camera</li><li>Sign in as a parent (first time only)</li><li>Tap <b>Check in</b></li></ol>
+      <p class="poster-url">${esc(url.replace(/^https?:\/\//, ""))}</p></div>`;
+  document.getElementById("p-print").onclick = () => window.print();
 }
 
 function download(name, cols, rows) {

@@ -1,4 +1,4 @@
-# Launch guide: selling Dojo Tracker
+# Launch guide: selling KyuConnect
 
 Work through these in order. Steps 1 to 4 make the web app sellable. Step 5 puts it on Google Play.
 
@@ -30,23 +30,56 @@ Until this is set up, choosing Mobile shows "Text message sign-in isn't switched
 ## 1c. Remove the "Powered by Netlify" badge
 Netlify › your project › Project configuration › General › **Powered by Netlify badge** › turn it off › Save. No redeploy needed.
 
+## 1d. Emails, automatic billing, and the version 9 features
+KyuConnect sends emails itself (invoices, reminders, "we miss you" messages, birthday wishes, grading invitations and announcements), from "<Dojo name> via KyuConnect". Replies go to the dojo.
+
+1. **Upgrade the database.** Supabase › SQL Editor › New query › paste all of `upgrade.sql` › Run. It's safe to run again. It adds payment methods, billing periods, 2027 NSW and QLD terms and holidays, instructor logins, membership holds, the syllabus, grading days, announcements, self check-in and reports.
+2. **Resend API key.** In Resend, go to API Keys › Create API key with "Sending access" only, then copy it. In Supabase, go to Edge Functions › Secrets and add:
+   - `RESEND_API_KEY`: the key you just copied
+   - `FROM_EMAIL`: `hello@kyuconnect.com.au` (any address at your verified domain works; you don't need a real mailbox)
+   - `APP_URL`: `https://app.kyuconnect.com.au`
+   - `CRON_SECRET`: a long random password you make up (e.g. 40 letters and numbers). Keep a copy for step 5.
+3. **Function `send-email`.** Create a new function named exactly `send-email`, paste in `send-email.ts`, and Deploy. Leave **Verify JWT ON**.
+4. **Function `daily-billing`.** Create a new function named exactly `daily-billing`, paste in `daily-billing.ts`, and Deploy. Then open its Details and turn **Verify JWT OFF** (it checks your CRON_SECRET instead).
+5. **Schedule it daily.** In the SQL Editor, paste `automation.sql`, replace `PASTE_YOUR_CRON_SECRET` with the same secret as step 2, and Run. It runs every morning at 7 or 8 am Sydney time. It creates the month's or term's invoices for dojos that switched automatic billing on, emails them, and sends one reminder for overdue invoices.
+6. **Changing email addresses.** Supabase › Authentication › Emails › "Change email address" template: make sure it's switched on (it is by default). With "Secure email change" on, people confirm from both their old and new address.
+7. **Upload the files to GitHub** as usual, including the new `qr.js`. Don't upload over your own `config.js` unless you've copied your keys and price into it.
+8. **Test.** In the app:
+   - In Settings › Payment methods, tick Bank transfer and fill it in, then Save.
+   - In Payments › Create invoices, invoice yourself with your own email and press "Create and email". The email should arrive within a minute. If it doesn't, check Edge Functions › send-email › Logs.
+   - On Home, post an announcement with "Also email it" ticked, then open the members page as a parent to see it.
+   - In Settings › Staff logins, invite a second email address of yours, open the invite link in a private window and create the login. You should land in the dojo as an instructor without the Payments tab.
+
+**Every December:** next year's term and holiday dates need adding. Ask Claude for "the 20XX terms and holidays SQL for KyuConnect" and run it in the SQL Editor. Until then, the term choices in the app only go to the end of 2027.
+
 ## 2. Stripe (dojos paying you)
-1. Product catalogue > add a product, e.g. "Dojo Tracker", with a **recurring monthly price**. Copy the price ID (`price_...`).
-   Put the same price in `PRICE_TEXT` in `config.js`.
-2. Settings > Billing > **Customer portal**: turn it on, and allow customers to update payment methods, view invoices and cancel.
-3. **Supabase > Edge Functions** > Deploy a new function > Via editor:
+KyuConnect has three plans, priced by **active students** (archived and on-hold students don't count). Every plan has every feature and unlimited staff logins. Free trials and free (comped) dojos have no limit.
+
+| Plan | Students | Price |
+|---|---|---|
+| Starter | up to 50 | $29 a month |
+| Club | up to 150 | $49 a month |
+| Academy | unlimited | $79 a month |
+
+To change a limit, change it in three places: `kc_plan_limit` in `upgrade.sql` (run it again), `LIMITS` in `billing.ts`, and `PLANS` in `app.js`. To change only the prices shown, edit `PLANS` in `app.js` (and the prices in Stripe).
+
+1. **Stripe › Product catalogue**: add three products, **KyuConnect Starter**, **KyuConnect Club** and **KyuConnect Academy**, each with a **recurring monthly price** of $29, $49 and $79 (AUD). Copy each price ID (`price_...`).
+2. **Settings › Billing › Customer portal**: turn it on, and allow customers to update payment methods, view invoices and cancel. (Dojos switch plans inside KyuConnect, so you don't need to turn on plan switching in the portal.)
+3. **Supabase › Edge Functions** › Deploy a new function › Via editor:
    - `billing`: paste `billing.ts`. Leave **Verify JWT ON**.
    - `billing-webhook`: paste `billing-webhook.ts`. Turn **Verify JWT OFF**.
-4. **Stripe > Developers > Webhooks** > Add endpoint:
+   - If you already have these, open each one, replace all the code with the new file, and Deploy again.
+4. **Stripe › Developers › Webhooks** › Add endpoint:
    - URL: `https://YOUR-PROJECT.supabase.co/functions/v1/billing-webhook`
    - Events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`.
    - Copy the signing secret.
-5. **Supabase > Edge Functions > Secrets**: add
+5. **Supabase › Edge Functions › Secrets**: add
    - `STRIPE_SECRET_KEY`
-   - `STRIPE_PRICE_ID`
+   - `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_CLUB`, `STRIPE_PRICE_ACADEMY`: the three price IDs
    - `STRIPE_BILLING_WEBHOOK_SECRET`
+   - (Your old `STRIPE_PRICE_ID` can stay. Anyone already subscribed on it counts as Academy, with no limit.)
 
-Do all of this in Stripe **Test mode** first (card 4242 4242 4242 4242). Then repeat it with live keys, a live price and a live webhook.
+Do all of this in Stripe **Test mode** first (card 4242 4242 4242 4242). Then repeat it with live keys, live prices and a live webhook.
 
 ## 3. Netlify
 1. Domain management: add your custom domain (HTTPS is automatic).
@@ -93,6 +126,5 @@ Do all of this in Stripe **Test mode** first (card 4242 4242 4242 4242). Then re
 7. **No buying inside the app.** Never add prices, "Subscribe" buttons or links to your pricing page inside the Android app. Dojos subscribe on your website; Google allows the app to be login-only. The app already hides these when opened from the Play Store build.
 
 ## What's not built yet
-- **Several staff logins per dojo** (e.g. instructors). Each dojo currently has one owner login.
 - **Member autopay per dojo** (Stripe Connect). Invoices and manual payment tracking work now.
 - **iPhone App Store.** Apple doesn't accept web apps as-is; that needs a native wrapper. Meanwhile, iPhone users can use Safari › Share › Add to Home Screen.

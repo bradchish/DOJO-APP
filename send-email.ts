@@ -1,0 +1,189 @@
+// KyuConnect: sends the dojo's emails (Supabase Edge Function named "send-email")
+//
+// The app calls this to email invoices and reminders, messages to students or parents
+// (we miss you, birthdays, grading invitations) and announcements. Emails go through Resend,
+// from "<Dojo> via KyuConnect", and replies go to the dojo.
+// Leave "Verify JWT" ON for this function.
+//
+// Secrets (Supabase > Edge Functions > Secrets):
+//   RESEND_API_KEY   your Resend API key (re_...)
+//   FROM_EMAIL       optional, default hello@kyuconnect.com.au (any address on your verified domain)
+//   APP_URL          optional, default https://app.kyuconnect.com.au
+
+import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ---- shared: builds and sends emails through Resend (same code in send-email.ts and daily-billing.ts) ----
+const RESEND_KEY = Deno.env.get("RESEND_API_KEY") ?? "";
+const FROM_EMAIL = Deno.env.get("FROM_EMAIL") || "hello@kyuconnect.com.au";
+const APP_URL = (Deno.env.get("APP_URL") || "https://app.kyuconnect.com.au").replace(/\/$/, "");
+
+// deno-lint-ignore no-explicit-any
+type Row = any;
+const h = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+const money = (n: unknown) => new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(Number(n) || 0);
+const invNo = (i: Row) => "INV-" + String(i.number).padStart(4, "0");
+const fmtDate = (d: string) => new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" });
+
+// Who the invoice goes to: the family's paying parent, or the student.
+export function payerOf(i: Row): { name: string; first: string; email: string | null } {
+  if (i.families) { const n = i.families.payer_name || i.families.name || ""; return { name: n, first: n.trim().split(/\s+/)[0] || "there", email: i.families.payer_email || null }; }
+  if (i.students) return { name: `${i.students.first_name} ${i.students.last_name || ""}`.trim(), first: i.students.first_name, email: i.students.email || null };
+  return { name: "", first: "there", email: null };
+}
+
+// The ways this dojo accepts payment, as lines of text.
+export function payLines(school: Row, i: Row): { lines: string[]; link: string | null } {
+  const m = school.payment_methods || {}, out: string[] = [];
+  let link: string | null = null;
+  if (m.bank?.on) out.push(`Bank transfer: ${[m.bank.name, m.bank.bsb && "BSB " + m.bank.bsb, m.bank.account && "Account " + m.bank.account].filter(Boolean).join(", ")}`);
+  if (m.payid?.on) out.push(`PayID: ${m.payid.id}${m.payid.name ? " (" + m.payid.name + ")" : ""}`);
+  if (m.card?.on) out.push("Card or EFTPOS at the dojo");
+  if (m.cash?.on) out.push("Cash at the dojo");
+  if (m.link?.on && /^https:\/\//.test(m.link.url || "")) {
+    link = String(m.link.url).replace(/\{amount\}/g, Number(i.amount).toFixed(2)).replace(/\{invoice\}/g, invNo(i));
+    out.push(`${m.link.label || "Pay online"}: ${link}`);
+  }
+  if (m.notes) out.push(String(m.notes));
+  if (!out.length && school.payment_details) out.push(String(school.payment_details));
+  return { lines: out, link };
+}
+
+export function buildEmail(school: Row, i: Row, reminder: boolean) {
+  const p = payerOf(i), pay = payLines(school, i), no = invNo(i);
+  const subject = reminder ? `Reminder: invoice ${no} from ${school.name} is due` : `Invoice ${no} from ${school.name}`;
+  const intro = reminder
+    ? `This is a friendly reminder that invoice ${no} from ${school.name} was due on ${fmtDate(i.due_on)}. If you've already paid, thank you, and please ignore this email.`
+    : `Here is your invoice from ${school.name}.`;
+  const text = [`Hi ${p.first},`, "", intro, "", `Invoice: ${no}`, `For: ${i.description}`, `Amount: ${money(i.amount)}`, `Due: ${fmtDate(i.due_on)}`,
+    ...(i.notes ? [`Note: ${i.notes}`] : []), "", ...(pay.lines.length ? ["How to pay:", ...pay.lines, ""] : []),
+    `Please use ${no} as your payment reference.`, "", `You can also see your invoices online: ${APP_URL} (tap Parents).`, "", "Thank you,", school.name].join("\n");
+  const row = (k: string, v: string) => `<tr><td style="padding:6px 12px 6px 0;color:#6b7280">${k}</td><td style="padding:6px 0"><strong>${v}</strong></td></tr>`;
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#16181d">
+<div style="max-width:560px;margin:0 auto;padding:24px 16px"><div style="background:#fff;border-radius:12px;padding:24px">
+<p style="margin:0 0 4px;color:#6b7280;font-size:14px">${h(school.name)}</p>
+<h1 style="margin:0 0 16px;font-size:22px">${reminder ? "Payment reminder" : "Invoice " + h(no)}</h1>
+<p>Hi ${h(p.first)},</p><p>${h(intro)}</p>
+<table style="border-collapse:collapse;margin:12px 0 18px;font-size:15px">${row("Invoice", h(no))}${row("For", h(i.description))}${row("Amount", h(money(i.amount)))}${row("Due", h(fmtDate(i.due_on)))}</table>
+${i.notes ? `<p>${h(i.notes)}</p>` : ""}
+${pay.link ? `<p style="margin:18px 0"><a href="${h(pay.link)}" style="background:#e63946;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:700;display:inline-block">${h(school.payment_methods?.link?.label || "Pay online")}</a></p>` : ""}
+${pay.lines.length ? `<h2 style="font-size:16px;margin:18px 0 6px">How to pay</h2><p style="white-space:pre-line;margin:0">${pay.lines.map(h).join("<br>")}</p>` : ""}
+<p style="margin-top:14px">Please use <strong>${h(no)}</strong> as your payment reference.</p>
+<p style="color:#6b7280;font-size:14px">See your invoices any time at <a href="${h(APP_URL)}">${h(APP_URL.replace(/^https:\/\//, ""))}</a> (tap Parents). Questions? Just reply to this email.</p>
+</div><p style="text-align:center;color:#9ca3af;font-size:12px">Sent for ${h(school.name)} by KyuConnect</p></div></body></html>`;
+  return { to: p.email, subject, html, text };
+}
+
+// A plain message from the dojo (we miss you, grading invitation, announcement...).
+// {first} becomes the reader's first name; {student} the student(s) it's about ("you" when writing to the student).
+export function buildMessage(school: Row, r: { email: string; first_name: string | null; students: string | null; self?: boolean }, subject: string, text: string, title?: string) {
+  const fill = (s: string) => s.replace(/\{first\}/g, r.first_name || "there").replace(/\{student\}/g, r.self ? "you" : (r.students || ""));
+  const body = fill(text), subj = fill(subject).slice(0, 150);
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#16181d">
+<div style="max-width:560px;margin:0 auto;padding:24px 16px"><div style="background:#fff;border-radius:12px;padding:24px">
+<p style="margin:0 0 4px;color:#6b7280;font-size:14px">${h(school.name)}</p>
+${title ? `<h1 style="margin:0 0 16px;font-size:22px">${h(fill(title))}</h1>` : ""}
+<div style="white-space:pre-line;font-size:15px;line-height:1.5">${h(body)}</div>
+<p style="color:#6b7280;font-size:14px;margin-top:18px">See progress, invoices and notices at <a href="${h(APP_URL)}">${h(APP_URL.replace(/^https:\/\//, ""))}</a> (tap Parents). Questions? Just reply to this email.</p>
+</div><p style="text-align:center;color:#9ca3af;font-size:12px">Sent for ${h(school.name)} by KyuConnect</p></div></body></html>`;
+  return { to: r.email, subject: subj, html, text: body + `\n\n${APP_URL} (tap Parents)` };
+}
+
+// Sends up to 100 emails per request with Resend's batch API. Returns which invoice ids were sent.
+export async function sendAll(items: { id: string; email: ReturnType<typeof buildEmail>; school: Row; replyTo: string | null }[]) {
+  const sent: string[] = [], failed: string[] = [];
+  for (let k = 0; k < items.length; k += 100) {
+    const chunk = items.slice(k, k + 100);
+    const body = chunk.map(x => ({
+      from: `${String(x.school.name).replace(/[<>"\r\n]/g, "").slice(0, 60)} via KyuConnect <${FROM_EMAIL}>`,
+      to: [x.email.to], subject: x.email.subject, html: x.email.html, text: x.email.text,
+      ...(x.replyTo ? { reply_to: x.replyTo } : {}),
+    }));
+    const res = await fetch("https://api.resend.com/emails/batch", {
+      method: "POST", headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (res.ok) sent.push(...chunk.map(x => x.id));
+    else { console.error("Resend error", res.status, await res.text()); failed.push(...chunk.map(x => x.id)); }
+  }
+  return { sent, failed };
+}
+// ---- end shared ----
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return reply({ error: "Use POST" }, 405);
+  try {
+    if (!RESEND_KEY) return reply({ error: "Email sending isn't set up yet (RESEND_API_KEY missing)" }, 500);
+    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data: { user }, error: uErr } = await admin.auth.getUser(token);
+    if (uErr || !user) return reply({ error: "Please sign in again" }, 401);
+    const { data: staff, error: sErr } = await admin.from("staff").select("role, schools(*)").eq("user_id", user.id).maybeSingle();
+    if (sErr) return reply({ error: "Database error: " + sErr.message }, 500);
+    const school = (staff as Row)?.schools;
+    if (!school) return reply({ error: "No dojo found for this account" }, 404);
+    const active = school.comped || ["active", "past_due"].includes(school.subscription_status) || (school.subscription_status === "trialing" && school.trial_ends >= new Date().toISOString().slice(0, 10));
+    if (!active) return reply({ error: "Your subscription isn't active" }, 402);
+
+    const body = await req.json().catch(() => ({}));
+    const replyTo = school.reply_email || user.email || null;
+    const ids_ = (v: unknown) => (Array.isArray(v) ? v : []).filter((x: unknown) => typeof x === "string" && UUID.test(x)).slice(0, 2000) as string[];
+
+    // ---- a message to some students (or their parents) ----
+    if (body.message) {
+      const subject = String(body.message.subject ?? "").trim().slice(0, 150), text = String(body.message.text ?? "").trim().slice(0, 5000);
+      const sids = ids_(body.student_ids);
+      if (!subject || !text) return reply({ error: "Write a subject and a message" }, 400);
+      if (!sids.length) return reply({ error: "Nobody chosen" }, 400);
+      const { data: rec, error: rErr } = await admin.rpc("kc_contacts", { p_school: school.id, p_ids: sids });
+      if (rErr) return reply({ error: "Database error: " + rErr.message }, 500);
+      const items = (rec ?? []).map((r: Row) => ({ id: r.email, email: buildMessage(school, r, subject, text), school, replyTo }));
+      const { sent, failed } = await sendAll(items);
+      if (sent.length && body.mark_contacted)
+        await admin.from("students").update({ last_contacted: new Date().toISOString().slice(0, 10) }).in("id", sids).eq("school_id", school.id);
+      return reply({ sent: sent.length, failed: failed.length, skipped: [] });
+    }
+
+    // ---- an announcement to everyone (or one class) ----
+    if (body.announcement_id) {
+      if (!UUID.test(String(body.announcement_id))) return reply({ error: "Unknown announcement" }, 400);
+      const { data: an } = await admin.from("announcements").select("*").eq("id", body.announcement_id).eq("school_id", school.id).maybeSingle();
+      if (!an) return reply({ error: "Announcement not found" }, 404);
+      const { data: rec, error: rErr } = await admin.rpc("kc_announcement_recipients", { p_id: an.id });
+      if (rErr) return reply({ error: "Database error: " + rErr.message }, 500);
+      const text = `Hi {first},\n\n${an.body || an.title}\n\n${school.name}`;
+      const items = (rec ?? []).map((r: Row) => ({ id: r.email, email: buildMessage(school, r, `${an.title} – ${school.name}`, text, an.title), school, replyTo }));
+      const { sent, failed } = await sendAll(items);
+      if (sent.length) await admin.from("announcements").update({ emailed_at: new Date().toISOString() }).eq("id", an.id);
+      return reply({ sent: sent.length, failed: failed.length, skipped: [] });
+    }
+
+    // ---- invoices (dojo owners only) ----
+    if ((staff as Row).role !== "owner") return reply({ error: "Only the dojo owner can send invoices" }, 403);
+    const reminder = !!body.reminder;
+    const ids: string[] = (Array.isArray(body.invoice_ids) ? body.invoice_ids : []).filter((x: unknown) => typeof x === "string" && UUID.test(x)).slice(0, 500);
+    if (!ids.length) return reply({ error: "No invoices chosen" }, 400);
+
+    const { data: invs, error: iErr } = await admin.from("invoices")
+      .select("*, students(first_name,last_name,email), families(name,payer_name,payer_email)").in("id", ids).eq("school_id", school.id);
+    if (iErr) return reply({ error: "Database error: " + iErr.message }, 500);
+    const skipped: { id: string; reason: string }[] = [], items = [];
+    for (const i of invs ?? []) {
+      if (i.paid_on) { skipped.push({ id: i.id, reason: "already paid" }); continue; }
+      const email = buildEmail(school, i, reminder);
+      if (!email.to) { skipped.push({ id: i.id, reason: "no email on file" }); continue; }
+      items.push({ id: i.id, email, school, replyTo });
+    }
+    const { sent, failed } = await sendAll(items);
+    if (sent.length) {
+      const now = new Date().toISOString();
+      await admin.from("invoices").update(reminder ? { reminder_sent_at: now, emailed_at: now } : { emailed_at: now, draft: false }).in("id", sent);
+    }
+    return reply({ sent: sent.length, failed: failed.length, skipped });
+  } catch (e) {
+    console.error(e);
+    return reply({ error: "Something went wrong sending emails" }, 500);
+  }
+});
