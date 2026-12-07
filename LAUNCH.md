@@ -30,7 +30,7 @@ Until this is set up, choosing Mobile shows "Text message sign-in isn't switched
 ## 1c. Remove the "Powered by Netlify" badge
 Netlify › your project › Project configuration › General › **Powered by Netlify badge** › turn it off › Save. No redeploy needed.
 
-## 1d. Emails, automatic billing, and the version 9 features
+## 1d. Emails, files, messages, automatic billing (versions 8 to 10)
 KyuConnect sends emails itself (invoices, reminders, "we miss you" messages, birthday wishes, grading invitations and announcements), from "<Dojo name> via KyuConnect". Replies go to the dojo.
 
 1. **Upgrade the database.** Supabase › SQL Editor › New query › paste all of `upgrade.sql` › Run. It's safe to run again. It adds payment methods, billing periods, 2027 NSW and QLD terms and holidays, instructor logins, membership holds, the syllabus, grading days, announcements, self check-in and reports.
@@ -40,6 +40,8 @@ KyuConnect sends emails itself (invoices, reminders, "we miss you" messages, bir
    - `APP_URL`: `https://app.kyuconnect.com.au`
    - `CRON_SECRET`: a long random password you make up (e.g. 40 letters and numbers). Keep a copy for step 5.
 3. **Function `send-email`.** Create a new function named exactly `send-email`, paste in `send-email.ts`, and Deploy. Leave **Verify JWT ON**.
+3b. **Function `files`.** Create a new function named exactly `files`, paste in `files.ts`, and Deploy. Leave **Verify JWT ON**. It hands out one-hour links to photos, videos and documents after checking who's allowed to see them.
+3c. **Storage.** `upgrade.sql` creates a private bucket called `dojo-files`. Check it's there in **Storage** and marked **Private** (if it isn't, create it yourself with that exact name and leave "Public bucket" off). Then go to **Project Settings › Storage** and set the **upload file size limit** to **200 MB** so dojos can upload short videos. Longer videos are better on YouTube as "Unlisted" links.
 4. **Function `daily-billing`.** Create a new function named exactly `daily-billing`, paste in `daily-billing.ts`, and Deploy. Then open its Details and turn **Verify JWT OFF** (it checks your CRON_SECRET instead).
 5. **Schedule it daily.** In the SQL Editor, paste `automation.sql`, replace `PASTE_YOUR_CRON_SECRET` with the same secret as step 2, and Run. It runs every morning at 7 or 8 am Sydney time. It creates the month's or term's invoices for dojos that switched automatic billing on, emails them, and sends one reminder for overdue invoices.
 6. **Changing email addresses.** Supabase › Authentication › Emails › "Change email address" template: make sure it's switched on (it is by default). With "Secure email change" on, people confirm from both their old and new address.
@@ -51,6 +53,15 @@ KyuConnect sends emails itself (invoices, reminders, "we miss you" messages, bir
    - In Settings › Staff logins, invite a second email address of yours, open the invite link in a private window and create the login. You should land in the dojo as an instructor without the Payments tab.
 
 **Every December:** next year's term and holiday dates need adding. Ask Claude for "the 20XX terms and holidays SQL for KyuConnect" and run it in the SQL Editor. Until then, the term choices in the app only go to the end of 2027.
+
+## 1e. Doing a free setup for a new dojo
+Every plan advertises free setup. When a dojo emails kyusupport@gmail.com asking for it:
+1. **Get a login for support work.** Create a KyuConnect login with kyusupport@gmail.com (not your own dojo's login). A login can belong to one dojo at a time, so do setups one after another.
+2. Ask the dojo to **invite kyusupport@gmail.com as an Owner** in Settings › Staff logins, and to send their export from their old app (members, plus attendance check-ins if they have them).
+3. Open the invite link, sign in with the support login, and go to **Settings › Import**. Pick their old app, upload the file, check the columns and belts, and import. Then import attendance.
+4. Check People for anything odd, and add their belt list in Settings › School if their ranks didn't match.
+5. Tell the owner it's done. They (not you) should send the parents' welcome email when they're ready, from People: **Select › Email**, or from the import's "Email parents" button if they run it themselves.
+6. Ask them to **remove kyusupport@gmail.com** in Settings › Staff logins, and **delete the file** they sent you within 7 days (that's what the privacy policy promises).
 
 ## 2. Stripe (dojos paying you)
 KyuConnect has three plans, priced by **active students** (archived and on-hold students don't count). Every plan has every feature and unlimited staff logins. Free trials and free (comped) dojos have no limit.

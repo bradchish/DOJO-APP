@@ -120,6 +120,10 @@ Deno.serve(async (req) => {
     const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
     const { data: { user }, error: uErr } = await admin.auth.getUser(token);
     if (uErr || !user) return reply({ error: "Please sign in again" }, 401);
+    const body = await req.json().catch(() => ({}));
+    // ---- a new message in the app: tell the other side by email (parents can trigger this too) ----
+    if (body.notify_message) return await notifyMessage(user, String(body.notify_message));
+
     const { data: staff, error: sErr } = await admin.from("staff").select("role, schools(*)").eq("user_id", user.id).maybeSingle();
     if (sErr) return reply({ error: "Database error: " + sErr.message }, 500);
     const school = (staff as Row)?.schools;
@@ -127,7 +131,6 @@ Deno.serve(async (req) => {
     const active = school.comped || ["active", "past_due"].includes(school.subscription_status) || (school.subscription_status === "trialing" && school.trial_ends >= new Date().toISOString().slice(0, 10));
     if (!active) return reply({ error: "Your subscription isn't active" }, 402);
 
-    const body = await req.json().catch(() => ({}));
     const replyTo = school.reply_email || user.email || null;
     const ids_ = (v: unknown) => (Array.isArray(v) ? v : []).filter((x: unknown) => typeof x === "string" && UUID.test(x)).slice(0, 2000) as string[];
 
@@ -137,7 +140,8 @@ Deno.serve(async (req) => {
       const sids = ids_(body.student_ids);
       if (!subject || !text) return reply({ error: "Write a subject and a message" }, 400);
       if (!sids.length) return reply({ error: "Nobody chosen" }, 400);
-      const { data: rec, error: rErr } = await admin.rpc("kc_contacts", { p_school: school.id, p_ids: sids });
+      const kind = ["messages", "progress"].includes(body.kind) ? body.kind : "messages";   // respects each parent's email choices
+      const { data: rec, error: rErr } = await admin.rpc("kc_contacts", { p_school: school.id, p_ids: sids, p_kind: kind });
       if (rErr) return reply({ error: "Database error: " + rErr.message }, 500);
       const items = (rec ?? []).map((r: Row) => ({ id: r.email, email: buildMessage(school, r, subject, text), school, replyTo }));
       const { sent, failed } = await sendAll(items);
@@ -187,3 +191,37 @@ Deno.serve(async (req) => {
     return reply({ error: "Something went wrong sending emails" }, 500);
   }
 });
+
+// Emails the other side about a new private message: the parent when the dojo replies, or the dojo
+// when a parent writes. At most one email per conversation every 30 minutes, so a chat isn't a flood.
+async function notifyMessage(user: Row, id: string) {
+  if (!UUID.test(id)) return reply({ error: "Unknown message" }, 400);
+  const { data: m } = await admin.from("messages").select("*, threads(*), schools(*)").eq("id", id).maybeSingle();
+  if (!m || m.sender !== user.id || m.threads?.kind !== "direct" || m.deleted_at) return reply({ sent: 0 });
+  const t = m.threads, school = m.schools;
+  const recent = (at: string | null) => !!at && Date.parse(at) > Date.now() - 30 * 60 * 1000;
+  const quote = `"${String(m.body).slice(0, 600)}${String(m.body).length > 600 ? "…" : ""}"`;
+  if (m.from_staff) {
+    if (!String(t.person).includes("@") || recent(t.parent_notified_at)) return reply({ sent: 0 });
+    const { data: out } = await admin.rpc("kc_parent_opted_out", { p_email: t.person, p_kind: "messages" });
+    if (out) return reply({ sent: 0 });
+    const email = buildMessage(school, { email: t.person, first_name: null, students: null }, `New message from ${school.name}`,
+      `Hi {first},\n\n${school.name} sent you a message:\n\n${quote}\n\nReply in the app: ${APP_URL}#/p/messages`);
+    const { sent } = await sendAll([{ id: t.id, email, school, replyTo: school.reply_email || null }]);
+    if (sent.length) await admin.from("threads").update({ parent_notified_at: new Date().toISOString() }).eq("id", t.id);
+    return reply({ sent: sent.length });
+  }
+  if (recent(t.staff_notified_at)) return reply({ sent: 0 });
+  let to: string[] = school.reply_email ? [school.reply_email] : [];
+  if (!to.length) {
+    const { data: owners } = await admin.from("staff").select("user_id").eq("school_id", school.id).eq("role", "owner");
+    for (const o of owners ?? []) { const { data } = await admin.auth.admin.getUserById(o.user_id); if (data?.user?.email) to.push(data.user.email); }
+  }
+  to = [...new Set(to)].slice(0, 5);
+  const items = to.map((addr) => ({ id: addr, school, replyTo: null,
+    email: buildMessage(school, { email: addr, first_name: null, students: null }, `New message from ${m.sender_name}`,
+      `${m.sender_name} sent ${school.name} a message:\n\n${quote}\n\nReply in ${"KyuConnect"}: ${APP_URL}#/inbox`) }));
+  const { sent } = await sendAll(items);
+  if (sent.length) await admin.from("threads").update({ staff_notified_at: new Date().toISOString() }).eq("id", t.id);
+  return reply({ sent: sent.length });
+}

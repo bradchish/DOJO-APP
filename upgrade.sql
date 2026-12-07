@@ -169,6 +169,9 @@ grant select on public.student_stats to authenticated;
 alter table public.schools alter column schema_version set default 5;
 update public.schools set schema_version = 5 where schema_version < 5;
 
+-- (version 10) when a family agreed to their details being stored
+alter table public.students add column if not exists data_consent_at timestamptz;
+
 -- Version 6: selling to many dojos (subscriptions) and the parents' members page ----------
 
 -- 6a. Subscription status for each dojo. Existing dojos are "comped" (free), e.g. your own.
@@ -283,7 +286,7 @@ create or replace function public.guardian_update_contact(p jsonb) returns boole
 language plpgsql security definer set search_path = public as $$
 declare v_email text := public.guardian_email(); r jsonb;
 begin
-  if v_email is null then raise exception 'Please sign in again'; end if;
+  if v_email is null and public.guardian_phone() is null then raise exception 'Please sign in again'; end if;
   for r in select * from jsonb_array_elements(coalesce(p->'students', '[]'::jsonb)) loop
     update public.students s set
       phone = nullif(left(trim(coalesce(r->>'phone', '')), 40), ''),
@@ -843,6 +846,7 @@ end $$;
 -- 9g. Who an email reaches: each student's own email, or their family's payer. One email per address.
 drop function if exists public.kc_announcement_recipients(uuid);
 drop function if exists public.kc_contacts(uuid, uuid[]);
+drop function if exists public.kc_contacts(uuid, uuid[], text);
 -- self = the email belongs to the student themself (so messages say "you" instead of their name).
 create or replace function public.kc_contacts(p_school uuid, p_ids uuid[]) returns table (email text, first_name text, students text, self boolean)
 language sql stable security definer set search_path = public as $$
@@ -1058,6 +1062,467 @@ create trigger students_plan_limit before insert or update of active on public.s
 alter table public.schools alter column schema_version set default 9;
 update public.schools set schema_version = 9 where schema_version < 9;
 
+
+-- Version 10: files and videos, messages and dojo chat, parent settings, updatable forms, consent ----------------
+
+-- Form columns used below: when consent was given, when a parent last updated it, and earlier versions.
+alter table public.form_requests add column if not exists consent_at timestamptz;
+alter table public.form_requests add column if not exists updated_at timestamptz;
+alter table public.form_requests add column if not exists history jsonb not null default '[]'::jsonb;
+
+-- 10a. Parent settings: the name they show in messages, which emails they want, and privacy consent.
+create table if not exists public.parent_profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  display_name text check (length(display_name) <= 60),
+  notify jsonb not null default '{}'::jsonb,       -- {"announcements": false, ...}; missing = on
+  consent_at timestamptz,
+  consent_declined_at timestamptz,
+  updated_at timestamptz not null default now());
+alter table public.parent_profiles enable row level security;
+grant select, insert, update on public.parent_profiles to authenticated;
+drop policy if exists "own profile" on public.parent_profiles;
+create policy "own profile" on public.parent_profiles for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Staff can see whether a student's family agreed to their details being stored (sign-up, forms or members page).
+create or replace function public.student_consent(p_student uuid) returns jsonb
+language sql stable security definer set search_path = public, auth as $$
+  with pp as (
+    select pp.consent_at, pp.consent_declined_at
+    from public.students s
+    join public.guardians g on g.school_id = s.school_id and (g.student_id = s.id or (g.family_id is not null and g.family_id = s.family_id))
+    join auth.users u on (g.email is not null and lower(u.email) = g.email) or (g.phone is not null and u.phone = ltrim(g.phone, '+'))
+    join public.parent_profiles pp on pp.user_id = u.id
+    where s.id = p_student)
+  select jsonb_build_object(
+    'signup', s.data_consent_at,
+    'form', (select max(r.consent_at) from public.form_requests r where r.student_id = s.id),
+    'members_page', (select max(consent_at) from pp),
+    'declined', (select max(consent_declined_at) from pp where consent_at is null))
+  from public.students s where s.id = p_student and s.school_id = public.my_school()
+$$;
+revoke all on function public.student_consent(uuid) from public, anon;
+grant execute on function public.student_consent(uuid) to authenticated;
+
+-- Emails respect each parent's choices. p_kind: 'announcements', 'messages' or 'progress' (null = always send, e.g. invoices).
+drop function if exists public.kc_announcement_recipients(uuid);
+drop function if exists public.kc_contacts(uuid, uuid[]);
+drop function if exists public.kc_contacts(uuid, uuid[], text);
+create or replace function public.kc_contacts(p_school uuid, p_ids uuid[], p_kind text default null)
+returns table (email text, first_name text, students text, self boolean)
+language sql stable security definer set search_path = public, auth as $$
+  with c as (
+    select lower(trim(coalesce(nullif(trim(s.email), ''), f.payer_email))) as email,
+      case when nullif(trim(s.email), '') is not null then s.first_name else coalesce(nullif(split_part(trim(f.payer_name), ' ', 1), ''), '') end as first_name,
+      s.first_name as kid, nullif(trim(s.email), '') is not null as own
+    from public.students s left join public.families f on f.id = s.family_id
+    where s.school_id = p_school and s.id = any(p_ids))
+  select c.email, min(c.first_name), string_agg(distinct c.kid, ' and '), bool_and(c.own) from c
+  where c.email like '%_@_%'
+    and (p_kind is null or not exists (select 1 from auth.users u join public.parent_profiles pp on pp.user_id = u.id
+                                       where lower(u.email) = c.email and pp.notify ->> p_kind = 'false'))
+  group by c.email
+$$;
+create or replace function public.kc_announcement_recipients(p_id uuid) returns table (email text, first_name text, students text, self boolean)
+language sql stable security definer set search_path = public as $$
+  select r.* from public.announcements a,
+    lateral public.kc_contacts(a.school_id, array(
+      select s.id from public.students s where s.school_id = a.school_id and s.active
+        and (a.class_id is null or exists (select 1 from public.attendance x where x.student_id = s.id and x.class_id = a.class_id
+                                           and x.class_date >= current_date - 56))), 'announcements') r
+  where a.id = p_id
+$$;
+revoke all on function public.kc_contacts(uuid, uuid[], text) from public, anon, authenticated;
+revoke all on function public.kc_announcement_recipients(uuid) from public, anon, authenticated;
+grant execute on function public.kc_contacts(uuid, uuid[], text) to service_role;
+grant execute on function public.kc_announcement_recipients(uuid) to service_role;
+
+-- Has a parent turned off this kind of email? (Used by the send-email function.)
+create or replace function public.kc_parent_opted_out(p_email text, p_kind text) returns boolean
+language sql stable security definer set search_path = public, auth as $$
+  select exists (select 1 from auth.users u join public.parent_profiles pp on pp.user_id = u.id
+                 where lower(u.email) = lower(p_email) and pp.notify ->> p_kind = 'false')
+$$;
+revoke all on function public.kc_parent_opted_out(text, text) from public, anon, authenticated;
+grant execute on function public.kc_parent_opted_out(text, text) to service_role;
+
+-- 10b. Files: the dojo's library (syllabus, grading, forms, videos), announcement photos and videos,
+--      and documents on a student's record (which their parents can also add). Stored privately in
+--      Supabase Storage (bucket "dojo-files") and only ever shown through short-lived links.
+create table if not exists public.files (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  kind text not null default 'library' check (kind in ('library', 'announcement', 'student')),
+  title text not null check (length(title) between 1 and 150),
+  description text check (length(description) <= 1000),
+  category text not null default 'General',
+  belt text,
+  student_id uuid references public.students(id) on delete cascade,
+  announcement_id uuid references public.announcements(id) on delete cascade,
+  path text,                     -- school_id/file_id/name in the bucket (null for a link)
+  url text check (url is null or url like 'https://%'),   -- a YouTube / Vimeo / Google Drive link instead of an upload
+  mime text, size bigint,
+  parents boolean not null default true,       -- library: can parents see it?
+  uploaded_by uuid default auth.uid(),
+  by_parent boolean not null default false,
+  uploaded boolean not null default false,     -- set once the file has actually been stored
+  created_at timestamptz not null default now(),
+  check (path is not null or url is not null),
+  check (path is null or path like school_id::text || '/' || id::text || '/%'),
+  check (kind <> 'student' or student_id is not null),
+  check (kind <> 'announcement' or announcement_id is not null));
+create index if not exists files_school on public.files (school_id, kind, created_at desc);
+alter table public.files enable row level security;
+grant select, insert, update, delete on public.files to authenticated;
+drop policy if exists "school read" on public.files;
+drop policy if exists "school insert" on public.files;
+drop policy if exists "school update" on public.files;
+drop policy if exists "school delete" on public.files;
+create policy "school read" on public.files for select to authenticated using (school_id = public.my_school());
+create policy "school insert" on public.files for insert to authenticated with check (school_id = public.my_school() and public.school_active() and not by_parent and not uploaded);
+create policy "school update" on public.files for update to authenticated using (school_id = public.my_school() and public.school_active()) with check (school_id = public.my_school());
+create policy "school delete" on public.files for delete to authenticated using (school_id = public.my_school());
+revoke update on public.files from authenticated;
+grant update (title, description, category, belt, parents) on public.files to authenticated;
+
+-- Is this person a parent (or adult student) of anyone at this dojo / of this student?
+create or replace function public.kc_parent_of_school(p_school uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.guardians g join public.students s on s.school_id = g.school_id
+                   and (g.student_id = s.id or (g.family_id is not null and g.family_id = s.family_id))
+                 where public.is_me(g) and g.school_id = p_school and s.active)
+$$;
+create or replace function public.kc_parent_of_student(p_student uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.guardians g join public.students s on s.id = p_student and s.school_id = g.school_id
+                   and (g.student_id = s.id or (g.family_id is not null and g.family_id = s.family_id))
+                 where public.is_me(g))
+$$;
+-- Which of these files may the signed-in person open? (Used by the "files" function.)
+create or replace function public.kc_readable_files(p_ids uuid[]) returns setof uuid
+language sql stable security definer set search_path = public as $$
+  select f.id from public.files f
+  where f.id = any(p_ids) and (
+    f.school_id = public.my_school()
+    or (f.kind = 'library' and f.parents and public.kc_parent_of_school(f.school_id))
+    or (f.kind = 'announcement' and public.kc_parent_of_school(f.school_id)
+        and exists (select 1 from public.announcements a where a.id = f.announcement_id and (a.expires_on is null or a.expires_on >= current_date - 30)))
+    or (f.kind = 'student' and public.kc_parent_of_student(f.student_id)))
+$$;
+-- May they upload this file's contents (once) or delete it?
+create or replace function public.kc_writable_file(p_id uuid, p_delete boolean default false) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.files f where f.id = p_id and (
+    (f.school_id = public.my_school() and (p_delete or public.school_active()))
+    or (f.by_parent and f.uploaded_by = auth.uid() and public.kc_parent_of_student(f.student_id))))
+$$;
+-- The library, announcement attachments and their children's documents, for the members page.
+create or replace function public.guardian_files() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'kind', f.kind, 'title', f.title, 'description', f.description,
+      'category', f.category, 'belt', f.belt, 'student_id', f.student_id, 'announcement_id', f.announcement_id,
+      'mime', f.mime, 'size', f.size, 'url', f.url, 'has_file', f.path is not null, 'by_parent', f.by_parent,
+      'mine', f.uploaded_by = auth.uid(), 'school_id', f.school_id, 'created_at', f.created_at) order by f.created_at desc), '[]'::jsonb)
+  from public.files f
+  where (f.path is null or f.uploaded) and f.id in (select public.kc_readable_files(array(
+    select x.id from public.files x where x.school_id in (select g.school_id from public.guardians g where public.is_me(g)))))
+$$;
+-- A parent adds a document (e.g. a filled-in paper form) to their child's record.
+create or replace function public.guardian_add_file(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_student uuid := (p->>'student_id')::uuid; v_school uuid; v_id uuid := gen_random_uuid();
+  v_name text := regexp_replace(left(coalesce(p->>'name', 'file'), 80), '[^A-Za-z0-9._-]+', '_', 'g');
+begin
+  if not public.kc_parent_of_student(v_student) then raise exception 'Student not found'; end if;
+  select school_id into v_school from public.students where id = v_student;
+  if not public.school_active(v_school) then raise exception 'Uploads are paused for this dojo'; end if;
+  if coalesce((p->>'size')::bigint, 0) > 52428800 then raise exception 'That file is too big (50 MB at most)'; end if;
+  if (select count(*) from public.files where by_parent and uploaded_by = auth.uid() and created_at > now() - interval '1 day') >= 20 then
+    raise exception 'Too many uploads today. Please try again tomorrow.'; end if;
+  insert into public.files (id, school_id, kind, title, category, student_id, path, mime, size, parents, uploaded_by, by_parent)
+  values (v_id, v_school, 'student', left(coalesce(nullif(trim(p->>'title'), ''), v_name), 150), 'Documents', v_student,
+          v_school || '/' || v_id || '/' || v_name, left(p->>'mime', 100), (p->>'size')::bigint, true, auth.uid(), true);
+  return jsonb_build_object('id', v_id, 'path', v_school || '/' || v_id || '/' || v_name);
+end $$;
+revoke all on function public.kc_parent_of_school(uuid) from public, anon;
+revoke all on function public.kc_parent_of_student(uuid) from public, anon;
+revoke all on function public.kc_readable_files(uuid[]) from public, anon;
+revoke all on function public.kc_writable_file(uuid, boolean) from public, anon;
+revoke all on function public.guardian_files() from public, anon;
+revoke all on function public.guardian_add_file(jsonb) from public, anon;
+grant execute on function public.kc_parent_of_school(uuid) to authenticated;
+grant execute on function public.kc_parent_of_student(uuid) to authenticated;
+grant execute on function public.kc_readable_files(uuid[]) to authenticated;
+grant execute on function public.kc_writable_file(uuid, boolean) to authenticated;
+grant execute on function public.guardian_files() to authenticated;
+grant execute on function public.guardian_add_file(jsonb) to authenticated;
+
+-- The private storage bucket (up to 500 MB a file; Supabase's project-wide upload limit must also allow it).
+do $$ begin
+  insert into storage.buckets (id, name, public, file_size_limit) values ('dojo-files', 'dojo-files', false, 524288000)
+  on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
+exception when others then raise notice 'Please create a private Storage bucket named dojo-files in the dashboard (%).', sqlerrm;
+end $$;
+
+-- 10c. Messages: each parent can message the dojo privately, and (if the dojo turns it on) there's a dojo chat.
+alter table public.schools add column if not exists chat_mode text not null default 'off';
+alter table public.schools drop constraint if exists schools_chat_mode_check;
+alter table public.schools add constraint schools_chat_mode_check check (chat_mode in ('off', 'staff', 'everyone'));
+grant update (chat_mode) on public.schools to authenticated;
+create table if not exists public.threads (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  kind text not null check (kind in ('direct', 'group')),
+  person text not null default '',             -- direct: the parent's email or mobile; group: ''
+  title text,                                  -- direct: e.g. "Mia (Ava, Ben)"
+  last_at timestamptz not null default now(),
+  last_body text,
+  last_from_staff boolean not null default false,
+  parent_notified_at timestamptz, staff_notified_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique (school_id, kind, person));
+create table if not exists public.messages (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  thread_id uuid not null references public.threads(id) on delete cascade,
+  from_staff boolean not null default false,
+  sender uuid default auth.uid(),
+  sender_name text not null default '',
+  body text not null check (length(body) between 1 and 2000),
+  deleted_at timestamptz,
+  created_at timestamptz not null default now());
+create index if not exists messages_thread on public.messages (thread_id, created_at);
+create table if not exists public.thread_reads (
+  thread_id uuid not null references public.threads(id) on delete cascade,
+  user_id uuid not null default auth.uid(),
+  read_at timestamptz not null default now(),
+  primary key (thread_id, user_id));
+alter table public.threads enable row level security;
+alter table public.messages enable row level security;
+alter table public.thread_reads enable row level security;
+grant select on public.threads to authenticated;
+grant select, insert on public.messages to authenticated;
+grant update (deleted_at) on public.messages to authenticated;
+grant select, insert, update, delete on public.thread_reads to authenticated;
+drop policy if exists "school read" on public.threads;
+create policy "school read" on public.threads for select to authenticated using (school_id = public.my_school());
+drop policy if exists "school read" on public.messages;
+drop policy if exists "staff send" on public.messages;
+drop policy if exists "staff moderate" on public.messages;
+create policy "school read" on public.messages for select to authenticated using (school_id = public.my_school());
+create policy "staff send" on public.messages for insert to authenticated
+  with check (school_id = public.my_school() and public.school_active() and from_staff and sender = auth.uid()
+              and exists (select 1 from public.threads t where t.id = thread_id and t.school_id = public.my_school()));
+create policy "staff moderate" on public.messages for update to authenticated using (school_id = public.my_school()) with check (school_id = public.my_school());
+drop policy if exists "own reads" on public.thread_reads;
+create policy "own reads" on public.thread_reads for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+-- Keep each thread's latest message for the inbox.
+create or replace function public.kc_thread_touch() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  update public.threads set last_at = new.created_at, last_body = left(new.body, 140), last_from_staff = new.from_staff where id = new.thread_id;
+  return new;
+end $$;
+drop trigger if exists messages_touch on public.messages;
+create trigger messages_touch after insert on public.messages for each row execute function public.kc_thread_touch();
+
+create or replace function public.kc_me() returns text language sql stable security definer set search_path = public as $$
+  select coalesce(public.guardian_email(), public.guardian_phone())
+$$;
+-- The parent's conversations: a private one with each dojo, plus the dojo chat if it's on.
+create or replace function public.guardian_threads() returns jsonb
+language sql stable security definer set search_path = public as $$
+  with sc as (select distinct sc.id, sc.name, sc.chat_mode from public.schools sc join public.guardians g on g.school_id = sc.id
+              where public.is_me(g) and public.kc_parent_of_school(sc.id)),
+  t as (
+    select sc.id as school_id, sc.name as school, 'direct' as kind, th.id as thread_id, th.last_at, th.last_body, true as can_post
+    from sc left join public.threads th on th.school_id = sc.id and th.kind = 'direct' and th.person = public.kc_me()
+    union all
+    select sc.id, sc.name, 'group', th.id, th.last_at, th.last_body, sc.chat_mode = 'everyone'
+    from sc left join public.threads th on th.school_id = sc.id and th.kind = 'group' and th.person = ''
+    where sc.chat_mode <> 'off')
+  select coalesce(jsonb_agg(jsonb_build_object('school_id', t.school_id, 'school', t.school, 'kind', t.kind, 'thread_id', t.thread_id,
+      'last_at', t.last_at, 'last_body', t.last_body, 'can_post', t.can_post,
+      'unread', (select count(*) from public.messages m where m.thread_id = t.thread_id and m.deleted_at is null and m.sender is distinct from auth.uid()
+                  and m.created_at > coalesce((select r.read_at from public.thread_reads r where r.thread_id = t.thread_id and r.user_id = auth.uid()), '-infinity')))
+    order by t.kind desc, t.school), '[]'::jsonb)
+  from t
+$$;
+-- Read a conversation (and mark it read).
+create or replace function public.guardian_messages(p_school uuid, p_kind text) returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v_thread uuid; v jsonb;
+begin
+  if not public.kc_parent_of_school(p_school) then raise exception 'Not found'; end if;
+  if p_kind = 'group' and (select chat_mode from public.schools where id = p_school) = 'off' then raise exception 'The dojo chat is turned off'; end if;
+  select id into v_thread from public.threads where school_id = p_school and kind = p_kind and person = case when p_kind = 'group' then '' else public.kc_me() end;
+  if v_thread is null then return '[]'::jsonb; end if;
+  insert into public.thread_reads (thread_id, user_id, read_at) values (v_thread, auth.uid(), now())
+    on conflict (thread_id, user_id) do update set read_at = now();
+  select coalesce(jsonb_agg(x order by x->>'created_at'), '[]'::jsonb) into v from (
+    select jsonb_build_object('id', m.id, 'from_staff', m.from_staff, 'mine', m.sender = auth.uid(), 'sender_name', m.sender_name,
+      'body', case when m.deleted_at is null then m.body else '' end, 'deleted', m.deleted_at is not null, 'created_at', m.created_at) as x
+    from public.messages m where m.thread_id = v_thread order by m.created_at desc limit 200) z;
+  return v;
+end $$;
+-- Send a message to the dojo (direct) or the dojo chat (group).
+create or replace function public.guardian_send(p_school uuid, p_kind text, p_body text) returns uuid
+language plpgsql volatile security definer set search_path = public as $$
+declare v_me text := public.kc_me(); v_thread uuid; v_name text; v_kids text; v_id uuid; v_mode text;
+begin
+  if not public.kc_parent_of_school(p_school) then raise exception 'Not found'; end if;
+  if not public.school_active(p_school) then raise exception 'Messages are paused for this dojo'; end if;
+  if p_kind not in ('direct', 'group') then raise exception 'Unknown conversation'; end if;
+  select chat_mode into v_mode from public.schools where id = p_school;
+  if p_kind = 'group' and v_mode <> 'everyone' then raise exception 'Only the dojo can post in the chat'; end if;
+  if length(trim(coalesce(p_body, ''))) = 0 then raise exception 'Type a message'; end if;
+  if (select count(*) from public.messages where sender = auth.uid() and created_at > now() - interval '10 minutes') >= 30 then
+    raise exception 'You are sending messages very quickly. Please wait a few minutes.'; end if;
+  select string_agg(distinct s.first_name, ', ') into v_kids from public.guardians g join public.students s on s.school_id = g.school_id
+    and (g.student_id = s.id or (g.family_id is not null and g.family_id = s.family_id)) where public.is_me(g) and g.school_id = p_school and s.active;
+  select nullif(trim(display_name), '') into v_name from public.parent_profiles where user_id = auth.uid();
+  v_name := coalesce(v_name, split_part(v_me, '@', 1));
+  insert into public.threads (school_id, kind, person, title) values (p_school, p_kind, case when p_kind = 'group' then '' else v_me end,
+      case when p_kind = 'group' then 'Dojo chat' else v_name || coalesce(' (' || v_kids || ')', '') end)
+    on conflict (school_id, kind, person) do update set title = case when excluded.kind = 'direct' then excluded.title else public.threads.title end
+    returning id into v_thread;
+  insert into public.messages (school_id, thread_id, from_staff, sender, sender_name, body)
+    values (p_school, v_thread, false, auth.uid(), v_name || coalesce(' · ' || v_kids || '''s family', ''), left(trim(p_body), 2000))
+    returning id into v_id;
+  insert into public.thread_reads (thread_id, user_id, read_at) values (v_thread, auth.uid(), now())
+    on conflict (thread_id, user_id) do update set read_at = now();
+  return v_id;
+end $$;
+-- Staff: start (or find) a private conversation with a parent, or the dojo chat.
+create or replace function public.staff_thread_for(p_person text, p_title text) returns uuid
+language plpgsql volatile security definer set search_path = public as $$
+declare v uuid;
+begin
+  if public.my_school() is null then raise exception 'Not staff'; end if;
+  insert into public.threads (school_id, kind, person, title) values (public.my_school(), 'direct', lower(trim(p_person)), left(p_title, 120))
+    on conflict (school_id, kind, person) do update set title = coalesce(public.threads.title, excluded.title)
+    returning id into v;
+  return v;
+end $$;
+create or replace function public.staff_group_thread() returns uuid
+language plpgsql volatile security definer set search_path = public as $$
+declare v uuid;
+begin
+  if public.my_school() is null then raise exception 'Not staff'; end if;
+  insert into public.threads (school_id, kind, person, title) values (public.my_school(), 'group', '', 'Dojo chat')
+    on conflict (school_id, kind, person) do update set title = 'Dojo chat' returning id into v;
+  return v;
+end $$;
+revoke all on function public.kc_me() from public, anon;
+revoke all on function public.guardian_threads() from public, anon;
+revoke all on function public.guardian_messages(uuid, text) from public, anon;
+revoke all on function public.guardian_send(uuid, text, text) from public, anon;
+revoke all on function public.staff_thread_for(text, text) from public, anon;
+revoke all on function public.staff_group_thread() from public, anon;
+grant execute on function public.kc_me() to authenticated;
+grant execute on function public.guardian_threads() to authenticated;
+grant execute on function public.guardian_messages(uuid, text) to authenticated;
+grant execute on function public.guardian_send(uuid, text, text) to authenticated;
+grant execute on function public.staff_thread_for(text, text) to authenticated;
+grant execute on function public.staff_group_thread() to authenticated;
+
+-- 10d. Forms parents can look back at and update (when signed in), and consent to storing the details.
+create or replace function public.get_form_request(p_token uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('title', r.title, 'form', r.form_snapshot, 'completed_at', r.completed_at, 'updated_at', r.updated_at,
+    'school', sc.name, 'student', jsonb_build_object('first_name', s.first_name, 'last_name', s.last_name),
+    'can_update', r.completed_at is not null and public.kc_parent_of_student(r.student_id),
+    'answers', case when public.kc_parent_of_student(r.student_id) then r.answers end,
+    'signed_name', case when public.kc_parent_of_student(r.student_id) then r.signed_name end)
+  from public.form_requests r join public.students s on s.id = r.student_id join public.schools sc on sc.id = r.school_id
+  where r.token = p_token
+$$;
+create or replace function public.submit_form_request(p_token uuid, p jsonb) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare r public.form_requests%rowtype; v_sig text := p->>'signature'; v_name text := left(trim(coalesce(p->>'signed_name', '')), 100);
+  needs_sig boolean; v_update boolean;
+begin
+  select * into r from public.form_requests where token = p_token for update;
+  if not found then raise exception 'This form link is not valid'; end if;
+  v_update := r.completed_at is not null;
+  if v_update and not public.kc_parent_of_student(r.student_id) then
+    raise exception 'This form has already been filled in. To change it, sign in to the members page.'; end if;
+  if not coalesce((p->>'consent')::boolean, false) then raise exception 'Please tick the box to agree to these details being stored'; end if;
+  if jsonb_typeof(p->'answers') <> 'object' or length((p->'answers')::text) > 60000 then raise exception 'Answers are missing or too long'; end if;
+  needs_sig := exists (select 1 from jsonb_array_elements(r.form_snapshot->'fields') f where f->>'type' = 'signature');
+  if needs_sig then
+    if v_name = '' then raise exception 'Please type your full name'; end if;
+    if v_update and v_sig is null then v_sig := r.signature;      -- keep the earlier signature
+    elsif v_sig is null or v_sig not like 'data:image/png;base64,%' or length(v_sig) > 300000 then raise exception 'Please sign in the box'; end if;
+  else v_sig := null;
+  end if;
+  update public.form_requests set
+    history = case when v_update then history || jsonb_build_array(jsonb_build_object('answers', r.answers, 'signed_name', r.signed_name,
+                'at', coalesce(r.updated_at, r.completed_at))) else history end,
+    answers = p->'answers', signed_name = nullif(v_name, ''), signature = v_sig, consent_at = now(),
+    completed_at = coalesce(completed_at, now()), updated_at = case when v_update then now() end
+  where id = r.id;
+  return true;
+end $$;
+-- Contact details: parents who sign in with a mobile number can update them too.
+create or replace function public.guardian_update_contact(p jsonb) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare r jsonb;
+begin
+  if public.kc_me() is null then raise exception 'Please sign in again'; end if;
+  for r in select * from jsonb_array_elements(coalesce(p->'students', '[]'::jsonb)) loop
+    update public.students s set
+      phone = nullif(left(trim(coalesce(r->>'phone', '')), 40), ''),
+      emergency_name = nullif(left(trim(coalesce(r->>'emergency_name', '')), 100), ''),
+      emergency_phone = nullif(left(trim(coalesce(r->>'emergency_phone', '')), 40), '')
+    where s.id = (r->>'id')::uuid and public.kc_parent_of_student(s.id);
+  end loop;
+  for r in select * from jsonb_array_elements(coalesce(p->'families', '[]'::jsonb)) loop
+    update public.families f set payer_phone = nullif(left(trim(coalesce(r->>'payer_phone', '')), 40), '')
+    where f.id = (r->>'id')::uuid and exists (select 1 from public.guardians g where public.is_me(g) and g.family_id = f.id);
+  end loop;
+  return true;
+end $$;
+
+-- 10e. Members page: all forms (to view and update), more attendance, the parent's settings and unread messages.
+create or replace function public.guardian_overview_v10() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v jsonb := public.guardian_overview(); k jsonb; kids jsonb := '[]'::jsonb;
+begin
+  for k in select * from jsonb_array_elements(coalesce(v->'students', '[]'::jsonb)) loop
+    kids := kids || jsonb_build_array(k || jsonb_build_object(
+      'attendance', coalesce((select jsonb_agg(x order by x->>'class_date' desc) from (
+         select jsonb_build_object('class_date', a.class_date, 'class', c.name) as x
+         from public.attendance a join public.classes c on c.id = a.class_id
+         where a.student_id = (k->>'id')::uuid order by a.class_date desc limit 120) z), '[]'::jsonb)));
+  end loop;
+  return v || jsonb_build_object(
+    'students', kids,
+    'forms', coalesce((select jsonb_agg(jsonb_build_object('token', r.token, 'title', r.title, 'student', s.first_name,
+        'completed_at', r.completed_at, 'updated_at', r.updated_at) order by r.completed_at nulls first, r.created_at desc)
+      from public.form_requests r join public.students s on s.id = r.student_id
+      where s.active and public.kc_parent_of_student(s.id)), '[]'::jsonb),
+    'profile', (select to_jsonb(pp) - 'user_id' from public.parent_profiles pp where pp.user_id = auth.uid()),
+    'me', public.kc_me(),
+    'reply_email', (select jsonb_object_agg(sc.id, coalesce(sc.reply_email, '')) from public.schools sc
+                    where sc.id in (select g.school_id from public.guardians g where public.is_me(g))),
+    'unread', (select coalesce(sum((t->>'unread')::int), 0) from jsonb_array_elements(public.guardian_threads()) t));
+end $$;
+revoke all on function public.guardian_overview_v10() from public, anon;
+grant execute on function public.guardian_overview_v10() to authenticated;
+
+-- 10f. Importing from another app (Gymdesk, Revolutionise Sport, Clubworx, spreadsheets...):
+--      everything one import creates is tagged, so it can be undone in one go.
+alter table public.students add column if not exists import_batch uuid;
+alter table public.families add column if not exists import_batch uuid;
+alter table public.attendance add column if not exists import_batch uuid;
+alter table public.leads add column if not exists import_batch uuid;
+alter table public.classes add column if not exists import_batch uuid;
+create index if not exists students_import on public.students (import_batch) where import_batch is not null;
+create index if not exists attendance_import on public.attendance (import_batch) where import_batch is not null;
+
+alter table public.schools alter column schema_version set default 10;
+update public.schools set schema_version = 10 where schema_version < 10;
+
+
 -- The billing functions use Supabase's server role; newer projects don't grant it table access automatically.
 grant usage on schema public to service_role;
 grant all on all tables in schema public to service_role;
@@ -1128,6 +1593,7 @@ begin
   if v_email !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then raise exception 'Please enter a valid email'; end if;
   if v_signed = '' or not coalesce((p->>'agree')::boolean, false) then raise exception 'Please read and sign the waiver'; end if;
   if v_sig is null or v_sig not like 'data:image/png;base64,%' or length(v_sig) > 300000 then raise exception 'Please sign in the box'; end if;
+  if not coalesce((p->>'consent')::boolean, false) then raise exception 'Please tick the box to agree to your details being stored'; end if;
   begin
     select * into v_plan from public.plans where id = nullif(p->>'plan_id', '')::uuid and school_id = p_school and active;
   exception when others then v_plan := null; end;
@@ -1147,12 +1613,12 @@ begin
     if v_first = '' then raise exception 'Each person needs a first name'; end if;
     begin v_dob := nullif(person->>'dob', '')::date; exception when others then v_dob := null; end;
     insert into public.students (school_id, first_name, last_name, email, phone, dob, emergency_name, emergency_phone,
-      belt, notes, family_id, plan_id, needs_review)
+      belt, notes, family_id, plan_id, needs_review, data_consent_at)
     values (p_school, v_first, v_last,
       case when v_family is null then v_email end, case when v_family is null then nullif(v_phone, '') end, v_dob,
       nullif(left(trim(coalesce(p->>'emergency_name', '')), 100), ''), nullif(left(trim(coalesce(p->>'emergency_phone', '')), 40), ''),
       v_belt, nullif('Medical/injuries: ' || nullif(left(trim(coalesce(p->>'medical', '')), 1000), ''), ''),
-      v_family, case when v_plan.id is not null and not v_plan.per_family then v_plan.id end, true)
+      v_family, case when v_plan.id is not null and not v_plan.per_family then v_plan.id end, true, now())
     returning id into v_sid;
     v_first_sid := coalesce(v_first_sid, v_sid);
     insert into public.waivers (school_id, student_id, signed_name, signature, waiver_text)
