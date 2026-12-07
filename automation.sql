@@ -16,7 +16,7 @@ select cron.schedule(
   $$
   select net.http_post(
     url := 'https://lfgcqsdivjqzooetpcwc.supabase.co/functions/v1/daily-billing',
-    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', 'PASTE_YOUR_CRON_SECRET'),
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', 'BoozeHag12xSandew12x#!'),
     body := '{}'::jsonb,
     timeout_milliseconds := 60000
   );
