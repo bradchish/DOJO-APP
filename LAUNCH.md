@@ -87,6 +87,7 @@ To change a limit, change it in three places: `kc_plan_limit` in `upgrade.sql` (
 5. **Supabase › Edge Functions › Secrets**: add
    - `STRIPE_SECRET_KEY`
    - `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_CLUB`, `STRIPE_PRICE_ACADEMY`: the three price IDs
+     (each starts with `price_`, not `prod_`; monthly at $29, $49 and $79. The billing function refuses a checkout if a price doesn't match, so a wrong ID can't charge the wrong amount.)
    - `STRIPE_BILLING_WEBHOOK_SECRET`
    - (Your old `STRIPE_PRICE_ID` can stay. Anyone already subscribed on it counts as Academy, with no limit.)
 

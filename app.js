@@ -20,7 +20,7 @@ const fmtTime = t => { const [h,m] = String(t).split(":").map(Number); return ((
 const fmtDate = d => d ? new Date(String(d).slice(0,10) + "T00:00:00").toLocaleDateString(undefined, {day:"numeric", month:"short", year:"numeric"}) : "";
 const daysAgo = d => Math.floor((new Date(todayIso() + "T00:00:00") - new Date(String(d).slice(0,10) + "T00:00:00")) / 864e5);
 const fullName = s => (s.first_name + " " + (s.last_name || "")).trim();
-const beltText = s => (s.belt || "No belt") + (s.stripes ? ` (${s.stripes} stripe${s.stripes > 1 ? "s" : ""})` : "");
+const beltText = (s, sc = s?.school || ctx?.school) => (s.belt ? rankLabel(s.belt, s, sc) : "No belt") + (s.stripes ? ` (${s.stripes} stripe${s.stripes > 1 ? "s" : ""})` : "");
 const loading = () => { view().innerHTML = `<p class="muted">Loading…</p>`; return view(); };
 const opt = (value, label, sel) => `<option value="${esc(value)}" ${String(value) === String(sel ?? "") ? "selected" : ""}>${esc(label)}</option>`;
 const SUPPORT = cfg.SUPPORT_EMAIL || "kyusupport@gmail.com";
@@ -35,6 +35,19 @@ const stripeOpts = sel => Array.from({ length: Math.max(maxStripes(), Number(sel
 
 /* ---------- help: a short line under each feature, and a ? button that explains how to use it ---------- */
 const HELP = {
+  allowance: ["Classes allowed", `<p>Limit how many classes a student can come to, for plans like "1 class a week" or a 10-class pass.</p>
+    <ul><li><b>On a plan:</b> Settings › Membership plans › open a plan › Classes allowed (e.g. 1 a week, 10 a school term).</li>
+    <li><b>Just for one student:</b> on their page under Classes allowed, e.g. 5 classes between the start and end of Term 1 2027. This wins over their plan.</li></ul>
+    <p>Check-in shows what's left (e.g. <b>0/1 left this week</b>), counting every class they've been checked in to in that period. You can still check someone in when they've used them all: they'll show as over.</p>`],
+  ranks: ["Belt ranks", `<p>List your grades from lowest to highest. Each grade has:</p>
+    <ul><li>a <b>grade name</b>, e.g. 10th Kyu (used in gradings and the syllabus)</li><li>a <b>belt name</b> students and parents see, e.g. Orange, or White & orange</li>
+    <li>its <b>colours</b>: one colour, or two (half and half, or a stripe down the middle)</li><li><b>stripes</b> that are part of the belt, e.g. a black stripe for level 2, in any colour</li></ul>
+    <p>Turn on <b>separate kids ranks</b> to give children their own grades. Each student uses the kids ranks until the age you set, then the adult ranks. You can also choose for one student on their page.</p>
+    <p>Stripes awarded between gradings are drawn in the colour you choose here.</p>`],
+  certdesign: ["Certificates", `<p>Use the <b>standard design</b>, or upload your own certificate as a picture (a JPG or PNG, e.g. exported from Canva or scanned) with blank spaces for the name and grade.</p>
+    <p>For your own design, drag each field (Name, Grade, Date…) to where it should print, and set its size. Choose how it's signed: a line to sign by hand, a signature you draw on screen, a typed name, or no signature, with the instructor's name and rank underneath.</p>
+    <p>Certificates fill in each student's name, grade and date by themselves. Download them as pictures, or print them (choose "Save as PDF" to email them).</p>`],
+
   home: ["Home", `<p>Home shows what needs your attention today: the next class, students who've gone quiet, birthdays and milestones, and your announcements.</p><p>Tap any <b>?</b> button in the app for a quick explanation of that feature.</p>`],
   missing: ["Missing students", `<p>Students who haven't trained for <b>14 days or more</b>. People usually drift away quietly before they quit, and a friendly message brings many of them back.</p>
     <ol><li>Tap <b>Email</b> to send a "we miss you" message. You can change the words before it sends.</li><li>Tap <b>Text</b> to open your phone's messages with the text already written.</li>
@@ -404,10 +417,10 @@ async function loadSyllabusProgress(students) {
     q(sb.from("syllabus_items").select("id,belt")),
     fetchAll(() => sb.from("student_skills").select("student_id,item_id").order("student_id").order("item_id"))
   ]);
-  const byBelt = new Map(), done = new Map(), belts = ctx.school.belts || [];
+  const byBelt = new Map(), done = new Map();
   items.forEach(i => { if (!byBelt.has(i.belt)) byBelt.set(i.belt, new Set()); byBelt.get(i.belt).add(i.id); });
   skills.forEach(k => { if (!done.has(k.student_id)) done.set(k.student_id, new Set()); done.get(k.student_id).add(k.item_id); });
-  return new Map(students.map(s => { const set = byBelt.get(nextBelt(s.belt, belts)) || new Set(), mine = done.get(s.id) || new Set();
+  return new Map(students.map(s => { const set = byBelt.get(nextRank(s)) || new Set(), mine = done.get(s.id) || new Set();
     return [s.id, { total: set.size, done: [...set].filter(x => mine.has(x)).length }]; }));
 }
 
@@ -578,8 +591,8 @@ async function invoiceGradingFees(items, fee, date) {
 
 // Record a grading for many students at once: next belt, one more stripe, or a chosen belt.
 function bulkGrading(list) {
-  const belts = ctx.school.belts || [], n = list.length;
-  const nextOf = s => { const i = belts.indexOf(s.belt); return i >= 0 && i < belts.length - 1 ? belts[i + 1] : null; };
+  const belts = allBelts(), n = list.length;
+  const nextOf = s => nextRank(s);
   return sheet(`Record grading for ${n} student${n > 1 ? "s" : ""}`, `
     <div class="checks">
       <label><input type="radio" name="mode" value="next" checked>Move each up to their next belt</label>
@@ -589,14 +602,14 @@ function bulkGrading(list) {
     <label>Stripes<select name="stripes">${stripeOpts(0)}</select></label></div>
     <div class="grid2"><label>Date<input type="date" name="graded_on" required value="${todayIso()}"></label><label>Note<input name="notes" placeholder="optional"></label></div>
     ${gradingFeeField()}
-    <p class="note preview">Each student moves to the belt after theirs in your belt list. Anyone on the top belt is skipped.</p>`, async f => {
+    <p class="note preview">Each student moves to the next grade in their own ranks (kids or adults). Anyone on the top grade is skipped.</p>`, async f => {
     const mode = f.mode.value, rows = [];
     for (const s of list) {
       let belt = s.belt, stripes = Number(f.stripes.value);
       if (mode === "next") { belt = nextOf(s); if (!belt) continue; }
       if (mode === "stripe") { stripes = Math.min(Math.max(maxStripes(), 1), (s.stripes || 0) + 1); }
       if (mode === "set") belt = f.belt.value;
-      rows.push({ student_id: s.id, belt: belt || belts[0], stripes, graded_on: f.graded_on.value, notes: nullIfEmpty(f.notes.value), prev_belt: s.belt, prev_stripes: s.stripes || 0 });
+      rows.push({ student_id: s.id, belt: belt || beltsFor(s)[0], stripes, graded_on: f.graded_on.value, notes: nullIfEmpty(f.notes.value), prev_belt: s.belt, prev_stripes: s.stripes || 0 });
     }
     if (!rows.length) { toast("Nobody to grade (they may already be on the top belt)", true); return false; }
     await q(sb.from("gradings").insert(rows));
@@ -792,7 +805,8 @@ async function route() {
       if (data && data.schools) ctx = { uid, email: who, school: data.schools, role: data.role || "owner" };
       else {
         // Not dojo staff: a parent, or someone about to set up a dojo.
-        let pd = await sb.rpc("guardian_overview_v10");
+        let pd = await sb.rpc("guardian_overview_v11");
+        if (pd.error) pd = await sb.rpc("guardian_overview_v10");
         if (pd.error) pd = await sb.rpc("guardian_overview");   // database not upgraded yet
         if (pd.error) return viewNeedUpgrade();
         ctx = { uid, email: who, parent: pd.data };
@@ -803,7 +817,7 @@ async function route() {
       if (page === "join") return viewWelcome("join");
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent, page === "p" ? id : page === "here" ? "home" : null, extra) : viewWelcome();
     }
-    if ((ctx.school.schema_version || 0) < 10) return viewNeedUpgrade();
+    if ((ctx.school.schema_version || 0) < 11) return viewNeedUpgrade();
     if (page === "members") return viewParent(null, id);
     if (!schoolActive(ctx.school)) return viewPaywall();
     if (page === "form-preview") return viewFillForm(null, id);
@@ -815,7 +829,7 @@ async function route() {
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
       forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments",
-      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings" }[page] || page;
+      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings" }[page] || page;
     shell(area);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ home: viewHome, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
@@ -823,7 +837,7 @@ async function route() {
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
        bill: viewBill, library: () => viewLibrary(id), inbox: () => viewInbox(id), import: viewImport,
-       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id) }[page] || viewHome)();
+       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign }[page] || viewHome)();
   } catch (e) {
     console.error(e);
     const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
@@ -1022,6 +1036,122 @@ function viewPaywall() {
   document.getElementById("out").onclick = () => sb.auth.signOut();
 }
 
+/* ---------- Settings › Grading › Belt ranks editor ---------- */
+// The ranks live as JSON in a hidden textarea, so the Settings unsaved-changes check sees every edit.
+function rankStateOf(sc) {
+  const r = sc?.ranks || {};
+  const adults = (r.adults?.length ? r.adults : (sc?.belts || []).map(n => ({ n }))).map(x => ({ ...normRank(x), o: normRank(x).n }));
+  return { kids_on: !!r.kids_on, kids_until: Number(r.kids_until) || 14, tip: r.tip || "#ffffff", adults,
+    kids: (r.kids || []).map(x => ({ ...normRank(x), o: normRank(x).n })) };
+}
+const rankEditorHtml = sc => `<textarea name="ranks_json" hidden>${esc(JSON.stringify(rankStateOf(sc)))}</textarea><div class="rk" id="rk"></div>`;
+function bindRankEditor(form) {
+  const ta = form.ranks_json, box = form.querySelector("#rk");
+  let st = JSON.parse(ta.value), tab = "adults", openI = -1;
+  const list = () => st[tab];
+  const write = () => { ta.value = JSON.stringify(st); if (typeof settingsSaveBar === "function") settingsSaveBar(); };
+  const rowHtml = (r, i, n) => `<details class="rk-row" data-i="${i}" ${i === openI ? "open" : ""}><summary><span class="rk-sw">${beltSvg(r, 0, st.tip, 54)}</span><span class="rk-t"><b>${esc(r.n || "New grade")}</b><small>${esc(r.l || "")}</small></span></summary>
+    <div class="rk-body">
+      <div class="grid2"><label>Grade name<input data-f="n" maxlength="40" value="${esc(r.n)}" placeholder="e.g. 10th Kyu"></label>
+        <label>Belt name (what students see)<input data-f="l" maxlength="60" value="${esc(r.l)}" placeholder="e.g. Orange & white"></label></div>
+      <div class="rk-cols"><label>Colour<input type="color" data-f="c1" value="${esc(r.c1)}"></label>
+        <label>Second colour<span class="rk-two"><input type="checkbox" data-f="has2" ${r.c2 ? "checked" : ""} aria-label="Use a second colour"><input type="color" data-f="c2" value="${esc(r.c2 || "#ffffff")}" ${r.c2 ? "" : "disabled"} aria-label="Second colour"></span></label>
+        <label>Two colours as<select data-f="p" ${r.c2 ? "" : "disabled"}>${opt("half", "Half and half", r.p)}${opt("centre", "Stripe down the middle", r.p)}</select></label></div>
+      <div class="rk-cols"><label>Stripes on this belt<select data-f="sn">${[0, 1, 2, 3, 4].map(k => opt(String(k), k ? String(k) : "None", String(r.sn))).join("")}</select></label>
+        <label>Stripe colour<input type="color" data-f="sc" value="${esc(r.sc)}" ${r.sn ? "" : "disabled"}></label></div>
+      <div class="actions"><button type="button" class="btn ghost small" data-mv="-1" ${i ? "" : "disabled"}>Move up</button><button type="button" class="btn ghost small" data-mv="1" ${i < n - 1 ? "" : "disabled"}>Move down</button>
+        <button type="button" class="btn ghost small" data-dup>Copy</button><button type="button" class="btn danger small" data-del>Remove</button></div>
+    </div></details>`;
+  function draw() {
+    if (!st.kids_on) tab = "adults";
+    box.innerHTML = `
+      <label class="inline-check"><input type="checkbox" data-k="kids_on" ${st.kids_on ? "checked" : ""}>Use separate kids ranks</label>
+      ${st.kids_on ? `<label class="rk-age">Students move to the adult ranks at age<input type="number" data-k="kids_until" min="4" max="21" value="${st.kids_until}"></label>` : ""}
+      <label class="rk-age">Colour of stripes awarded between gradings<input type="color" data-k="tip" value="${esc(st.tip)}"></label>
+      ${st.kids_on ? `<div class="seg rk-tabs" role="group" aria-label="Which ranks">${[["adults", "Adult ranks"], ["kids", "Kids ranks"]].map(([k, l]) => `<button type="button" data-tab="${k}" class="${tab === k ? "on" : ""}">${l} <b>${st[k].length}</b></button>`).join("")}</div>` : ""}
+      <p class="note">${tab === "kids" ? `Kids ranks, lowest first. Children use these until they turn ${st.kids_until}.` : "Lowest first. Tap a grade to change its name, colours and stripes."}</p>
+      <div class="rk-list">${list().map((r, i) => rowHtml(r, i, list().length)).join("") || `<p class="muted">No grades yet.</p>`}</div>
+      <div class="actions"><button type="button" class="btn ghost small" data-add>+ Add a grade</button>
+        ${tab === "adults" ? `<button type="button" class="btn ghost small" data-tpl>Use the kyu template</button>` : `<button type="button" class="btn ghost small" data-kidtpl>Make kids levels from the adult ranks</button>`}</div>`;
+  }
+  const refreshRow = (det, r) => { det.querySelector(".rk-sw").innerHTML = beltSvg(r, 0, st.tip, 54); det.querySelector(".rk-t b").textContent = r.n || "New grade"; det.querySelector(".rk-t small").textContent = r.l || ""; };
+  const onEdit = e => {
+    const k = e.target.dataset.k;
+    if (k) {
+      if (k === "kids_on") { st.kids_on = e.target.checked; if (st.kids_on && !st.kids.length) { st.kids = kidsFrom(st.adults).map(r => ({ ...r, o: "" })); toast("Kids levels made from your adult ranks. Change them as you like."); } write(); draw(); return; }
+      if (k === "kids_until") st.kids_until = Math.max(4, Math.min(21, Number(e.target.value) || 14));
+      if (k === "tip") { st.tip = e.target.value; box.querySelectorAll(".rk-row").forEach(d => refreshRow(d, list()[Number(d.dataset.i)])); }
+      write(); return;
+    }
+    const f = e.target.dataset.f, det = e.target.closest(".rk-row"); if (!f || !det) return;
+    const r = list()[Number(det.dataset.i)];
+    if (f === "has2") { r.c2 = e.target.checked ? det.querySelector("[data-f=c2]").value : ""; det.querySelector("[data-f=c2]").disabled = det.querySelector("[data-f=p]").disabled = !e.target.checked; }
+    else if (f === "sn") { r.sn = Number(e.target.value) || 0; det.querySelector("[data-f=sc]").disabled = !r.sn; }
+    else r[f] = e.target.value;
+    refreshRow(det, r); write();
+  };
+  box.addEventListener("input", onEdit); box.addEventListener("change", onEdit);
+  box.addEventListener("toggle", e => { if (e.target.matches?.(".rk-row") && e.target.open) openI = Number(e.target.dataset.i); }, true);
+  box.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const det = b.closest(".rk-row"), i = det ? Number(det.dataset.i) : -1, L = list();
+    if (b.dataset.tab) { tab = b.dataset.tab; openI = -1; draw(); return; }
+    if (b.hasAttribute("data-add")) { L.push({ ...RANK_BLANK, c1: L.length ? L[L.length - 1].c1 : "#f4f4f4", o: "" }); openI = L.length - 1; }
+    else if (b.hasAttribute("data-tpl")) { if (L.length && !confirm("Replace your adult ranks with the kyu template? Students keep their current grade names until you change them.")) return; st.adults = KYU_TEMPLATE.map(r => ({ ...r, o: (L.find(x => x.n === r.n) || {}).o || "" })); openI = -1; }
+    else if (b.hasAttribute("data-kidtpl")) { if (L.length && !confirm("Replace your kids ranks with two levels for each adult grade?")) return; st.kids = kidsFrom(st.adults).map(r => ({ ...r, o: (L.find(x => x.n === r.n) || {}).o || "" })); openI = -1; }
+    else if (b.dataset.mv) { const j = i + Number(b.dataset.mv); if (j < 0 || j >= L.length) return; [L[i], L[j]] = [L[j], L[i]]; openI = j; }
+    else if (b.hasAttribute("data-dup")) { L.splice(i + 1, 0, { ...L[i], n: L[i].n + " (copy)", o: "" }); openI = i + 1; }
+    else if (b.hasAttribute("data-del")) { if (!confirm(`Remove ${L[i].n || "this grade"}? Students on it keep it as written until you change their belt.`)) return; L.splice(i, 1); openI = -1; }
+    else return;
+    write(); draw();
+  });
+  form.addEventListener("reset", () => setTimeout(() => { st = JSON.parse(ta.value); openI = -1; draw(); }, 0));
+  // After saving: what's saved becomes each grade's "original" name (renames below compare against it).
+  form.__ranksSaved = () => { ["adults", "kids"].forEach(k => st[k].forEach(r => { r.o = r.n; })); ta.value = JSON.stringify(st); };
+  draw();
+}
+// Save: tidy and check the ranks, move students (and syllabus items) to renamed grades.
+async function saveRanks(f) {
+  const st = JSON.parse(f.ranks_json.value);
+  for (const [k, word] of [["adults", "adult"], ["kids", "kids"]]) {
+    if (k === "kids" && !st.kids_on) continue;
+    const L = st[k];
+    if (!L.length) throw new Error(`Add at least one ${word} grade`);
+    if (L.some(r => !String(r.n || "").trim())) throw new Error(`Give every ${word} grade a name`);
+    const names = L.map(r => r.n.trim().toLowerCase());
+    if (new Set(names).size !== names.length) throw new Error(`Two ${word} grades have the same name`);
+  }
+  const ranks = { kids_on: !!st.kids_on, kids_until: st.kids_until, tip: st.tip, adults: st.adults.map(normRank), kids: st.kids.map(normRank) };
+  const renames = [...st.adults, ...(st.kids_on ? st.kids : [])].filter(r => r.o && r.o !== r.n.trim()).map(r => [r.o, r.n.trim()]);
+  for (const [from, to] of renames) {
+    await q(sb.from("students").update({ belt: to }).eq("belt", from));
+    await q(sb.from("syllabus_items").update({ belt: to }).eq("belt", from));
+  }
+  return { ranks, belts: [...new Set([...(ranks.kids_on ? ranks.kids : []), ...ranks.adults].map(r => r.n))] };
+}
+
+/* ---------- Settings › Club details & statistics ---------- */
+async function drawClubStats() {
+  const box = document.getElementById("club-stats"); if (!box) return;
+  const [studs, famN, cls, att28] = await Promise.all([
+    fetchAll(() => sb.from("students").select("id,dob,belt,rank_system,joined,stripes").eq("active", true).order("id")),
+    sb.from("families").select("id", { count: "exact", head: true }).then(r => r.count || 0),
+    q(sb.from("classes").select("id").eq("active", true)),
+    sb.from("attendance").select("id", { count: "exact", head: true }).gte("class_date", addDays(todayIso(), -28)).then(r => r.count || 0)]);
+  const R = rankSet(), kids = studs.filter(s => R.kids ? sysOf(s) === "kids" : s.dob && ageOn(s.dob) < 18).length;
+  const ages = studs.filter(s => s.dob).map(s => ageOn(s.dob)), avgAge = ages.length ? Math.round(ages.reduce((a, b) => a + b, 0) / ages.length) : null;
+  const tile = (n, l) => `<div class="cstat"><b>${n}</b><span>${l}</span></div>`;
+  const dist = (list, sys) => list.map(r => ({ r, n: studs.filter(s => s.belt === r.n && (!R.kids || sysOf(s) === sys)).length }));
+  const bars = (title, rows) => { const max = Math.max(1, ...rows.map(x => x.n));
+    return `<p class="flabel">${title}</p>${rows.map(({ r, n }) => `<div class="bdist"><span class="bdist-b">${beltSvg(r, 0, R.tip, 40)}</span><span class="bdist-n">${esc(r.n)}</span>
+      <span class="bdist-bar" aria-hidden="true"><i style="width:${Math.round(n / max * 100)}%"></i></span><b>${n}</b></div>`).join("")}`; };
+  box.innerHTML = `<div class="cstats">${tile(studs.length, "active students")}${tile(`${kids} / ${studs.length - kids}`, R.kids ? "kids / adult ranks" : "kids / adults")}
+      ${tile(famN, "families")}${tile(cls.length, "classes a week")}${tile(Math.round(att28 / 4), "check-ins a week (last 4 weeks)")}
+      ${tile(studs.filter(s => daysAgo(s.joined) <= 90).length, "joined in the last 3 months")}${avgAge != null ? tile(avgAge, "average age") : ""}</div>
+    ${bars(R.kids ? "Students on each adult grade" : "Students on each grade", dist(R.adults, "adults"))}${R.kids ? bars("Students on each kids grade", dist(R.kids, "kids")) : ""}
+    <p class="note">More in <a href="#/reports">Reports</a>.</p>`;
+}
+
 // Settings › Payment methods: how members can pay this dojo (shown on invoices, emails and the members page).
 function paymentSettingsHtml(sc) {
   const m = sc.payment_methods || {};
@@ -1095,6 +1225,113 @@ const BELT_COLOURS = [[/white/i, "#f4f4f4"], [/yellow|gold/i, "#f2c230"], [/oran
   [/green/i, "#2e9e5b"], [/purple|violet/i, "#7d4cc9"], [/brown/i, "#7a4a26"], [/black/i, "#111111"], [/gr[ae]y|silver/i, "#9aa0a6"]];
 const beltColour = b => (BELT_COLOURS.find(([r]) => r.test(b || "")) || [null, "#8a8f98"])[1];
 const beltSwatch = (b, stripes = 0) => `<span class="belt-sw" style="--belt:${beltColour(b)}" aria-hidden="true">${stripes ? `<i>${"▮".repeat(Math.min(stripes, 6))}</i>` : ""}</span>`;
+
+/* ---------- rank systems: kids and adults, each grade with its own name, colours and stripes ---------- */
+// schools.ranks = { kids_on, kids_until, tip, adults: [rank], kids: [rank] }
+// rank = { n: grade name (e.g. "10th Kyu"), l: belt name (e.g. "Orange & white"), c1, c2 (second colour or ""),
+//          p: "half" | "centre" (how two colours sit), sn: stripes that are part of the belt, sc: their colour }
+const RANK_BLANK = { n: "", l: "", c1: "#f4f4f4", c2: "", p: "half", sn: 0, sc: "#111111" };
+const normRank = x => ({ n: String(x?.n ?? "").trim().slice(0, 40), l: String(x?.l ?? "").trim().slice(0, 60), c1: x?.c1 || beltColour(x?.n),
+  c2: x?.c2 || "", p: x?.p === "centre" ? "centre" : "half", sn: Math.max(0, Math.min(4, Number(x?.sn) || 0)), sc: x?.sc || "#111111" });
+function rankSet(sc = ctx?.school) {
+  const r = sc?.ranks || {};
+  let adults = (r.adults || []).filter(x => x && x.n).map(normRank);
+  if (!adults.length) adults = (sc?.belts || []).map(n => normRank({ n }));
+  const kids = r.kids_on ? (r.kids || []).filter(x => x && x.n).map(normRank) : [];
+  return { adults, kids: kids.length ? kids : null, until: kids.length ? (Number(r.kids_until) || 14) : null, tip: r.tip || "#ffffff" };
+}
+// Which ranks a student uses: their own choice, or kids until the changeover age.
+function sysOf(s, sc = ctx?.school) {
+  const R = rankSet(sc); if (!R.kids) return "adults";
+  if (s?.rank_system === "kids" || s?.rank_system === "adults") return s.rank_system;
+  const a = s?.dob ? ageOn(s.dob) : null;
+  if (a != null) return a < R.until ? "kids" : "adults";
+  return R.kids.some(r => r.n === s?.belt) && !R.adults.some(r => r.n === s?.belt) ? "kids" : "adults";
+}
+const ranksFor = (s, sc = ctx?.school) => { const R = rankSet(sc); return (sysOf(s, sc) === "kids" ? R.kids : R.adults) || R.adults; };
+const beltsFor = (s, sc = ctx?.school) => ranksFor(s, sc).map(r => r.n);
+const allBelts = (sc = ctx?.school) => { const R = rankSet(sc); return [...new Set([...(R.kids || []), ...R.adults].map(r => r.n))]; };
+function rankOf(belt, s, sc = ctx?.school) {
+  if (!belt) return null;
+  const R = rankSet(sc);
+  return ranksFor(s, sc).find(r => r.n === belt) || [...(R.kids || []), ...R.adults].find(r => r.n === belt) || normRank({ n: belt });
+}
+// The next grade in the student's own system. A child who has just moved to the adult ranks carries on from the same-named grade.
+function nextRank(s, sc = ctx?.school) {
+  const list = beltsFor(s, sc), i = list.indexOf(s?.belt);
+  if (i >= 0) return i < list.length - 1 ? list[i + 1] : null;
+  return s?.belt ? null : list[0] || null;
+}
+const rankLabel = (belt, s, sc) => { const r = rankOf(belt, s, sc); return r ? r.n + (r.l ? " · " + r.l : "") : "No belt"; };
+const lum = hex => { const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex || ""); if (!m) return 0.5;
+  const [r, g, b] = m.slice(1).map(x => parseInt(x, 16) / 255); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+// A small belt drawing: its colours, the stripes that are part of the grade, then stripes earned since the last grading.
+function beltSvg(rank, earned = 0, tip = "#ffffff", w = 46) {
+  if (!rank) return `<span class="belt-svg belt-none" aria-hidden="true"></span>`;
+  const h = Math.round(w * 0.3), c1 = rank.c1, c2 = rank.c2;
+  const body = !c2 ? `<rect width="${w}" height="${h}" fill="${esc(c1)}"/>`
+    : rank.p === "centre" ? `<rect width="${w}" height="${h}" fill="${esc(c1)}"/><rect y="${h / 3}" width="${w}" height="${h / 3}" fill="${esc(c2)}"/>`
+    : `<rect width="${w}" height="${h / 2}" fill="${esc(c1)}"/><rect y="${h / 2}" width="${w}" height="${h / 2}" fill="${esc(c2)}"/>`;
+  const bars = [];
+  let x = w - 5;
+  for (let i = 0; i < (rank.sn || 0); i++, x -= 4.5) bars.push(`<rect x="${x}" width="2.6" height="${h}" fill="${esc(rank.sc)}"/>`);
+  const t = Math.abs(lum(tip) - lum(c1)) < 0.25 ? (lum(c1) > 0.5 ? "#111111" : "#ffffff") : tip;
+  for (let i = 0; i < Math.min(earned || 0, 6); i++, x -= 4.5) bars.push(`<rect x="${x}" width="2.6" height="${h}" fill="${esc(t)}"/>`);
+  return `<svg class="belt-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><g>${body}${bars.join("")}</g><rect x=".5" y=".5" width="${w - 1}" height="${h - 1}" rx="2" fill="none" stroke="rgba(127,127,127,.55)"/></svg>`;
+}
+const beltOf = (s, sc = ctx?.school) => beltSvg(rankOf(s?.belt, s, sc), s?.stripes || 0, rankSet(sc).tip);
+// A starting point: kyu grades with Kyokushin-style colours. Every name and colour can be changed.
+const KYU_TEMPLATE = [["Beginner", "White", "#f4f4f4"], ["10th Kyu", "Orange", "#f08a24"], ["9th Kyu", "Orange with blue stripe", "#f08a24", 1, "#2f6fd6"],
+  ["8th Kyu", "Blue", "#2f6fd6"], ["7th Kyu", "Blue with yellow stripe", "#2f6fd6", 1, "#f2c230"], ["6th Kyu", "Yellow", "#f2c230"],
+  ["5th Kyu", "Yellow with green stripe", "#f2c230", 1, "#2e9e5b"], ["4th Kyu", "Green", "#2e9e5b"], ["3rd Kyu", "Green with brown stripe", "#2e9e5b", 1, "#7a4a26"],
+  ["2nd Kyu", "Brown", "#7a4a26"], ["1st Kyu", "Brown with black stripe", "#7a4a26", 1, "#111111"], ["1st Dan", "Black", "#111111", 1, "#d4a017"]]
+  .map(([n, l, c1, sn = 0, sc = "#111111"]) => normRank({ n, l, c1, sn, sc }));
+// Kids version: two levels per grade, half white and half the grade's colour, level 2 with a black stripe.
+const kidsFrom = adults => adults.filter(r => !/dan/i.test(r.n)).flatMap(r => r.c1.toLowerCase() === "#f4f4f4" ? [normRank({ ...r })] : [
+  normRank({ n: r.n, l: `White & ${(r.l || "").split(" with ")[0].toLowerCase() || "colour"}`, c1: "#f4f4f4", c2: r.c1, p: "half", sn: 0 }),
+  normRank({ n: `${r.n} (level 2)`, l: `White & ${(r.l || "").split(" with ")[0].toLowerCase() || "colour"}, black stripe`, c1: "#f4f4f4", c2: r.c1, p: "half", sn: 1, sc: "#111111" })]);
+
+/* ---------- student profile pictures ---------- */
+function avatar(s, prof, size = 40) {
+  const p = prof || {};
+  if (p.photo) return `<img class="avatar" src="${esc(p.photo)}" alt="" width="${size}" height="${size}" style="width:${size}px;height:${size}px">`;
+  const hue = [...(String(s.id || "") + (s.first_name || "x"))].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 3600, 7) % 360;
+  return `<span class="avatar" aria-hidden="true" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.38)}px;background:hsl(${hue} 45% 32%)">${esc(((s.first_name || "?")[0] + ((s.last_name || "")[0] || "")).toUpperCase())}</span>`;
+}
+const shownName = (s, prof) => prof?.preferred_name && prof.preferred_name.toLowerCase() !== (s.first_name || "").toLowerCase()
+  ? `${prof.preferred_name} ${s.last_name || ""}`.trim() : fullName(s);
+// Shrink a photo to a small square for profiles (a few KB).
+function photoToDataUrl(file, size = 160) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const c = document.createElement("canvas"); c.width = c.height = size;
+      const k = Math.min(img.width, img.height), sx = (img.width - k) / 2, sy = (img.height - k) / 2;
+      c.getContext("2d").drawImage(img, sx, sy, k, k, 0, 0, size, size);
+      URL.revokeObjectURL(url); resolve(c.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("That picture couldn't be opened. Try a JPG or PNG.")); };
+    img.src = url;
+  });
+}
+let profileCache = null;
+async function loadProfiles(force) {
+  if (profileCache && !force) return profileCache;
+  const rows = await fetchAll(() => sb.from("student_profiles").select("student_id,preferred_name,instructor_note,photo").order("student_id"));
+  profileCache = new Map(rows.map(r => [r.student_id, r]));
+  return profileCache;
+}
+
+/* ---------- class allowances (e.g. 1 class a week, 5 classes in Term 1) ---------- */
+const PERIODS = [["week", "a week"], ["fortnight", "a fortnight"], ["month", "a month"], ["term", "a school term"]];
+const ALLOW_PERIODS = [...PERIODS, ["dates", "between two dates"], ["total", "in total (class pack)"]];
+const allowText = a => !a ? "" : a.off ? `${a.limit} class${a.limit === 1 ? "" : "es"} · ${a.label}`
+  : a.used > a.limit ? `${a.used - a.limit} over (${a.used}/${a.limit}) ${a.label}` : `${a.limit - a.used}/${a.limit} left ${a.label}`;
+const allowTag = a => !a ? "" : `<span class="tag ${a.off ? "off" : a.used > a.limit ? "warn" : a.used === a.limit ? "full" : "ok"} allow">${esc(allowText(a))}</span>`;
+async function loadAllowances(day) {
+  const { data, error } = await sb.rpc("kc_allowances", { p_day: day });
+  return error ? {} : (data || {});
+}
 const ring = (pct, big, small) => `<div class="ring" role="img" aria-label="${Math.round(pct * 100)}% of the way"><svg viewBox="0 0 36 36" aria-hidden="true">
   <circle cx="18" cy="18" r="15.9155" class="ring-bg"/><circle cx="18" cy="18" r="15.9155" class="ring-fg" stroke-dasharray="${Math.max(0, Math.min(100, Math.round(pct * 100)))} 100"/></svg>
   <div class="ring-txt"><b>${big}</b><span>${small}</span></div></div>`;
@@ -1148,7 +1385,7 @@ async function viewParent(data, tab, extra) {
   const isStaff = !!ctx.school;
   if (!data) {
     root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`;
-    let r = await sb.rpc("guardian_overview_v10"); if (r.error) r = await sb.rpc("guardian_overview");
+    let r = await sb.rpc("guardian_overview_v11"); if (r.error) r = await sb.rpc("guardian_overview_v10"); if (r.error) r = await sb.rpc("guardian_overview");
     data = await q(Promise.resolve(r)); pState.files = null;
   }
   pState.data = data;
@@ -1169,7 +1406,7 @@ async function viewParent(data, tab, extra) {
     main.innerHTML = `<div class="empty"><h2>Nothing linked yet</h2><p>${isStaff ? "Add your own email under Parent access on a family to preview what parents see." : "Ask your dojo to add this email or mobile number."}</p></div>`;
     return;
   }
-  const refresh = async (t = tab, x) => { const fresh = await q(sb.rpc("guardian_overview_v10")); if (ctx.parent) ctx.parent = fresh; viewParent(fresh, t, x); };
+  const refresh = async (t = tab, x) => { const fresh = await q(sb.rpc("guardian_overview_v11")); if (ctx.parent) ctx.parent = fresh; viewParent(fresh, t, x); };
   await ({ home: pHome, progress: pProgress, library: pLibrary, messages: pMessages, me: pMe }[tab])(main, data, { refresh, base, extra, kids, schools, prof, isStaff });
   window.scrollTo(0, 0);
 }
@@ -1195,9 +1432,9 @@ async function pHome(main, data, { refresh, base, kids, prof, isStaff }) {
     ${anns.map(a => { const af = files.filter(f => f.announcement_id === a.id);
       return `<section class="card ann-card"><p class="eyebrow">📣 ${esc(a.school || "")} · ${fmtDate(a.created_at)}</p><h2>${esc(a.title)}</h2>${a.body ? `<p class="ann-body">${esc(a.body)}</p>` : ""}${mediaTiles(af)}</section>`; }).join("")}
     ${kids.map(k => { const g = gradingProgress(k, k.stats || {}, k.school, k.skills?.length ? { total: k.skills.length, done: k.skills.filter(x => x.done).length } : null);
-      const nb = nextBelt(k.belt, k.school.belts || []), b = badgesFor(k);
-      return `<a class="card kidcard" href="${base}progress" data-kid="${k.id}"><div class="kid-top">${beltSwatch(k.belt, k.stripes)}
-          <div><h2>${esc(k.first_name)}${k.dob && isBirthday(k.dob, todayIso()) ? " 🎂" : ""}</h2><p class="muted">${esc(beltText(k))}${k.on_hold_until ? " · on hold" : ""}</p></div>
+      const nb = nextRank(k, k.school), b = badgesFor(k);
+      return `<a class="card kidcard" href="${base}progress" data-kid="${k.id}"><div class="kid-top">${avatar(k, k.profile, 46)}
+          <div><h2>${esc(k.first_name)}${k.dob && isBirthday(k.dob, todayIso()) ? " 🎂" : ""}</h2><p class="muted kid-belt">${beltOf(k, k.school)} ${esc(beltText(k))}${k.on_hold_until ? " · on hold" : ""}</p>${k.allowance ? `<p>${allowTag(k.allowance)}</p>` : ""}</div>
           ${nb ? ring(g.pct, g.ready ? "✓" : Math.round(g.pct * 100) + "%", g.ready ? "ready" : "to " + esc(nb)) : ""}</div>
         <div class="kid-stats"><span><b>${k.stats?.total_classes || 0}</b> class${k.stats?.total_classes === 1 ? "" : "es"}</span><span><b>${b.streak}</b> week${b.streak === 1 ? "" : "s"} in a row</span><span>${b.earned[0] ? b.earned[0].icon + " " + esc(b.earned[0].label) : b.next ? `${b.next.togo} to ${esc(b.next.label)}` : ""}</span></div></a>`; }).join("")}`;
   fillThumbs(main);
@@ -1230,17 +1467,18 @@ async function pProgress(main, data, { refresh, kids }) {
   const files = await loadParentFiles();
   const k = kids.find(x => x.id === pState.kid) || kids[0];
   if (!k) { main.innerHTML = `<div class="empty"><h2>No students linked</h2></div>`; return; }
-  const belts = k.school.belts || [], bi = belts.indexOf(k.belt), nb = nextBelt(k.belt, belts);
+  const ranks = ranksFor(k, k.school), bi = ranks.findIndex(r => r.n === k.belt), nb = nextRank(k, k.school), cur = rankOf(k.belt, k, k.school);
   const skills = k.skills || [], sylP = skills.length ? { total: skills.length, done: skills.filter(x => x.done).length } : null;
   const g = gradingProgress(k, k.stats || {}, k.school, sylP), st = k.stats || {}, att = k.attendance || [], b = badgesFor(k);
   const cats = [...new Set(skills.map(x => x.category))], beltFiles = files.filter(f => f.kind === "library" && nb && f.belt === nb);
   main.innerHTML = `
     ${kids.length > 1 ? `<div class="seg kid-switch" role="group" aria-label="Choose a child">${kids.map(x => `<button type="button" data-kid="${x.id}" class="${x.id === k.id ? "on" : ""}">${esc(x.first_name)}</button>`).join("")}</div>` : ""}
-    <section class="card hero" style="--belt:${beltColour(k.belt)}"><div class="hero-belt" aria-hidden="true"></div>
+    <section class="card hero" style="--belt:${esc(cur?.c1 || "#8a8f98")};--belt2:${esc(cur?.c2 || cur?.c1 || "#8a8f98")}"><div class="hero-belt" aria-hidden="true"></div>
       <h1>${esc(fullName(k))}</h1><p class="muted">${k.dob ? `Age ${ageOn(k.dob)} · ` : ""}Training since ${fmtDate(k.joined)}</p>
       <p class="hero-rank">${esc(beltText(k))}</p>
       ${k.on_hold_until ? `<p class="note">Membership on hold until ${fmtDate(k.on_hold_until)}.</p>` : ""}
-      ${belts.length > 1 ? `<div class="journey" aria-label="Belt journey">${belts.map((x, i) => `<span class="jstep ${i < bi ? "done" : i === bi ? "now" : ""}" title="${esc(x)}"><i style="--belt:${beltColour(x)}"></i><em>${esc(x)}</em></span>`).join("")}</div>` : ""}</section>
+      ${k.allowance ? `<p>${allowTag(k.allowance)}</p>` : ""}
+      ${ranks.length > 1 ? `<div class="journey" aria-label="Belt journey">${ranks.map((x, i) => `<span class="jstep ${i < bi ? "done" : i === bi ? "now" : ""}" title="${esc(x.n + (x.l ? " · " + x.l : ""))}">${beltSvg(x, 0, "#fff", 30)}<em>${esc(x.n)}</em></span>`).join("")}</div>` : ""}</section>
     ${nb ? `<section class="card"><div class="next-row">${ring(g.pct, g.ready ? "✓" : Math.round(g.pct * 100) + "%", g.ready ? "ready!" : "there")}
       <div><h2>Next: ${esc(nb)}</h2>${g.ready ? `<p class="tag ok">Ready for grading</p>` : ""}
         <p class="stat"><b>${g.classes}</b> of ${g.needC} classes · <b>${g.months}</b> of ${g.needM} months${sylP ? ` · syllabus <b>${sylP.done}</b> of ${sylP.total}` : ""}</p></div></div></section>` : ""}
@@ -1264,13 +1502,13 @@ async function pProgress(main, data, { refresh, kids }) {
 async function pLibrary(main, data, { refresh, kids }) {
   const files = (await loadParentFiles()).filter(f => f.kind === "library");
   let cat = "All";
-  const nexts = [...new Set(kids.map(k => nextBelt(k.belt, k.school.belts || [])).filter(Boolean))];
+  const nexts = [...new Set(kids.map(k => nextRank(k, k.school)).filter(Boolean))];
   const draw = () => {
     const shown = files.filter(f => cat === "All" || f.category === cat);
     const forNext = cat === "All" ? files.filter(f => nexts.includes(f.belt)) : [];
     main.innerHTML = `<h1 class="ptitle">Library</h1><p class="muted" style="margin-top:-6px">Syllabus, grading information, videos and forms from the dojo.</p>
       <div class="seg" role="group" aria-label="Category">${["All", ...FILE_CATS].filter(c => c === "All" || files.some(f => f.category === c)).map(c => `<button type="button" data-cat="${c}" class="${c === cat ? "on" : ""}">${c}</button>`).join("")}</div>
-      ${forNext.length ? `<section class="card notice"><h2>For ${esc(kids.filter(k => nexts.includes(nextBelt(k.belt, k.school.belts || []))).map(k => k.first_name).join(" & "))}'s next grading</h2>${mediaTiles(forNext)}</section>` : ""}
+      ${forNext.length ? `<section class="card notice"><h2>For ${esc(kids.filter(k => nexts.includes(nextRank(k, k.school))).map(k => k.first_name).join(" & "))}'s next grading</h2>${mediaTiles(forNext)}</section>` : ""}
       <section class="card">${shown.filter(f => !forNext.includes(f)).map(f => fileRow(f)).join("") || `<p class="muted">${files.length ? "Nothing else here." : "The dojo hasn't added anything yet."}</p>`}</section>`;
     fillThumbs(main);
   };
@@ -1327,6 +1565,13 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
   const n = prof.notify || {}, on = k => n[k] !== false;
   const forms = data.forms || [], replyTo = Object.values(data.reply_email || {}).find(Boolean) || "";
   main.innerHTML = `<h1 class="ptitle">Me</h1>
+    ${kids.length ? `<section class="card"><h2>${kids.length > 1 ? "Your children's profiles" : `${esc(kids[0].first_name)}'s profile`}</h2>
+      <p class="note" style="margin-top:0">Shown to instructors when your child checks in.</p>
+      ${kids.map(k => { const p = k.profile || {}; return `<form class="kidprof" data-prof="${k.id}"><div class="prof-top">${avatar(k, p, 64)}<div><strong>${esc(fullName(k))}</strong><p class="muted kid-belt">${beltOf(k, k.school)} ${esc(beltText(k))}</p></div></div>
+        <div class="grid2"><label>Preferred name<input name="preferred_name" maxlength="40" value="${esc(p.preferred_name)}" placeholder="e.g. Alex"></label>
+          <label>Photo<input type="file" name="photo" accept="image/*"></label></div>
+        <label>Anything instructors should know (allergies, medical, anything else)<input name="instructor_note" maxlength="300" value="${esc(p.instructor_note)}" placeholder="e.g. Asthma: inhaler in bag"></label>
+        <div class="actions">${isStaff ? `<span class="note">Parents save this from their own login.</span>` : `<button class="btn small" type="submit">Save profile</button>${p.photo ? `<button class="btn ghost small" type="button" data-nophoto="${k.id}">Remove photo</button>` : ""}`}</div></form>`; }).join("")}</section>` : ""}
     ${invs.length ? `<section class="card" id="payments"><h2>Payments</h2>
       <p class="stat">${owing ? `Owing <b>${money(owing)}</b>` : "All paid up. Thank you!"}</p>
       ${invs.slice(0, 12).map(i => `<div class="hist"><span>${esc(i.description)} ${statusTag(i)}<span class="sub muted">${invNo(i)}${i.paid_on ? " · paid " + fmtDate(i.paid_on) : ""}</span></span><strong>${money(i.amount)}</strong></div>`).join("")}
@@ -1364,6 +1609,17 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
     <div class="actions" style="margin:8px 0 30px">${replyTo ? `<a class="btn ghost" href="${esc(mailHref(replyTo, `Question for ${schools0(data)}`, ""))}">Email the dojo</a>` : ""}${isStaff ? "" : `<button class="btn ghost" id="out">Sign out</button>`}</div>`;
   bindParentCommon(main, files, refresh);
   const out = document.getElementById("out"); if (out) out.onclick = () => sb.auth.signOut();
+  // Child profiles: photo, preferred name and a note for instructors.
+  const saveProf = async (f, photo) => {
+    const k = kids.find(x => x.id === f.dataset.prof);
+    await q(sb.rpc("guardian_save_profile", { p_student: k.id, p_name: f.preferred_name.value, p_note: f.instructor_note.value,
+      p_photo: photo === undefined ? null : photo, p_photo_set: photo !== undefined }));
+    toast(`${k.first_name}'s profile saved`); refresh("me");
+  };
+  if (!isStaff) main.querySelectorAll("form[data-prof]").forEach(f => {
+    f.onsubmit = guard(async e => { e.preventDefault(); const file = f.photo.files[0]; await saveProf(f, file ? await photoToDataUrl(file) : undefined); });
+    const np = f.querySelector("[data-nophoto]"); if (np) np.onclick = guard(() => saveProf(f, null));
+  });
   const form = document.getElementById("contact");
   if (form) form.onsubmit = guard(async e => {
     e.preventDefault();
@@ -1982,13 +2238,15 @@ async function viewReports() {
 async function viewCheckin() {
   const v = loading();
   const today = todayIso();
-  const [classes, students, isOverdue, stats, trials, reviewCount] = await Promise.all([
+  const [classes, students, isOverdue, stats, trials, reviewCount, profs] = await Promise.all([
     q(sb.from("classes").select("*").eq("active", true)),
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,family_id,dob").eq("active", true).order("first_name")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,family_id,dob,rank_system,plan_id").eq("active", true).order("first_name")),
     overdueCheck(), loadStats(),
     q(sb.from("leads").select("id,name,student_name").eq("trial_date", today).in("status", ["new", "booked"])),
-    sb.from("students").select("id", { count: "exact", head: true }).eq("needs_review", true).then(r => r.count || 0)
+    sb.from("students").select("id", { count: "exact", head: true }).eq("needs_review", true).then(r => r.count || 0),
+    loadProfiles(true).catch(() => new Map())
   ]);
+  let allow = {};
   if (!classes.length) {
     v.innerHTML = `<div class="empty"><h2>Add your classes first</h2><p>Check-in works one class at a time.</p><a class="btn" href="#/classes">Add classes</a></div>`;
     return;
@@ -2025,7 +2283,7 @@ async function viewCheckin() {
   const list = document.getElementById("ci-list");
   function draw() {
     const term = search.toLowerCase();
-    let rows = students.filter(s => fullName(s).toLowerCase().includes(term));
+    let rows = students.filter(s => (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(term));
     if (order === "regulars") rows = [...rows].sort((a, b) => (regular.get(b.id) || 0) - (regular.get(a.id) || 0));
     document.getElementById("ci-count").textContent = `${present.size} in class`;
     document.getElementById("ci-order").textContent = order === "regulars" ? "Showing regulars of this class first · Switch to A–Z" : "Showing A–Z · Switch to regulars first";
@@ -2035,9 +2293,10 @@ async function viewCheckin() {
       const tags = (isBirthday(s.dob, ci.date) ? ` <span class="tag new">🎂 Birthday${ageOn(s.dob, ci.date) ? ", turns " + ageOn(s.dob, ci.date) : ""}</span>` : "")
         + (on && MILESTONES.includes(n) ? ` <span class="tag ok">🎉 ${ordinal(n)} class</span>` : "")
         + (!on && MILESTONES.includes(n + 1) ? ` <span class="tag">${ordinal(n + 1)} class next</span>` : "")
-        + (isOverdue(s) ? ` <span class="tag warn">Payment overdue</span>` : "");
-      return `<button class="row checkin ${on?"on":""}" data-id="${s.id}" aria-pressed="${on}">
-      <span><strong>${esc(fullName(s))}</strong>${tags}<span class="sub">${esc(beltText(s))}</span></span><span class="tick">${on?"✓":""}</span></button>`;
+        + (isOverdue(s) ? ` <span class="tag warn">Payment overdue</span>` : "") + (allow[s.id] ? " " + allowTag(allow[s.id]) : "");
+      const pr = profs.get(s.id);
+      return `<button class="row checkin ${on?"on":""}" data-id="${s.id}" aria-pressed="${on}">${avatar(s, pr, 42)}
+      <span class="ci-main"><strong>${esc(shownName(s, pr))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}</span></span>${pr?.instructor_note ? `<span class="sub ci-note">⚠ ${esc(pr.instructor_note)}</span>` : ""}</span><span class="tick">${on?"✓":""}</span></button>`;
     }).join("") || `<p class="muted">No match.</p>`;
   }
   async function loadAtt() {
@@ -2049,6 +2308,7 @@ async function viewCheckin() {
     ]);
     rows.forEach(r => present.set(r.student_id, r.id));
     recent.forEach(r => regular.set(r.student_id, (regular.get(r.student_id) || 0) + 1));
+    allow = await loadAllowances(ci.date);
     draw();
   }
   list.onclick = guard(async e => {
@@ -2056,16 +2316,21 @@ async function viewCheckin() {
     const sid = b.dataset.id, cur = present.get(sid);
     if (cur === "pending") return;
     if (cur) {
-      present.delete(sid); total.set(sid, Math.max(0, (total.get(sid) || 1) - 1)); draw();
+      present.delete(sid); total.set(sid, Math.max(0, (total.get(sid) || 1) - 1));
+      if (allow[sid] && !allow[sid].off) allow[sid].used = Math.max(0, allow[sid].used - 1);
+      draw();
       const { error } = await sb.from("attendance").delete().eq("id", cur);
       if (error) { toast(error.message, true); await loadAtt(); }
     } else {
       present.set(sid, "pending"); draw();
       const { data, error } = await sb.from("attendance").insert({ student_id: sid, class_id: ci.classId, class_date: ci.date }).select("id").single();
       if (error) { present.delete(sid); draw(); toast(error.message, true); return; }
-      present.set(sid, data.id); total.set(sid, (total.get(sid) || 0) + 1); draw();
+      present.set(sid, data.id); total.set(sid, (total.get(sid) || 0) + 1);
+      const a = allow[sid]; if (a && !a.off) a.used++;
+      draw();
       const n = total.get(sid), st = students.find(x => x.id === sid);
-      if (MILESTONES.includes(n)) toast(`🎉 That's ${st.first_name}'s ${ordinal(n)} class!`);
+      if (a && !a.off && a.used > a.limit) toast(`${st.first_name} has now used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${a.label}.`, true);
+      else if (MILESTONES.includes(n)) toast(`🎉 That's ${st.first_name}'s ${ordinal(n)} class!`);
     }
   });
   document.getElementById("ci-order").onclick = () => {
@@ -2088,12 +2353,12 @@ async function viewCheckin() {
 async function viewStudents(startFilter) {
   const v = loading();
   const [students, stats, isOverdue, plans, usage] = await Promise.all([
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted,hold_from,hold_until, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted,hold_from,hold_until,rank_system, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
     loadStats(), overdueCheck(), loadPlans(), isOwner() ? loadUsage() : null
   ]);
   const P = new Map(plans.map(p => [p.id, p]));
   const last = new Map([...stats].filter(([, st]) => st.last_seen).map(([id, st]) => [id, st.last_seen]));
-  const belts = ctx.school.belts || [];
+  const belts = allBelts();
   const SORTS = { name: (a, b) => fullName(a).localeCompare(fullName(b)),
     seen: (a, b) => (last.get(a.id) || "0").localeCompare(last.get(b.id) || "0"),
     belt: (a, b) => (belts.indexOf(b.belt) - belts.indexOf(a.belt)) || ((b.stripes || 0) - (a.stripes || 0)) || fullName(a).localeCompare(fullName(b)),
@@ -2107,9 +2372,55 @@ async function viewStudents(startFilter) {
   const counts = Object.fromEntries(FILTERS.map(([k]) => [k, students.filter(match[k]).length]));
   let term = "", filter = match[startFilter] ? startFilter : counts.review ? "review" : "active", selecting = false;
   const sel = new Set();
+  // More filters, in a pop-up: kids/adults, age, belt, plan, family, joined, last seen and more.
+  const R = rankSet(), kidsAge = R.until || 18;
+  const isKid = s => R.kids ? sysOf(s) === "kids" : (s.dob ? ageOn(s.dob) < 18 : false);
+  const FL0 = { group: "", ageMin: "", ageMax: "", belts: [], plans: [], family: "", joined: "", seen: "", bday: false, contact: false };
+  let fl = { ...FL0 };
+  try { fl = { ...FL0, ...JSON.parse(sessionStorage.getItem("s-filters") || "{}") }; } catch { /* ignore */ }
+  const flCount = () => ["group", "family", "joined", "seen"].filter(k => fl[k]).length + (fl.ageMin !== "" || fl.ageMax !== "" ? 1 : 0)
+    + (fl.belts.length ? 1 : 0) + (fl.plans.length ? 1 : 0) + (fl.bday ? 1 : 0) + (fl.contact ? 1 : 0);
+  const flMatch = s => {
+    const age = s.dob ? ageOn(s.dob) : null;
+    if (fl.group === "kids" && !isKid(s)) return false;
+    if (fl.group === "adults" && isKid(s)) return false;
+    if (fl.ageMin !== "" && (age == null || age < Number(fl.ageMin))) return false;
+    if (fl.ageMax !== "" && (age == null || age > Number(fl.ageMax))) return false;
+    if (fl.belts.length && !fl.belts.includes(s.belt || "")) return false;
+    if (fl.plans.length && !fl.plans.includes(s.plan_id || "none")) return false;
+    if (fl.family === "yes" && !s.family_id) return false;
+    if (fl.family === "no" && s.family_id) return false;
+    if (fl.joined && daysAgo(s.joined) > Number(fl.joined)) return false;
+    if (fl.seen) { const d = last.get(s.id) ? daysAgo(last.get(s.id)) : 99999; if (fl.seen.startsWith("-") ? d > -Number(fl.seen) : d < Number(fl.seen)) return false; }
+    if (fl.bday && !(s.dob && Number(s.dob.slice(5, 7)) === new Date().getMonth() + 1)) return false;
+    if (fl.contact && (s.email || s.phone || s.families?.payer_email || s.families?.payer_phone)) return false;
+    return true;
+  };
+  const chipBox = (name, items, chosen) => `<div class="fchips">${items.map(([v, l, extra = ""]) => `<label class="fchip"><input type="checkbox" name="${name}" value="${esc(v)}" ${chosen.includes(v) ? "checked" : ""}><span>${extra}${esc(l)}</span></label>`).join("")}</div>`;
+  const radioBox = (name, items, cur) => `<div class="fchips">${items.map(([v, l]) => `<label class="fchip"><input type="radio" name="${name}" value="${esc(v)}" ${cur === v ? "checked" : ""}><span>${esc(l)}</span></label>`).join("")}</div>`;
+  function openFilters() {
+    const beltItems = [...(R.kids || []), ...R.adults.filter(r => !(R.kids || []).some(k => k.n === r.n))].map(r => [r.n, r.n, beltSvg(r, 0, R.tip, 30) + " "]);
+    const f = sheet("Filter students", `
+      <p class="flabel">Kids or adults</p>${radioBox("group", [["", "Everyone"], ["kids", R.kids ? `Kids ranks (under ${kidsAge})` : "Kids (under 18)"], ["adults", R.kids ? "Adult ranks" : "Adults (18+)"]], fl.group)}
+      <p class="flabel">Age</p><div class="grid2"><label>From<input type="number" name="ageMin" min="0" max="99" value="${esc(fl.ageMin)}" placeholder="Any"></label><label>To<input type="number" name="ageMax" min="0" max="99" value="${esc(fl.ageMax)}" placeholder="Any"></label></div>
+      <p class="flabel">Belt</p>${chipBox("belts", beltItems, fl.belts)}
+      ${plans.length ? `<p class="flabel">Plan</p>${chipBox("plans", [...plans.map(p => [p.id, p.name]), ["none", "No plan"]], fl.plans)}` : ""}
+      <p class="flabel">Family</p>${radioBox("family", [["", "Any"], ["yes", "In a family"], ["no", "Not in a family"]], fl.family)}
+      <p class="flabel">Joined</p>${radioBox("joined", [["", "Any time"], ["30", "Last 30 days"], ["90", "Last 3 months"], ["365", "Last year"]], fl.joined)}
+      <p class="flabel">Last seen</p>${radioBox("seen", [["", "Any time"], ["-7", "This week"], ["-30", "Last 30 days"], ["30", "Not for 30+ days"], ["90", "Not for 90+ days"]], fl.seen)}
+      <p class="flabel">Other</p><div class="checks"><label><input type="checkbox" name="bday" ${fl.bday ? "checked" : ""}>Birthday this month</label><label><input type="checkbox" name="contact" ${fl.contact ? "checked" : ""}>Missing an email and phone</label></div>
+      <button type="button" class="linkbtn" data-clearf style="margin-top:10px">Clear all filters</button>`, f => {
+      fl = { group: f.group.value, ageMin: f.ageMin.value, ageMax: f.ageMax.value, belts: [...f.querySelectorAll("[name=belts]:checked")].map(x => x.value),
+        plans: [...f.querySelectorAll("[name=plans]:checked")].map(x => x.value), family: f.family.value, joined: f.joined.value, seen: f.seen.value, bday: f.bday.checked, contact: f.contact.checked };
+      try { sessionStorage.setItem("s-filters", JSON.stringify(fl)); } catch { /* ignore */ }
+      draw();
+    }, "Show students");
+    f.querySelector("[data-clearf]").onclick = () => { fl = { ...FL0 }; try { sessionStorage.removeItem("s-filters"); } catch { /* ignore */ } f.closest(".sheet-wrap").remove(); draw(); };
+  }
 
   v.innerHTML = `${subnav("students")}${planBanner(usage)}
-    <div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><span id="sel-slot">${selectToggle(false)}</span><a class="btn" href="#/student/new">Add</a></div>
+    <div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost" id="s-filt" aria-haspopup="dialog">Filters</button><span id="sel-slot">${selectToggle(false)}</span><a class="btn" href="#/student/new">Add</a></div>
+    <div id="s-active-f"></div>
     <div class="seg" id="s-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}${counts[k] && k !== "active" && k !== "archived" ? ` <b>${counts[k]}</b>` : ""}</button>`).join("")}</div>
     <div class="bar" style="margin-bottom:6px"><div class="stat" id="s-stat" style="flex:1;margin:0"></div>
       <label class="sortby">Sort<select id="s-sort">${[["name","Name"],["seen","Least recently seen"],["belt","Belt (highest first)"],["age","Age (youngest first)"]].map(([k, l]) => opt(k, l, sortBy)).join("")}</select></label></div>
@@ -2119,7 +2430,10 @@ async function viewStudents(startFilter) {
   function draw() {
     document.querySelectorAll("#s-seg button").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
     const t = term.toLowerCase();
-    const rows = shown = students.filter(match[filter]).filter(s => fullName(s).toLowerCase().includes(t)).sort(SORTS[sortBy] || SORTS.name);
+    const rows = shown = students.filter(match[filter]).filter(s => fullName(s).toLowerCase().includes(t)).filter(flMatch).sort(SORTS[sortBy] || SORTS.name);
+    const nf = flCount();
+    document.getElementById("s-filt").innerHTML = nf ? `Filters <b class="fcount">${nf}</b>` : "Filters";
+    document.getElementById("s-active-f").innerHTML = nf ? `<p class="stat fsum">${rows.length} match your filters · <button type="button" class="linkbtn" id="s-clearf">Clear filters</button></p>` : "";
     document.getElementById("sel-slot").innerHTML = selectToggle(selecting);
     bulkBar(selecting ? sel.size : 0, studentBulk(), guard(async k => {
       if (k === "clear") { sel.clear(); return draw(); }
@@ -2144,10 +2458,10 @@ async function viewStudents(startFilter) {
       const plan = (s.dob ? ", age " + ageOn(s.dob) : "") + (s.plan_id && P.get(s.plan_id) ? ", " + P.get(s.plan_id).name : "");
       const fam = s.families ? ", " + s.families.name : "";
       if (selecting) return `<label class="inv pick ${sel.has(s.id) ? "on" : ""}"><input type="checkbox" data-sel="${s.id}" ${sel.has(s.id) ? "checked" : ""}>
-        <span><strong>${esc(fullName(s))}</strong>${tags}<span class="sub">${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span></label>`;
+        <span><strong>${esc(fullName(s))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span></span></label>`;
       const nudge = filter === "lapsed" ? `<div class="actions">${nudgeButtons(s)}${s.last_contacted ? `<span class="note">Messaged ${daysAgo(s.last_contacted) === 0 ? "today" : daysAgo(s.last_contacted) + " days ago"}</span>` : ""}</div>` : "";
       return `<div class="inv"><a href="#/student/${s.id}"><strong>${esc(fullName(s))}</strong>${tags}
-        <span class="sub">${esc(beltText(s))}${esc(plan)}${esc(fam)}</span><span class="sub">Last seen: ${seen}</span></a>${nudge}</div>`;
+        <span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span><span class="sub">Last seen: ${seen}</span></a>${nudge}</div>`;
     }).join("") || `<p class="muted">Nobody here.</p>`;
   }
   document.getElementById("s-q").oninput = e => { term = e.target.value; draw(); };
@@ -2161,14 +2475,120 @@ async function viewStudents(startFilter) {
   list.onchange = e => { const c = e.target.closest("[data-sel]"); if (!c) return; c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); draw(); };
   v.addEventListener("click", e => {
     if (e.target.closest("#sel-toggle")) { selecting = !selecting; if (!selecting) sel.clear(); draw(); }
+    if (e.target.closest("#s-filt")) openFilters();
+    if (e.target.closest("#s-clearf")) { fl = { ...FL0 }; try { sessionStorage.removeItem("s-filters"); } catch { /* ignore */ } draw(); }
     if (e.target.closest("#sel-all")) { const all = shown.every(x => sel.has(x.id)); shown.forEach(x => all ? sel.delete(x.id) : sel.add(x.id)); draw(); }
   });
   draw();
 }
 
+
+/* ---------- student page extras: profile, class allowance, mid-term plan upgrade ---------- */
+function profileCardHtml(s, prof) {
+  const p = prof || {};
+  return `<div class="card prof-card"><div class="prof-top">${avatar(s, p, 64)}<div><p style="margin:0"><strong>${esc(shownName(s, p))}</strong></p>
+      ${p.instructor_note ? `<p class="ci-note" style="margin:4px 0 0">⚠ ${esc(p.instructor_note)}</p>` : `<p class="note" style="margin:2px 0 0">No note for instructors.</p>`}
+      ${p.updated_by === "parent" ? `<p class="note" style="margin:2px 0 0">Updated by a parent ${fmtDate(p.updated_at)}</p>` : ""}</div></div>
+    <details class="prof-edit"><summary class="linkbtn">Edit profile</summary>
+      <form id="prof-f" style="margin-top:10px"><div class="grid2"><label>Preferred name (shown at check-in)<input name="preferred_name" maxlength="40" value="${esc(p.preferred_name)}" placeholder="e.g. Alex"></label>
+        <label>Photo<input type="file" name="photo" accept="image/*"></label></div>
+        <label>Note for instructors (allergies, medical, anything to know)<input name="instructor_note" maxlength="300" value="${esc(p.instructor_note)}" placeholder="e.g. Asthma: inhaler in bag"></label>
+        <div class="actions"><button class="btn small" type="submit">Save profile</button>${p.photo ? `<button class="btn ghost small" type="button" id="prof-nophoto">Remove photo</button>` : ""}</div>
+        <p class="note">Parents can change this from their members page too. It shows when checking in.</p></form></details></div>`;
+}
+function bindProfileCard(s, prof) {
+  const f = document.getElementById("prof-f"); if (!f) return;
+  const save = async photo => {
+    const row = { student_id: s.id, preferred_name: nullIfEmpty(f.preferred_name.value), instructor_note: nullIfEmpty(f.instructor_note.value), updated_at: new Date().toISOString(), updated_by: "staff" };
+    if (photo !== undefined) row.photo = photo;
+    await q(sb.from("student_profiles").upsert(row, { onConflict: "student_id" }));
+    profileCache = null; toast("Profile saved"); route();
+  };
+  f.onsubmit = guard(async e => { e.preventDefault(); const file = f.photo.files[0]; await save(file ? await photoToDataUrl(file) : undefined); });
+  const np = document.getElementById("prof-nophoto");
+  if (np) np.onclick = guard(() => save(null));
+}
+function allowanceCardHtml(s, a, plan) {
+  const own = s.allow_limit != null;
+  const per = own ? s.allow_period || "week" : plan?.limit_period || "week";
+  return `${head("h3", "Classes allowed", "allowance", "")}
+    <div class="card">${a ? `<p>${allowTag(a)} <span class="note">${own ? "Set for this student" : `From their plan (${esc(plan?.name || "")})`}</span></p>`
+      : `<p class="note" style="margin-top:0">${plan?.class_limit != null ? "" : "No limit. "}Set a limit on their plan (Settings › Membership plans) or just for this student below.</p>`}
+      <details ${own ? "" : ""}><summary class="linkbtn">${own ? "Change this student's allowance" : "Set an allowance just for this student"}</summary>
+      <form id="allow-f" style="margin-top:10px"><div class="grid2"><label>Classes<input type="number" name="allow_limit" min="0" max="1000" value="${own ? s.allow_limit : ""}" placeholder="e.g. 5" required></label>
+        <label>Per<select name="allow_period">${ALLOW_PERIODS.map(([k, l]) => opt(k, l, per)).join("")}</select></label></div>
+        <div class="grid2 allow-dates"><label>From<input type="date" name="allow_from" value="${esc(s.allow_from || "")}"></label><label>Until<input type="date" name="allow_to" value="${esc(s.allow_to || "")}"></label></div>
+        <div class="allow-terms"></div>
+        <div class="actions"><button class="btn small" type="submit">Save allowance</button>${own ? `<button class="btn ghost small" type="button" id="allow-clear">Use their plan instead</button>` : ""}</div></form></details></div>`;
+}
+async function bindAllowanceCard(s) {
+  const f = document.getElementById("allow-f"); if (!f) return;
+  const showDates = () => { f.querySelector(".allow-dates").hidden = !["dates", "total"].includes(f.allow_period.value); f.querySelector(".allow-terms").hidden = f.allow_period.value !== "dates"; };
+  f.allow_period.onchange = showDates; showDates();
+  // Quick picks for school terms, e.g. "Term 1 2027".
+  const terms = await sb.from("school_terms").select("*").eq("state", ctx.school.state || "NSW").gte("ends", todayIso()).order("starts").limit(4).then(r => r.data || []);
+  f.querySelector(".allow-terms").innerHTML = terms.length ? `<p class="note">Quick pick: ${terms.map(t => `<button type="button" class="btn ghost small" data-term="${t.starts}|${t.ends}">Term ${t.term} ${t.year}</button>`).join(" ")}</p>` : "";
+  f.querySelector(".allow-terms").onclick = e => { const b = e.target.closest("[data-term]"); if (!b) return; const [a, z] = b.dataset.term.split("|"); f.allow_from.value = a; f.allow_to.value = z; };
+  f.onsubmit = guard(async e => {
+    e.preventDefault();
+    const per = f.allow_period.value;
+    if (per === "dates" && (!f.allow_from.value || !f.allow_to.value)) { toast("Choose the start and end dates", true); return; }
+    await q(sb.from("students").update({ allow_limit: Number(f.allow_limit.value), allow_period: per,
+      allow_from: ["dates", "total"].includes(per) ? nullIfEmpty(f.allow_from.value) : null, allow_to: per === "dates" ? nullIfEmpty(f.allow_to.value) : null }).eq("id", s.id));
+    toast("Allowance saved"); route();
+  });
+  const c = document.getElementById("allow-clear");
+  if (c) c.onclick = guard(async () => { await q(sb.from("students").update({ allow_limit: null, allow_period: null, allow_from: null, allow_to: null }).eq("id", s.id)); toast("Using their plan's allowance"); route(); });
+}
+// Upgrade (or change) a plan part way through a billing period: charge the difference for the time that's left.
+async function planChangeSheet(s, plans) {
+  const fam = s.families, curId = s.plan_id || null, cur = plans.find(p => p.id === curId) || null, today = todayIso();
+  const invQ = sb.from("invoices").select("period_start,period_end,period_label").lte("period_start", today).gte("period_end", today).order("issued_on", { ascending: false }).limit(1);
+  const inv = (await q(s.family_id ? invQ.or(`student_id.eq.${s.id},family_id.eq.${s.family_id}`) : invQ.eq("student_id", s.id)))[0];
+  let start, end, label;
+  if (inv) { start = inv.period_start; end = inv.period_end; label = inv.period_label || `${fmtDate(start)} – ${fmtDate(end)}`; }
+  else {
+    const term = ctx.school.billing?.cycle === "term"
+      ? (await sb.from("school_terms").select("*").eq("state", ctx.school.state || "NSW").lte("starts", today).gte("ends", today).limit(1).then(r => r.data || []))[0] : null;
+    if (term) { start = term.starts; end = term.ends; label = `Term ${term.term} ${term.year}`; }
+    else { const d = new Date(today + "T00:00:00"); start = today.slice(0, 8) + "01"; end = iso(new Date(d.getFullYear(), d.getMonth() + 1, 0)); label = d.toLocaleDateString("en-AU", { month: "long", year: "numeric" }); }
+  }
+  const days = (a, b) => Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000) + 1;
+  const total = days(start, end), left = Math.max(0, Math.min(total, days(today, end))), frac = total ? left / total : 0;
+  const weeksLeft = Math.ceil(left / 7), weeksAll = Math.ceil(total / 7);
+  const others = plans.filter(p => p.id !== curId);
+  if (!others.length) { toast("Add another plan in Settings › Membership plans first", true); return; }
+  const diff = p => Math.round(((Number(p.amount) || 0) - (Number(cur?.amount ?? ctx.school.default_fee ?? 0) || 0)) * frac * 100) / 100;
+  const f = sheet(`Change ${s.first_name}'s plan`, `
+    <p class="stat">Now: <b>${esc(cur ? planLabel(cur) : "No plan (usual fee)")}</b></p>
+    <label>New plan<select name="plan">${others.map(p => opt(p.id, planLabel(p))).join("")}</select></label>
+    <p class="note">${esc(label)}: <b>${weeksLeft}</b> of ${weeksAll} week${weeksAll === 1 ? "" : "s"} left (${Math.round(frac * 100)}%).</p>
+    <label class="inline-check"><input type="checkbox" name="charge" checked>Charge the difference for the rest of ${esc(label)}</label>
+    <div class="grid2 up-charge"><label>Amount<input type="number" name="amount" min="0" step="0.01"></label><label>Due<input type="date" name="due_on" value="${addDays(today, 7)}"></label></div>
+    <p class="note up-why"></p>
+    <p class="note">${s.family_id && fam ? `The invoice goes to the ${esc(fam.name)}. ` : ""}From the next billing period they're billed the new plan's price.${others.some(p => p.per_family) ? " For a whole-family plan, change it on the family page." : ""}</p>`, async f => {
+    const p = plans.find(x => x.id === f.plan.value);
+    await q(sb.from("students").update({ plan_id: p.id }).eq("id", s.id));
+    const amt = Number(f.amount.value);
+    if (f.charge.checked && amt > 0) {
+      await q(sb.from("invoices").insert({ student_id: s.family_id ? null : s.id, family_id: s.family_id || null, due_on: f.due_on.value, amount: amt,
+        description: `Plan upgrade – ${s.first_name}: ${cur ? cur.name : "usual fee"} → ${p.name} (rest of ${label})` }));
+      toast(`Plan changed and ${money(amt)} invoiced`);
+    } else toast("Plan changed");
+    route();
+  }, "Change plan");
+  const sync = () => { const p = plans.find(x => x.id === f.plan.value), d = diff(p);
+    f.amount.value = d > 0 ? d.toFixed(2) : "0.00"; f.charge.checked = d > 0;
+    f.querySelector(".up-why").textContent = d > 0 ? `${money(Number(p.amount))} − ${money(Number(cur?.amount ?? ctx.school.default_fee ?? 0))} = ${money(Number(p.amount) - Number(cur?.amount ?? ctx.school.default_fee ?? 0))} a period, × ${Math.round(frac * 100)}% left = ${money(d)}. You can change the amount.`
+      : "This plan costs the same or less, so there's nothing extra to charge now.";
+    f.querySelector(".up-charge").hidden = !f.charge.checked; };
+  f.plan.onchange = sync; f.charge.onchange = () => { f.querySelector(".up-charge").hidden = !f.charge.checked; }; sync();
+}
+
 /* ---------- one student ---------- */
 async function viewStudent(id, leadId) {
-  const v = loading(), isNew = !id || id === "new", belts = ctx.school.belts || [];
+  const v = loading(), isNew = !id || id === "new";
+  let belts = beltsFor({}), prof = null, allowNow = null;
   let s = { first_name:"", last_name:"", email:"", phone:"", dob:"", emergency_name:"", emergency_phone:"", belt: belts[0] || "", stripes:0, notes:"", active:true, joined: todayIso(), plan_id: null, family_id: null };
   let att = [], grades = [], classMap = new Map(), invs = [], waivers = [], lead = null, st = null, freqs = [], sylItems = [], mySkills = new Set(), docs = [], consent = null;
   const [plans, families] = await Promise.all([loadPlans(), q(sb.from("families").select("id,name").order("name"))]);
@@ -2191,9 +2611,9 @@ async function viewStudent(id, leadId) {
     ]);
     st = stMap.get(id) || null;
     if (!row) { v.innerHTML = `<div class="empty"><h2>Student not found</h2><a class="btn" href="#/students">Back</a></div>`; return; }
-    s = row; att = a; grades = g; cl.forEach(c => classMap.set(c.id, c));
+    s = row; att = a; grades = g; cl.forEach(c => classMap.set(c.id, c)); belts = beltsFor(s);
     const invQ = sb.from("invoices").select("*").order("issued_on", { ascending: false }).limit(100);
-    const nb = nextBelt(s.belt, belts);
+    const nb = nextRank(s);
     let skillRows;
     [invs, waivers, freqs, sylItems, skillRows] = await Promise.all([
       isOwner() ? q(s.family_id ? invQ.or(`student_id.eq.${id},family_id.eq.${s.family_id}`) : invQ.eq("student_id", id)) : [],
@@ -2203,13 +2623,16 @@ async function viewStudent(id, leadId) {
       q(sb.from("student_skills").select("item_id").eq("student_id", id))
     ]);
     mySkills = new Set(skillRows.map(r => r.item_id));
-    [docs, consent] = await Promise.all([q(sb.from("files").select("*").eq("kind", "student").eq("student_id", id).order("created_at", { ascending: false })),
-      sb.rpc("student_consent", { p_student: id }).then(r => r.data || null)]);
+    [docs, consent, prof, allowNow] = await Promise.all([q(sb.from("files").select("*").eq("kind", "student").eq("student_id", id).order("created_at", { ascending: false })),
+      sb.rpc("student_consent", { p_student: id }).then(r => r.data || null),
+      sb.from("student_profiles").select("*").eq("student_id", id).maybeSingle().then(r => r.data || null),
+      loadAllowances(todayIso()).then(m => m[id] || null)]);
   }
   const beltOpts = (sel) => { const list = [...belts]; if (sel && !list.includes(sel)) list.unshift(sel);
-    return list.map(b => `<option ${b===sel?"selected":""}>${esc(b)}</option>`).join(""); };
+    return list.map(b => `<option value="${esc(b)}" ${b===sel?"selected":""}>${esc(rankLabel(b, s))}</option>`).join(""); };
+  const RS = rankSet(), sysPick = RS.kids ? `<label>Belt ranks<select name="rank_system">${opt("", `Automatic (kids ranks until ${RS.until})`, s.rank_system || "")}${opt("kids", "Kids ranks", s.rank_system)}${opt("adults", "Adult ranks", s.rank_system)}</select></label>` : "";
   const gp = isNew ? null : gradingProgress(s, st, ctx.school, sylItems.length ? { total: sylItems.length, done: sylItems.filter(x => mySkills.has(x.id)).length } : null);
-  const nb = isNew ? null : nextBelt(s.belt, belts);
+  const nb = isNew ? null : nextRank(s);
   const sylGroups = [...new Set(sylItems.map(x => x.category))];
   // Total time on the mat, worked out by the database from each class's start and finish time.
   const trained = st?.minutes_trained || 0, totalClasses = st?.total_classes ?? att.length;
@@ -2222,7 +2645,7 @@ async function viewStudent(id, leadId) {
   const fam = s.families;
 
   v.innerHTML = `<a class="link" href="#/students" style="margin-top:0">‹ All students</a>
-    <h2 style="margin-bottom:2px">${isNew ? "New student" : esc(fullName(s))}</h2>
+    <h2 style="margin-bottom:2px" class="stu-h">${isNew ? "New student" : `${avatar(s, prof, 40)}<span>${esc(fullName(s))}</span>`}</h2>
     ${isNew ? "" : `<p class="stat">${age != null ? `Age ${age}${isBirthday(s.dob, todayIso()) ? " 🎂 birthday today!" : ""} · ` : ""}Training since ${fmtDate(s.joined)} · ${totalClasses} classes</p>
     ${c.email || c.phone ? `<div class="actions" style="margin:-4px 0 14px">${c.phone ? `<a class="btn ghost small" href="tel:${esc(c.phone.replace(/[^\d+]/g, ""))}">Call${c.viaParent ? " parent" : ""}</a><a class="btn ghost small" href="${esc(smsHref(c.phone, ""))}">Text${c.viaParent ? " parent" : ""}</a>` : ""}${c.email ? `<a class="btn ghost small" href="mailto:${esc(c.email)}">Email${c.viaParent ? " parent" : ""}</a>` : ""}</div>` : ""}`}
     ${lead ? `<p class="note" style="margin-bottom:12px">From the enquiry by ${esc(lead.name)}. Saving marks it as joined.</p>` : ""}
@@ -2243,12 +2666,14 @@ async function viewStudent(id, leadId) {
       <label>Family<select name="family_id">${opt("", "Not in a family", s.family_id)}${families.map(f => opt(f.id, f.name, s.family_id)).join("")}</select></label></div>
       ${isNew ? `<div class="grid2"><label>Belt<select name="belt">${beltOpts(s.belt)}</select></label>
       <label>Stripes<select name="stripes">${stripeOpts(s.stripes)}</select></label></div>` : ""}
+      ${sysPick}
       <label>Notes (injuries, goals, anything useful)<textarea name="notes">${esc(s.notes)}</textarea></label>
       <div class="actions"><button class="btn" type="submit">${isNew ? "Add student" : "Save changes"}</button></div>
     </form>
     ${isNew ? "" : `
+    ${profileCardHtml(s, prof)}
     <h3>Belt and grading</h3>
-    <div class="card"><p><strong>${esc(beltText(s))}</strong> ${gp.ready ? `<span class="tag ok">Ready to grade</span>` : ""}
+    <div class="card"><p class="belt-line big">${beltOf(s)}<strong>${esc(beltText(s))}</strong> ${gp.ready ? `<span class="tag ok">Ready to grade</span>` : ""}
         ${maxStripes() > 0 && (s.stripes || 0) < maxStripes() ? `<button type="button" class="btn ghost small" id="stripe-up" style="margin-left:6px">+1 stripe</button>${helpBtn("stripes")}` : ""}</p>
       <p class="stat">Since ${grades[0] ? "last grading" : "joining"} (${fmtDate(gp.since)}): <b>${gp.classes}</b> of ${gp.needC} classes, <b>${gp.months}</b> of ${gp.needM} months${gp.syl ? `, syllabus <b>${gp.syl.done}</b> of ${gp.syl.total}` : ""}</p>
       ${nb ? `<details class="syl" ${sylItems.length && gp.syl.done < gp.syl.total ? "open" : ""}><summary><strong>Syllabus for ${esc(nb)}</strong> ${sylItems.length ? `<span class="pill">${gp.syl.done}/${gp.syl.total}</span>` : ""}</summary>
@@ -2259,14 +2684,16 @@ async function viewStudent(id, leadId) {
         <div class="grid2"><label>Date<input type="date" name="graded_on" value="${todayIso()}" required></label>
         <label>Note<input name="notes" placeholder="optional"></label></div>
         ${gradingFeeField()}
-        <button class="btn small" type="submit">Record grading</button></form>
+        <div class="actions"><button class="btn small" type="submit">Record grading</button><a class="btn ghost small" href="#/certificate/student/${s.id}">🏅 Create certificate</a></div></form>
+      ${RS.kids ? `<p class="note">Using the <b>${sysOf(s) === "kids" ? "kids" : "adult"}</b> ranks${s.rank_system ? " (chosen for this student)" : s.dob ? ` (age ${ageOn(s.dob)})` : ""}.</p>` : ""}
       ${grades.length ? `<h3>History</h3>${grades.map(g => `<div class="hist"><span>${esc(g.belt)}${g.stripes ? ` (${g.stripes} stripe${g.stripes>1?"s":""})` : ""}${g.notes ? ` – ${esc(g.notes)}` : ""}</span>
         <span class="muted">${fmtDate(g.graded_on)} <a class="btn ghost small" href="#/certificate/grading/${g.id}">Certificate</a> <button type="button" class="btn ghost small" data-ungrade="${g.id}" aria-label="Remove grading on ${fmtDate(g.graded_on)}">Remove</button></span></div>`).join("")}` : ""}
     </div>
+    ${allowanceCardHtml(s, allowNow, plans.find(p => p.id === (s.plan_id || fam?.plan_id)))}
     ${isOwner() ? `<h3>Payments</h3>
     <div class="card"><p class="stat">${owed ? `Owing: <b>${money(owed)}</b>` : "Nothing owing"}${fam ? ` · Billed with the <a href="#/family/${fam.id}">${esc(fam.name)}</a>` : (s.email ? "" : ` · <span style="color:var(--warn)">Add an email to send invoices</span>`)}</p>
       ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
-      <a class="btn small" href="#/invoice/new/${fam ? "f_" + fam.id : "s_" + s.id}" style="margin-top:12px">New invoice</a></div>
+      <div class="actions" style="margin-top:12px"><a class="btn small" href="#/invoice/new/${fam ? "f_" + fam.id : "s_" + s.id}">New invoice</a>${plans.length ? `<button type="button" class="btn ghost small" id="plan-up">Upgrade or change plan</button>` : ""}</div></div>
     ${fam ? "" : autopayCard({ kind: "s", id: s.id, autopay: s.autopay, email: s.email, first_name: s.first_name, plan_id: s.plan_id }, plans)}` : ""}
     ${fam ? `<h3>Parent access</h3><div class="card"><p class="note" style="margin:0">Parents get access through the <a href="#/family/${fam.id}">${esc(fam.name)}</a> page.</p></div>` : parentAccessBox()}
     ${head("h3", "Documents", "docs", "")}
@@ -2305,6 +2732,7 @@ async function viewStudent(id, leadId) {
       emergency_phone: nullIfEmpty(f.emergency_phone.value), notes: nullIfEmpty(f.notes.value),
       plan_id: nullIfEmpty(f.plan_id.value), family_id: nullIfEmpty(f.family_id.value)
     };
+    if (f.rank_system) rec.rank_system = nullIfEmpty(f.rank_system.value);
     if (isNew) {
       rec.belt = f.belt.value; rec.stripes = Number(f.stripes.value);
       const row = await q(sb.from("students").insert(rec).select("id").single());
@@ -2316,6 +2744,8 @@ async function viewStudent(id, leadId) {
     }
   });
   if (isNew) return;
+  bindProfileCard(s, prof); bindAllowanceCard(s);
+  const pu = document.getElementById("plan-up"); if (pu) pu.onclick = guard(() => planChangeSheet(s, plans));
   bindAutopay({ kind: "s", id: s.id, email: s.email, first_name: s.first_name }, plans);
   if (!fam) bindParentAccess({ studentId: s.id, defaultEmail: s.email || "", names: [s.first_name] });
   v.querySelectorAll("[data-ungrade]").forEach(b => b.onclick = guard(() => undoGrading(grades.find(g => g.id === b.dataset.ungrade), grades, s)));
@@ -2345,7 +2775,7 @@ async function viewStudent(id, leadId) {
   const su = document.getElementById("stripe-up");
   if (su) su.onclick = guard(async () => {
     const stripes = (s.stripes || 0) + 1;
-    await q(sb.from("gradings").insert({ student_id: id, belt: s.belt || belts[0], stripes, graded_on: todayIso(), notes: "Stripe", prev_belt: s.belt, prev_stripes: s.stripes || 0 }));
+    await q(sb.from("gradings").insert({ student_id: id, belt: s.belt || beltsFor(s)[0], stripes, graded_on: todayIso(), notes: "Stripe", prev_belt: s.belt, prev_stripes: s.stripes || 0 }));
     await q(sb.from("students").update({ stripes }).eq("id", id));
     toast(`${s.first_name} now has ${stripes} stripe${stripes > 1 ? "s" : ""} 🎉`); route();
   });
@@ -2480,11 +2910,10 @@ async function viewFamily(id) {
 async function viewGrading() {
   const v = loading();
   const [students, stats] = await Promise.all([
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,joined,family_id").eq("active", true).order("first_name").order("id")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,joined,family_id,dob,rank_system").eq("active", true).order("first_name").order("id")),
     loadStats()
   ]);
   const syl = await loadSyllabusProgress(students);
-  const belts = ctx.school.belts || [];
   const rows = students.map(s => ({ s, g: gradingProgress(s, stats.get(s.id), ctx.school, syl.get(s.id)) }))
     .sort((a, b) => (b.g.ready - a.g.ready) || (b.g.pct - a.g.pct));
   const ready = rows.filter(r => r.g.ready).length;
@@ -2492,7 +2921,7 @@ async function viewGrading() {
   const sel = new Set();
 
   v.innerHTML = `${trainNav("grading")}
-    ${head("h2", "Grading readiness", "readiness", "")}
+    <div class="hrow-wrap">${head("h2", "Grading readiness", "readiness", "")}<a class="btn ghost small" href="#/certificate/pick">🏅 Create certificate</a></div>
     <p class="stat"><b>${ready}</b> of ${rows.length} students are ready: at least <b>${ctx.school.grading_min_classes}</b> classes and <b>${ctx.school.grading_min_months}</b> months since their last grading${ctx.school.grading_need_syllabus ? ", and their syllabus finished" : ""}.${isOwner() ? ` <a href="#/settings">Change</a>` : ""}</p>
     <div class="bar" style="justify-content:space-between"><label style="margin:0"><input type="checkbox" id="g-only">Only show students who are ready</label><span id="sel-slot"></span></div>
     <p class="stat" id="g-selall"></p>
@@ -2506,7 +2935,7 @@ async function viewGrading() {
       await bulkGrading(students.filter(x => sel.has(x.id)));
     }));
     document.getElementById("g-list").innerHTML = rows.filter(r => !onlyReady || r.g.ready).map(({ s, g }) => {
-      const i = belts.indexOf(s.belt), next = i >= 0 && i < belts.length - 1 ? belts[i + 1] : null;
+      const next = nextRank(s);
       if (selecting) return `<label class="inv pick ${sel.has(s.id) ? "on" : ""}"><input type="checkbox" data-sel="${s.id}" ${sel.has(s.id) ? "checked" : ""}>
         <span><strong>${esc(fullName(s))}</strong> ${g.ready ? '<span class="tag ok">Ready</span>' : ""}<span class="sub">${esc(beltText(s))}${next ? " → " + esc(next) : ""} · ${g.classes}/${g.needC} classes · ${g.months}/${g.needM} months${g.syl?.total ? ` · syllabus ${g.syl.done}/${g.syl.total}` : ""}</span></span></label>`;
       return `<a class="row" href="#/student/${s.id}"><span style="flex:1"><strong>${esc(fullName(s))}</strong> ${g.ready ? '<span class="tag ok">Ready</span>' : ""}
@@ -2603,7 +3032,7 @@ const fileRow = (f, actions = "") => `<div class="filerow"><button type="button"
 
 // Training › Library: the dojo's syllabus sheets, grading info, videos and forms for parents.
 async function viewLibrary(beltArg) {
-  const v = loading(), belts = ctx.school.belts || [];
+  const v = loading(), belts = allBelts();
   const files = await q(sb.from("files").select("*").eq("kind", "library").order("created_at", { ascending: false }));
   let cat = "All";
   const preBelt = belts.includes(decodeURIComponent(beltArg || "")) ? decodeURIComponent(beltArg) : "";
@@ -2873,7 +3302,7 @@ function autoMatch(headers, fields) {
 
 let lastImportView = null;
 async function viewImport() {
-  const v = loading(), school = ctx.school, belts = school.belts || [];
+  const v = loading(), school = ctx.school, belts = allBelts();
   let last = null; try { last = JSON.parse(localStorage.getItem("kc-import-" + school.id) || "null"); } catch { /* ignore */ }
   const st = { step: 0, what: "members", app: "gymdesk", headers: [], rows: [], map: {}, order: "mdy", beltMap: {}, opts: { inactive: true, leads: true, access: true, skipDupes: true } };
   const appOf = () => IMPORT_APPS.find(a => a.id === st.app);
@@ -3153,17 +3582,17 @@ function freeSetupMail() {
 
 /* ---------- syllabus: what students need to know for each belt ---------- */
 async function viewSyllabus(beltArg) {
-  const v = loading(), belts = ctx.school.belts || [];
+  const v = loading(), belts = allBelts();
   const [items, skills, students, libFiles] = await Promise.all([
     q(sb.from("syllabus_items").select("*").order("sort").order("created_at")),
     fetchAll(() => sb.from("student_skills").select("student_id,item_id").order("student_id").order("item_id")),
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes").eq("active", true).order("first_name").order("id")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,dob,rank_system").eq("active", true).order("first_name").order("id")),
     q(sb.from("files").select("*").eq("kind", "library").not("belt", "is", null))
   ]);
   let belt = decodeURIComponent(beltArg || "");
   if (!belts.includes(belt)) belt = belts[1] || belts[0] || "";
   const mine = items.filter(i => i.belt === belt);
-  const working = students.filter(s => nextBelt(s.belt, belts) === belt);
+  const working = students.filter(s => nextRank(s) === belt);
   const passed = id => skills.filter(k => k.item_id === id && working.some(s => s.id === k.student_id)).length;
   const groups = [...new Set(mine.map(i => i.category))];
   const count = b => items.filter(i => i.belt === b).length;
@@ -3263,10 +3692,10 @@ function gradingEventSheet(ev = null) {
   }, ev ? "Save" : "Create");
 }
 async function viewGradingDay(id) {
-  const v = loading(), belts = ctx.school.belts || [], school = ctx.school.name;
+  const v = loading(), belts = allBelts(), school = ctx.school.name;
   const [ev, entries] = await Promise.all([
     q(sb.from("grading_events").select("*").eq("id", id).maybeSingle()),
-    q(sb.from("grading_entries").select("*, students(id,first_name,last_name,belt,stripes,family_id)").eq("event_id", id).order("created_at"))
+    q(sb.from("grading_entries").select("*, students(id,first_name,last_name,belt,stripes,family_id,dob,rank_system)").eq("event_id", id).order("created_at"))
   ]);
   if (!ev) { v.innerHTML = `<div class="empty"><h2>Grading day not found</h2><a class="btn" href="#/gradings">Back</a></div>`; return; }
   entries.sort((a, b) => fullName(a.students).localeCompare(fullName(b.students)));
@@ -3280,7 +3709,7 @@ async function viewGradingDay(id) {
       ${entries.map(e => `<div class="gd-row" data-entry="${e.id}"><div class="inv-top"><a href="#/student/${e.student_id}"><strong>${esc(fullName(e.students))}</strong></a>
           ${e.grading_id ? '<span class="tag ok">Belt updated</span>' : `<button type="button" class="btn ghost small" data-rm="${e.id}" aria-label="Remove ${esc(e.students.first_name)}">Remove</button>`}</div>
         <div class="grid2 gd-belt"><label>From<input value="${esc((e.from_belt || "No belt") + (e.from_stripes ? ` (${e.from_stripes})` : ""))}" disabled></label>
-          <label>To<select data-to="${e.id}" ${e.grading_id ? "disabled" : ""}>${[...new Set([e.to_belt, ...belts].filter(Boolean))].map(b => opt(b, b, e.to_belt)).join("")}</select></label></div>
+          <label>To<select data-to="${e.id}" ${e.grading_id ? "disabled" : ""}>${[...new Set([e.to_belt, ...(e.students ? beltsFor(e.students) : belts)].filter(Boolean))].map(b => opt(b, rankLabel(b, e.students), e.to_belt)).join("")}</select></label></div>
         <div class="seg small-seg" role="group" aria-label="Result for ${esc(e.students.first_name)}">${RES.map(([k, l]) => `<button type="button" data-res="${k}" class="${e.result === k ? "on" : ""}" ${e.grading_id && k !== "pass" ? "disabled" : ""}>${l}</button>`).join("")}</div>
         <p class="sub">${e.invited_at ? "Invited " + fmtDate(e.invited_at) : "Not invited yet"}${e.invoice_id ? " · fee invoiced" : ""}</p></div>`).join("") || `<p class="muted">Nobody added yet.</p>`}
       <button type="button" class="btn small" id="gd-add" style="margin-top:12px">Add students</button></div>
@@ -3308,7 +3737,7 @@ async function viewGradingDay(id) {
   }));
   document.getElementById("gd-add").onclick = guard(async () => {
     const [students, stats] = await Promise.all([
-      fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,joined").eq("active", true).order("first_name").order("id")),
+      fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,joined,dob,rank_system").eq("active", true).order("first_name").order("id")),
       loadStats()]);
     const syl = await loadSyllabusProgress(students);
     const inIt = new Set(entries.map(e => e.student_id));
@@ -3316,12 +3745,12 @@ async function viewGradingDay(id) {
       .sort((a, b) => (b.g.ready - a.g.ready) || fullName(a.s).localeCompare(fullName(b.s)));
     const f = sheet("Add students", opts.length ? `<p class="stat"><button type="button" class="linkbtn" id="gd-allr">Tick everyone</button></p>
       <div class="checks">${opts.map(({ s, g }) => `<label><input type="checkbox" name="sid" value="${s.id}" ${g.ready ? "checked" : ""}>${esc(fullName(s))}
-        <span class="muted">${esc(beltText(s))}${nextBelt(s.belt, belts) ? " → " + esc(nextBelt(s.belt, belts)) : ""}</span>${g.ready ? ' <span class="tag ok">Ready</span>' : ""}</label>`).join("")}</div>`
+        <span class="muted">${esc(beltText(s))}${nextRank(s) ? " → " + esc(nextRank(s)) : ""}</span>${g.ready ? ' <span class="tag ok">Ready</span>' : ""}</label>`).join("")}</div>`
       : `<p class="muted">Everyone is already added.</p>`, async f => {
       const ids = [...f.querySelectorAll("[name=sid]:checked")].map(x => x.value);
       if (!ids.length) { toast("Tick at least one student", true); return false; }
       await q(sb.from("grading_entries").insert(ids.map(sid => { const s = students.find(x => x.id === sid);
-        return { event_id: ev.id, student_id: sid, from_belt: s.belt, from_stripes: s.stripes || 0, to_belt: nextBelt(s.belt, belts) || s.belt || belts[0], to_stripes: 0 }; })));
+        return { event_id: ev.id, student_id: sid, from_belt: s.belt, from_stripes: s.stripes || 0, to_belt: nextRank(s) || s.belt || beltsFor(s)[0], to_stripes: 0 }; })));
       toast(`${ids.length} added`); route();
     }, "Add");
     const all = f.querySelector("#gd-allr"); if (all) all.onclick = () => f.querySelectorAll("[name=sid]").forEach(c => { c.checked = true; });
@@ -3365,36 +3794,263 @@ async function viewGradingDay(id) {
   });
 }
 
-/* ---------- certificates (print) ---------- */
+/* ---------- certificates: the standard design or the dojo's own, filled in and drawn as pictures ---------- */
+const CERT_FIELDS = [["name", "Student's name"], ["rank", "Grade"], ["label", "Belt name"], ["date", "Date"], ["school", "Dojo name"], ["belt", "Belt picture"], ["sign", "Signature"]];
+const CERT_DEFAULT = {
+  mode: "standard", title: "Certificate of Grading", accent: "#b08d3c", color: "#1d1d1f", font: "serif", showBelt: true,
+  fields: { name: { x: 50, y: 45, size: 6, show: true }, rank: { x: 50, y: 57, size: 4, show: true }, label: { x: 50, y: 63, size: 2.6, show: true },
+    date: { x: 50, y: 71, size: 2.6, show: true }, school: { x: 50, y: 14, size: 3.2, show: false }, belt: { x: 50, y: 79, size: 18, show: false }, sign: { x: 30, y: 86, size: 2.2, show: true } },
+  sign: { mode: "line", name: "", rank: "", image: "" }
+};
+const certFonts = { serif: "Georgia, 'Times New Roman', serif", sans: "'Helvetica Neue', Arial, sans-serif", script: "'Brush Script MT', 'Segoe Script', 'Snell Roundhand', cursive" };
+function certLayout(raw) {
+  const l = raw || {};
+  return { ...CERT_DEFAULT, ...l, fields: Object.fromEntries(CERT_FIELDS.map(([k]) => [k, { ...CERT_DEFAULT.fields[k], ...(l.fields || {})[k] }])), sign: { ...CERT_DEFAULT.sign, ...(l.sign || {}) } };
+}
+async function loadCertTemplate() {
+  const { data } = await sb.from("certificate_templates").select("layout,image").maybeSingle();
+  return { layout: certLayout(data?.layout), image: data?.image || "" };
+}
+const loadImg = src => new Promise(res => { if (!src) return res(null); const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
+const certDate = d => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" });
+// Draw one certificate. c = { name, rank (rank object), stripes, date, school }, sign = { mode, name, rank, img }.
+function drawCert(cv, lay, tplImg, c, sign) {
+  const custom = lay.mode === "custom" && tplImg;
+  const W = custom ? Math.round(tplImg.width * Math.min(1, 2400 / Math.max(tplImg.width, tplImg.height))) : 2000;
+  const H = custom ? Math.round(tplImg.height * W / tplImg.width) : 1414;
+  cv.width = W; cv.height = H;
+  const g = cv.getContext("2d"), F = certFonts[lay.font] || certFonts.serif, ink = lay.color || "#1d1d1f", acc = lay.accent || "#b08d3c";
+  const text = (t, x, y, px, { weight = "", italic = false, color = ink, font = F, max = W * 0.86 } = {}) => {
+    if (!t) return;
+    let size = px; g.fillStyle = color; g.textAlign = "center"; g.textBaseline = "alphabetic";
+    do { g.font = `${italic ? "italic " : ""}${weight} ${size}px ${font}`; size -= 2; } while (g.measureText(t).width > max && size > 10);
+    g.fillText(t, x, y);
+  };
+  const beltDraw = (cx, cy, w) => {
+    const r = c.rank; if (!r) return;
+    const h = w * 0.2, x = cx - w / 2, y = cy - h / 2;
+    g.save(); g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, h * 0.15) : g.rect(x, y, w, h); g.clip();
+    g.fillStyle = r.c1; g.fillRect(x, y, w, h);
+    if (r.c2) { g.fillStyle = r.c2; r.p === "centre" ? g.fillRect(x, y + h / 3, w, h / 3) : g.fillRect(x, y + h / 2, w, h / 2); }
+    let bx = x + w - w * 0.08; const bw = w * 0.03;
+    for (let i = 0; i < (r.sn || 0); i++, bx -= bw * 1.9) { g.fillStyle = r.sc; g.fillRect(bx, y, bw, h); }
+    const tip = c.tip || "#ffffff", t = Math.abs(lum(tip) - lum(r.c1)) < 0.25 ? (lum(r.c1) > 0.5 ? "#111111" : "#ffffff") : tip;
+    for (let i = 0; i < Math.min(c.stripes || 0, 6); i++, bx -= bw * 1.9) { g.fillStyle = t; g.fillRect(bx, y, bw, h); }
+    g.restore(); g.strokeStyle = "rgba(0,0,0,.35)"; g.lineWidth = Math.max(2, w * 0.006); g.strokeRect(x, y, w, h);
+  };
+  const signDraw = (cx, y, px) => {
+    if (sign.mode === "none") return;
+    const lw = W * 0.22;
+    if (sign.mode === "drawn" && sign.img) { const sh = px * 3.2, sw = Math.min(lw, sign.img.width * sh / sign.img.height); g.drawImage(sign.img, cx - sw / 2, y - sh - px * 0.15, sw, sh); }
+    if (sign.mode === "typed" && sign.name) text(sign.name, cx, y - px * 0.4, px * 1.9, { font: certFonts.script, max: lw });
+    g.strokeStyle = ink; g.lineWidth = Math.max(2, px * 0.06); g.beginPath(); g.moveTo(cx - lw / 2, y); g.lineTo(cx + lw / 2, y); g.stroke();
+    text(sign.name || "Instructor", cx, y + px * 1.35, px, { weight: "600", max: lw });
+    if (sign.rank) text(sign.rank, cx, y + px * 2.45, px * 0.8, { color: "#555", max: lw });
+  };
+  const rankLine = (c.rank?.n || "") + (c.stripes ? ` (${c.stripes} stripe${c.stripes > 1 ? "s" : ""})` : "");
+  if (custom) {
+    g.drawImage(tplImg, 0, 0, W, H);
+    const fl = lay.fields, at = k => [fl[k].x / 100 * W, fl[k].y / 100 * H, fl[k].size / 100 * H];
+    if (fl.school.show) { const [x, y, s] = at("school"); text(c.school, x, y, s, { weight: "600" }); }
+    if (fl.name.show) { const [x, y, s] = at("name"); text(c.name, x, y, s, { weight: "700" }); }
+    if (fl.rank.show) { const [x, y, s] = at("rank"); text(rankLine, x, y, s, { weight: "700" }); }
+    if (fl.label.show && c.rank?.l) { const [x, y, s] = at("label"); text(c.rank.l, x, y, s, { italic: true }); }
+    if (fl.date.show) { const [x, y, s] = at("date"); text(certDate(c.date), x, y, s); }
+    if (fl.belt.show) { beltDraw(fl.belt.x / 100 * W, fl.belt.y / 100 * H, fl.belt.size / 100 * W); }
+    if (fl.sign.show) { const [x, y, s] = at("sign"); signDraw(x, y, s); }
+    return;
+  }
+  // The standard design.
+  g.fillStyle = "#fffdf7"; g.fillRect(0, 0, W, H);
+  g.strokeStyle = acc; g.lineWidth = 16; g.strokeRect(44, 44, W - 88, H - 88);
+  g.lineWidth = 3; g.strokeRect(76, 76, W - 152, H - 152);
+  [[76, 76], [W - 76, 76], [76, H - 76], [W - 76, H - 76]].forEach(([x, y]) => { g.fillStyle = acc; g.beginPath(); g.arc(x, y, 14, 0, Math.PI * 2); g.fill(); });
+  text((c.school || "").toUpperCase(), W / 2, 215, 50, { weight: "600", color: acc });
+  text(lay.title || "Certificate of Grading", W / 2, 360, 118, { weight: "700", italic: true });
+  text("This certifies that", W / 2, 470, 40, { color: "#555" });
+  text(c.name, W / 2, 600, 108, { weight: "700" });
+  g.strokeStyle = acc; g.lineWidth = 3; g.beginPath(); g.moveTo(W * 0.27, 640); g.lineTo(W * 0.73, 640); g.stroke();
+  text("has been awarded the grade of", W / 2, 715, 40, { color: "#555" });
+  text(rankLine, W / 2, 810, 74, { weight: "700" });
+  if (c.rank?.l) text(c.rank.l, W / 2, 872, 44, { italic: true, color: "#444" });
+  if (lay.showBelt !== false) beltDraw(W / 2, c.rank?.l ? 955 : 925, 420);
+  const sy = 1210;
+  if (sign.mode !== "none") signDraw(W * 0.3, sy, 34);
+  text(certDate(c.date), W * 0.7, sy - 16, 38);
+  g.strokeStyle = ink; g.lineWidth = 2; g.beginPath(); g.moveTo(W * 0.7 - W * 0.11, sy); g.lineTo(W * 0.7 + W * 0.11, sy); g.stroke();
+  text("Date", W * 0.7, sy + 46, 34, { weight: "600" });
+  g.fillStyle = acc; g.beginPath(); g.arc(W / 2, sy - 10, 78, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = "#fffdf7"; g.lineWidth = 4; g.beginPath(); g.arc(W / 2, sy - 10, 64, 0, Math.PI * 2); g.stroke();
+  text((c.school || "").split(/\s+/).filter(Boolean).slice(0, 3).map(w => w[0]).join("").toUpperCase(), W / 2, sy + 10, 52, { weight: "700", color: "#fffdf7" });
+}
+const certFile = c => `Certificate ${c.name} ${c.rank?.n || ""}`.replace(/[^\p{L}\p{N} ._-]/gu, "").replace(/\s+/g, " ").trim() + ".png";
+
+// #/certificate/event/<id>, /grading/<id>, /student/<id>, /pick
 async function viewCertificate(kind, id) {
   root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`;
-  const school = ctx.school.name;
-  let certs = [], signer = "", back = "#/gradings";
+  const school = ctx.school.name, tip = rankSet().tip;
+  const [tpl, list] = await Promise.all([loadCertTemplate(),
+    ["student", "pick"].includes(kind) ? fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,dob,rank_system").eq("active", true).order("first_name").order("id")) : null]);
+  const lay = tpl.layout, tplImg = lay.mode === "custom" ? await loadImg(tpl.image) : null;
+  let certs = [], back = "#/gradings", sign = { mode: lay.sign.mode, name: lay.sign.name, rank: lay.sign.rank };
+  const mk = (s, belt, stripes, date) => ({ name: fullName(s), rank: rankOf(belt, s), stripes, date, school, tip });
   if (kind === "event") {
     const [ev, entries] = await Promise.all([
       q(sb.from("grading_events").select("*").eq("id", id).maybeSingle()),
-      q(sb.from("grading_entries").select("*, students(first_name,last_name)").eq("event_id", id).eq("result", "pass"))]);
-    if (ev) { signer = ev.signer || ""; back = "#/grading-day/" + id;
-      certs = entries.map(e => ({ name: fullName(e.students), belt: e.to_belt, stripes: e.to_stripes, date: ev.held_on })).sort((a, b) => a.name.localeCompare(b.name)); }
-  } else {
-    const g = await q(sb.from("gradings").select("*, students(id,first_name,last_name)").eq("id", id).maybeSingle());
-    if (g) { back = "#/student/" + g.students.id; certs = [{ name: fullName(g.students), belt: g.belt, stripes: g.stripes, date: g.graded_on }]; }
+      q(sb.from("grading_entries").select("*, students(first_name,last_name,dob,rank_system)").eq("event_id", id).eq("result", "pass"))]);
+    if (ev) { if (ev.signer) sign.name = ev.signer; back = "#/grading-day/" + id;
+      certs = entries.map(e => mk(e.students, e.to_belt, e.to_stripes, ev.held_on)).sort((a, b) => a.name.localeCompare(b.name)); }
+  } else if (kind === "grading") {
+    const g = await q(sb.from("gradings").select("*, students(id,first_name,last_name,dob,rank_system)").eq("id", id).maybeSingle());
+    if (g) { back = "#/student/" + g.students.id; certs = [mk(g.students, g.belt, g.stripes, g.graded_on)]; }
   }
-  try { signer = signer || localStorage.getItem("cert-signer") || ""; } catch { /* storage unavailable */ }
-  const draw = () => document.getElementById("certs").innerHTML = certs.map(c => `<section class="cert"><div class="cert-in">
-      <p class="cert-school">${esc(school)}</p><h1 class="cert-title">Certificate of Grading</h1>
-      <p class="cert-small">This certifies that</p><p class="cert-name">${esc(c.name)}</p>
-      <p class="cert-small">has been awarded the rank of</p><p class="cert-belt">${esc(c.belt)}${c.stripes ? ` <span>(${c.stripes} stripe${c.stripes > 1 ? "s" : ""})</span>` : ""}</p>
-      <p class="cert-small">on ${esc(new Date(c.date + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" }))}</p>
-      <div class="cert-sign"><div><span class="line"></span><b>${esc(signer) || "&nbsp;"}</b><small>Instructor</small></div><div><span class="line"></span><b>&nbsp;</b><small>Date</small></div></div>
-    </div></section>`).join("") || `<p class="muted" style="padding:20px">Nobody has passed yet, so there are no certificates to print.</p>`;
+  const pickMode = kind === "student" || kind === "pick";
+  if (kind === "student") back = "#/student/" + id;
+  if (kind === "pick") back = "#/grading";
+  let pick = { sid: kind === "student" ? id : (list?.[0]?.id || ""), belt: "", stripes: 0, date: todayIso() };
+  const pickStudent = () => list.find(s => s.id === pick.sid);
+  const syncPick = () => { const s = pickStudent(); if (!s) { certs = []; return; } if (!pick.belt || !beltsFor(s).includes(pick.belt)) { pick.belt = s.belt || beltsFor(s)[0] || ""; pick.stripes = s.stripes || 0; }
+    certs = [mk(s, pick.belt, pick.stripes, pick.date)]; };
+  if (pickMode) syncPick();
+  const sigImg = await loadImg(lay.sign.image);
   root.innerHTML = `<div class="cert-bar no-print"><a class="btn ghost small" href="${back}">‹ Back</a>
-      <label class="signer">Signed by<input id="c-signer" value="${esc(signer)}" maxlength="80" placeholder="Name under the signature line"></label>
-      <button class="btn small" id="c-print" ${certs.length ? "" : "disabled"}>Print ${certs.length > 1 ? certs.length + " certificates" : ""}</button>${helpBtn("certificates")}</div>
+      ${pickMode ? `<div class="cert-pick"><label>Student<select id="cp-s">${list.map(s => opt(s.id, fullName(s), pick.sid)).join("")}</select></label>
+        <label>Grade<select id="cp-b"></select></label><label>Stripes<select id="cp-st"></select></label><label>Date<input type="date" id="cp-d" value="${pick.date}"></label></div>` : ""}
+      <div class="cert-pick"><label>Signed by<input id="c-signer" value="${esc(sign.name)}" maxlength="80" placeholder="e.g. Sensei Bradley Chisholm"></label>
+        <label>Their rank<input id="c-rank" value="${esc(sign.rank)}" maxlength="60" placeholder="e.g. 3rd Dan, Chief Instructor"></label>
+        <label>Signature<select id="c-mode">${opt("line", "Line to sign by hand", sign.mode)}${lay.sign.image ? opt("drawn", "Saved signature", sign.mode) : ""}${opt("typed", "Typed name", sign.mode)}${opt("none", "No signature", sign.mode)}</select></label></div>
+      <div class="actions"><button class="btn small" id="c-dl">Download</button><button class="btn ghost small" id="c-print">Print</button>${isOwner() ? `<a class="btn ghost small" href="#/cert-design">Change design</a>` : ""}${helpBtn("certdesign")}</div></div>
     <div id="certs" class="certs"></div>`;
-  draw();
-  document.getElementById("c-signer").oninput = e => { signer = e.target.value; try { localStorage.setItem("cert-signer", signer); } catch { /* ignore */ } draw(); };
+  const box = document.getElementById("certs"), canvases = [];
+  function draw() {
+    canvases.length = 0;
+    if (!certs.length) { box.innerHTML = `<p class="muted" style="padding:20px">${kind === "event" ? "Nobody has passed yet, so there are no certificates to print." : "Nothing to show."}</p>`; return; }
+    box.innerHTML = certs.map((c, i) => `<figure class="cert-fig"><img class="cert-img" data-i="${i}" alt="Certificate for ${esc(c.name)}"><figcaption class="no-print"><button type="button" class="btn ghost small" data-dl="${i}">Download ${esc(c.name)}</button></figcaption></figure>`).join("");
+    certs.forEach((c, i) => { const cv = document.createElement("canvas"); drawCert(cv, lay, tplImg, c, { ...sign, img: sigImg }); canvases[i] = cv; box.querySelector(`img[data-i="${i}"]`).src = cv.toDataURL("image/png"); });
+    const portrait = canvases[0] && canvases[0].height > canvases[0].width;
+    let st = document.getElementById("cert-page-style");
+    if (!st) { st = document.createElement("style"); st.id = "cert-page-style"; document.head.appendChild(st); }
+    st.textContent = `@page { size: A4 ${portrait ? "portrait" : "landscape"}; margin: 0 }`;
+    document.getElementById("c-dl").textContent = certs.length > 1 ? `Download all ${certs.length}` : "Download";
+  }
+  const dl = i => { const a = document.createElement("a"); a.href = canvases[i].toDataURL("image/png"); a.download = certFile(certs[i]); document.body.appendChild(a); a.click(); a.remove(); };
+  document.getElementById("c-dl").onclick = async () => { for (let i = 0; i < certs.length; i++) { dl(i); await new Promise(r => setTimeout(r, 350)); } };
+  box.onclick = e => { const b = e.target.closest("[data-dl]"); if (b) dl(Number(b.dataset.dl)); };
   document.getElementById("c-print").onclick = () => window.print();
+  const upd = () => { sign = { mode: document.getElementById("c-mode").value, name: document.getElementById("c-signer").value, rank: document.getElementById("c-rank").value }; draw(); };
+  ["c-signer", "c-rank"].forEach(k => { document.getElementById(k).oninput = upd; });
+  document.getElementById("c-mode").onchange = upd;
+  if (pickMode) {
+    const fillPick = () => { const s = pickStudent(); if (!s) return;
+      document.getElementById("cp-b").innerHTML = (beltsFor(s).includes(pick.belt) ? beltsFor(s) : [pick.belt, ...beltsFor(s)]).filter(Boolean).map(b => opt(b, rankLabel(b, s), pick.belt)).join("");
+      document.getElementById("cp-st").innerHTML = stripeOpts(pick.stripes); };
+    document.getElementById("cp-s").onchange = e => { pick.sid = e.target.value; pick.belt = ""; syncPick(); fillPick(); draw(); };
+    document.getElementById("cp-b").onchange = e => { pick.belt = e.target.value; syncPick(); draw(); };
+    document.getElementById("cp-st").onchange = e => { pick.stripes = Number(e.target.value); syncPick(); draw(); };
+    document.getElementById("cp-d").onchange = e => { if (e.target.value) { pick.date = e.target.value; syncPick(); draw(); } };
+    fillPick();
+  }
+  draw();
+}
+
+// Settings › Certificates › Design your certificate
+async function viewCertDesign() {
+  const v = loading();
+  if (!isOwner()) { v.innerHTML = `<div class="empty"><h2>Only the dojo owner can change the certificate design</h2></div>`; return; }
+  const tpl = await loadCertTemplate();
+  let lay = tpl.layout, image = tpl.image, img = await loadImg(image), sigImg = await loadImg(lay.sign.image), dirty = false, sel = "name";
+  const R = rankSet(), sampleRank = R.adults[Math.min(1, R.adults.length - 1)] || normRank({ n: "10th Kyu", l: "Orange" });
+  const sample = () => ({ name: "Jordan Smith", rank: sampleRank, stripes: 0, date: todayIso(), school: ctx.school.name, tip: R.tip });
+  v.innerHTML = `<a class="link" href="#/settings/certs" style="margin-top:0">‹ Settings</a>
+    ${head("h2", "Certificate design", "certdesign", "Every certificate fills in the student's name, grade and date for you.")}
+    <div class="seg" id="cd-mode" role="group" aria-label="Design">${[["standard", "Standard design"], ["custom", "My own design"]].map(([k, l]) => `<button type="button" data-mode="${k}">${l}</button>`).join("")}</div>
+    <div class="cd-preview" id="cd-prev"><canvas id="cd-c" aria-label="Certificate preview"></canvas><div class="cd-handles" id="cd-h"></div></div>
+    <div class="card" id="cd-std">
+      <label>Title<input id="cd-title" maxlength="60" value="${esc(lay.title)}"></label>
+      <div class="grid2"><label>Border and seal colour<input type="color" id="cd-acc" value="${esc(lay.accent)}"></label><label class="inline-check" style="align-self:end"><input type="checkbox" id="cd-belt" ${lay.showBelt !== false ? "checked" : ""}>Show the belt picture</label></div></div>
+    <div class="card" id="cd-cus">
+      <label>Your certificate picture (JPG or PNG with blank spaces for the name and grade)<input type="file" id="cd-file" accept="image/png,image/jpeg"></label>
+      <p class="note">Tip: design it in Canva or Word, leave the spaces blank, and save it as a picture. Then drag each field below to where it should print.</p>
+      <div class="grid2"><label>Font<select id="cd-font">${opt("serif", "Classic (serif)", lay.font)}${opt("sans", "Modern (sans-serif)", lay.font)}${opt("script", "Handwritten", lay.font)}</select></label>
+        <label>Text colour<input type="color" id="cd-ink" value="${esc(lay.color)}"></label></div>
+      <p class="flabel">Fields: tick to show, tap a name to select it, then drag it on the picture</p>
+      <div class="cd-fields" id="cd-fields"></div></div>
+    <div class="card">${head("h3", "Signature", "certdesign", "")}
+      <div class="checks" id="cd-sign">${[["line", "A line to sign by hand"], ["drawn", "Sign on screen (saved for every certificate)"], ["typed", "Typed name"], ["none", "No signature"]].map(([k, l]) => `<label><input type="radio" name="cd-sm" value="${k}" ${lay.sign.mode === k ? "checked" : ""}>${l}</label>`).join("")}</div>
+      <div class="grid2"><label>Instructor's name<input id="cd-sname" maxlength="80" value="${esc(lay.sign.name)}" placeholder="e.g. Sensei Bradley Chisholm"></label>
+        <label>Instructor's rank or title<input id="cd-srank" maxlength="60" value="${esc(lay.sign.rank)}" placeholder="e.g. 3rd Dan, Chief Instructor"></label></div>
+      <div id="cd-pad-wrap"><p class="note">Sign in the box with your finger or mouse.</p><canvas id="cd-pad" class="sig-pad" width="600" height="200" aria-label="Signature pad"></canvas>
+        <div class="actions"><button type="button" class="btn ghost small" id="cd-pad-clear">Clear</button></div></div></div>
+    <div class="actions"><button class="btn" id="cd-save">Save design</button><a class="btn ghost" href="#/certificate/pick">Create a certificate</a></div>`;
+  const cv = document.getElementById("cd-c"), hbox = document.getElementById("cd-h");
+  const touch = () => { dirty = true; };
+  leaveGuard = { hash: location.hash, items: () => (dirty && document.body.contains(cv) ? [{ name: "the certificate design", save: () => saveIt(), discard: () => { dirty = false; } }] : []) };
+  function render() {
+    document.querySelectorAll("#cd-mode button").forEach(b => b.classList.toggle("on", b.dataset.mode === lay.mode));
+    document.getElementById("cd-std").hidden = lay.mode !== "standard";
+    document.getElementById("cd-cus").hidden = lay.mode !== "custom";
+    document.getElementById("cd-pad-wrap").hidden = lay.sign.mode !== "drawn";
+    drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg });
+    const showH = lay.mode === "custom" && img;
+    hbox.innerHTML = showH ? CERT_FIELDS.filter(([k]) => lay.fields[k].show).map(([k, l]) => `<button type="button" class="cd-h ${sel === k ? "on" : ""}" data-h="${k}" style="left:${lay.fields[k].x}%;top:${lay.fields[k].y}%">${l}</button>`).join("") : "";
+    if (lay.mode === "custom" && !img) hbox.innerHTML = `<p class="cd-empty">Choose your certificate picture below</p>`;
+    document.getElementById("cd-fields").innerHTML = CERT_FIELDS.map(([k, l]) => `<div class="cd-field ${sel === k ? "on" : ""}"><label class="inline-check"><input type="checkbox" data-show="${k}" ${lay.fields[k].show ? "checked" : ""}></label>
+      <button type="button" class="linkbtn" data-sel="${k}">${l}</button><label class="cd-size">Size<input type="range" data-size="${k}" min="${k === "belt" ? 6 : 1}" max="${k === "belt" ? 60 : 14}" step="0.2" value="${lay.fields[k].size}"></label></div>`).join("");
+  }
+  // Drag a field on the preview.
+  let drag = null;
+  hbox.addEventListener("pointerdown", e => { const h = e.target.closest("[data-h]"); if (!h) return; sel = h.dataset.h; drag = h; h.setPointerCapture(e.pointerId); e.preventDefault(); });
+  hbox.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const r = cv.getBoundingClientRect(), f = lay.fields[drag.dataset.h];
+    f.x = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100)); f.y = Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100));
+    drag.style.left = f.x + "%"; drag.style.top = f.y + "%"; touch();
+    cancelAnimationFrame(drag._raf); drag._raf = requestAnimationFrame(() => drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg }));
+  });
+  const endDrag = () => { if (drag) { drag = null; render(); } };
+  hbox.addEventListener("pointerup", endDrag); hbox.addEventListener("pointercancel", endDrag);
+  document.getElementById("cd-mode").onclick = e => { const b = e.target.closest("[data-mode]"); if (b) { lay.mode = b.dataset.mode; touch(); render(); } };
+  document.getElementById("cd-title").oninput = e => { lay.title = e.target.value; touch(); render(); };
+  document.getElementById("cd-acc").oninput = e => { lay.accent = e.target.value; touch(); render(); };
+  document.getElementById("cd-belt").onchange = e => { lay.showBelt = e.target.checked; touch(); render(); };
+  document.getElementById("cd-font").onchange = e => { lay.font = e.target.value; touch(); render(); };
+  document.getElementById("cd-ink").oninput = e => { lay.color = e.target.value; touch(); render(); };
+  document.getElementById("cd-fields").addEventListener("input", e => {
+    const t = e.target;
+    if (t.dataset.size) { lay.fields[t.dataset.size].size = Number(t.value); sel = t.dataset.size; touch(); drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg }); }
+  });
+  document.getElementById("cd-fields").addEventListener("change", e => { const t = e.target; if (t.dataset.show) { lay.fields[t.dataset.show].show = t.checked; touch(); render(); } });
+  document.getElementById("cd-fields").addEventListener("click", e => { const b = e.target.closest("[data-sel]"); if (b) { sel = b.dataset.sel; render(); } });
+  document.getElementById("cd-file").onchange = guard(async e => {
+    const file = e.target.files[0]; if (!file) return;
+    const src = URL.createObjectURL(file), raw = await loadImg(src); URL.revokeObjectURL(src);
+    if (!raw) { toast("That picture couldn't be opened. Use a JPG or PNG.", true); return; }
+    const k = Math.min(1, 2000 / Math.max(raw.width, raw.height)), c = document.createElement("canvas");
+    c.width = Math.round(raw.width * k); c.height = Math.round(raw.height * k);
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(raw, 0, 0, c.width, c.height);
+    image = c.toDataURL("image/jpeg", 0.85); img = await loadImg(image); lay.mode = "custom"; touch(); render();
+  });
+  document.getElementById("cd-sign").onchange = e => { lay.sign.mode = e.target.value; touch(); render(); };
+  document.getElementById("cd-sname").oninput = e => { lay.sign.name = e.target.value; touch(); render(); };
+  document.getElementById("cd-srank").oninput = e => { lay.sign.rank = e.target.value; touch(); render(); };
+  // Signature pad.
+  const pad = document.getElementById("cd-pad"), pg = pad.getContext("2d");
+  pg.lineWidth = 3.2; pg.lineCap = "round"; pg.lineJoin = "round"; pg.strokeStyle = "#111";
+  if (sigImg) pg.drawImage(sigImg, 0, 0, pad.width, pad.height);
+  let drawing = false, padUsed = !!sigImg;
+  const pt = e => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height]; };
+  pad.onpointerdown = e => { drawing = true; pad.setPointerCapture(e.pointerId); const [x, y] = pt(e); pg.beginPath(); pg.moveTo(x, y); e.preventDefault(); };
+  pad.onpointermove = e => { if (!drawing) return; const [x, y] = pt(e); pg.lineTo(x, y); pg.stroke(); padUsed = true; };
+  pad.onpointerup = pad.onpointercancel = async () => { if (!drawing) return; drawing = false; lay.sign.image = pad.toDataURL("image/png"); sigImg = await loadImg(lay.sign.image); touch(); render(); };
+  document.getElementById("cd-pad-clear").onclick = () => { pg.clearRect(0, 0, pad.width, pad.height); padUsed = false; lay.sign.image = ""; sigImg = null; touch(); render(); };
+  async function saveIt() {
+    if (lay.mode === "custom" && !image) throw new Error("Choose your certificate picture first, or use the standard design");
+    if (lay.sign.mode === "drawn" && !padUsed) throw new Error("Sign in the box, or choose another signature option");
+    await q(sb.from("certificate_templates").upsert({ school_id: ctx.school.id, layout: lay, image: lay.mode === "custom" ? image : (image || null), updated_at: new Date().toISOString() }, { onConflict: "school_id" }));
+    dirty = false;
+  }
+  document.getElementById("cd-save").onclick = guard(async () => { await saveIt(); toast("Certificate design saved"); });
+  render();
 }
 
 /* ---------- leads (enquiries and trials) ---------- */
@@ -4100,7 +4756,13 @@ async function viewSettings(id) {
   const want = id === "plans" ? "subscription" : id || settingsLast;
 
   // A fold-out group: icon, title and one line saying what's inside.
-  const grp = (k, icon, title, line, body, help = "") => `<details class="sgroup" id="set-${k}" data-sec="${k}"${want === k ? " open" : ""}>
+  const KEYS = { school: "name club dojo statistics stats numbers students families ages", grading: "belts belt ranks rank kyu dan colours colors stripes kids adults grades grading fee syllabus ready",
+    fees: "fee fees payment pay bank payid cash card eftpos invoice invoices automatic billing", plans: "membership plans plan price prices classes allowed limit per week fortnight month term pass upgrade",
+    online: "signup sign-up sign up waiver trial booking form website embed link", members: "parents parent members page chat messages notifications login",
+    checkin: "self check-in checkin kiosk tablet qr poster", staff: "instructors instructor staff logins invite team roles", data: "import export xero backup backups csv gymdesk revolutionise spreadsheet accountant",
+    certs: "certificate certificates template design signature sign print download", subscription: "subscription kyuconnect plan billing stripe price limit upgrade",
+    account: "password email login name sign out signout logout", support: "help contact support privacy policy" };
+  const grp = (k, icon, title, line, body, help = "") => `<details class="sgroup" id="set-${k}" data-sec="${k}" data-k="${KEYS[k] || ""}"${want === k ? " open" : ""}>
     <summary><span class="sg-ico" aria-hidden="true">${icon}</span><span class="sg-t"><b>${title}</b><small>${line}</small></span>
       <span class="sg-dirty" hidden>Not saved</span>${helpBtn(help)}<span class="sg-chev" aria-hidden="true"></span></summary>
     <div class="sg-body">${body}</div></details>`;
@@ -4109,15 +4771,17 @@ async function viewSettings(id) {
     <div class="sform-foot"><button class="btn small" type="submit">${label}</button></div></form>`;
 
   const groups = owner ? [
-    grp("school", "🏫", "Dojo details", "Your dojo's name and belt ranks", sub("f-school", "", `
-      <label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
-      <label>Belt ranks, one per line, lowest first<textarea name="belts" rows="7">${esc((school.belts || []).join("\n"))}</textarea></label>`)),
+    grp("school", "📊", "Club details & statistics", "Your dojo's name and numbers at a glance", sub("f-school", "", `
+      <label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>`) + `<div id="club-stats" class="club-stats"><p class="muted">Loading your numbers…</p></div>`),
     grp("grading", "🥋", "Grading", "When students are ready, stripes and the grading fee", sub("f-grading", "", `
       <div class="grid2"><label>Classes needed since last grading<input name="grading_min_classes" type="number" min="0" required value="${school.grading_min_classes ?? 30}"></label>
       <label>Months needed since last grading<input name="grading_min_months" type="number" min="0" required value="${school.grading_min_months ?? 3}"></label></div>
       <label class="inline-check"><input type="checkbox" name="grading_need_syllabus" ${school.grading_need_syllabus ? "checked" : ""}>Students must also finish their syllabus to be "Ready" <a href="#/syllabus">Edit syllabus</a></label>
       <div class="grid2"><label>Stripes between belts (0 = don't use stripes) ${helpBtn("stripes")}<input name="max_stripes" type="number" min="0" max="10" required value="${school.max_stripes ?? 4}"></label>
-      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label></div>`)),
+      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label></div>`, "", "Save grading rules")
+      + sub("f-ranks", "Belt ranks", rankEditorHtml(school), "ranks", "Save belt ranks")),
+    grp("certs", "🏅", "Certificates", "Your certificate design and who signs it", `${desc("Use the standard certificate or upload your own design. Names, grades and dates fill in by themselves.")}
+      <div class="actions"><a class="btn" href="#/cert-design">Design your certificate</a><a class="btn ghost" href="#/certificate/pick">Create a certificate</a></div>`, "certdesign"),
     grp("fees", "💳", "Fees and payments", "Usual fee, how members pay, and automatic invoices",
       sub("f-fee", "Usual fee", `<label>For students without a plan<input name="default_fee" type="number" min="0" step="0.01" value="${school.default_fee ?? ""}" placeholder="e.g. 90"></label>`)
       + sub("f-pay", "Payment methods", paymentSettingsHtml(school), "paymethods")
@@ -4166,10 +4830,28 @@ async function viewSettings(id) {
       <button type="button" class="btn ghost" id="out" style="margin-top:14px">Sign out</button>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><a class="btn" id="support" href="#">Contact support</a>${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 10</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 11</p>`));
 
-  v.innerHTML = `<h2>Settings</h2>${desc("Tap a section to open it. Each part has its own Save button, and we'll check with you before you leave with changes not saved.")}
-    <div class="sgroups">${groups.join("")}</div>`;
+  v.innerHTML = `<h2>Settings</h2>
+    <div class="set-search"><input type="search" id="set-q" placeholder="Search settings, e.g. belts, password, PayID" aria-label="Search settings" autocomplete="off"></div>
+    <p class="note" id="set-hint">Tap a section to open it. Each part has its own Save button, and we'll check with you before you leave with changes not saved.</p>
+    <div class="sgroups">${groups.join("")}</div>
+    <p class="muted set-none" id="set-none" hidden>No settings match that. Try another word, or <a href="#" id="set-clear">show everything</a>.</p>
+    <div class="set-bottom"><button type="button" class="btn ghost" id="out2">Sign out</button><p class="note">Signed in as ${esc(ctx.email || "")}</p></div>`;
+  // Search: show only the sections that mention every word typed, and open the one if there's only one.
+  const sq = document.getElementById("set-q"), gs = [...v.querySelectorAll(".sgroup")];
+  const runSearch = () => {
+    const words = sq.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let shown = 0;
+    gs.forEach(g => { const text = (g.dataset.k + " " + g.textContent + " " + [...g.querySelectorAll("input,textarea,select")].map(x => x.placeholder || "").join(" ")).toLowerCase();
+      const hit = !words.length || words.every(w => text.includes(w)); g.hidden = !hit; if (hit) shown++; });
+    document.getElementById("set-none").hidden = shown > 0;
+    document.getElementById("set-hint").hidden = !!words.length;
+    if (words.length && shown === 1) { const g = gs.find(x => !x.hidden); if (!g.open) g.open = true; }
+  };
+  sq.oninput = runSearch;
+  sq.onkeydown = e => { if (e.key === "Escape") { sq.value = ""; runSearch(); } };
+  document.getElementById("set-clear").onclick = e => { e.preventDefault(); sq.value = ""; runSearch(); sq.focus(); };
 
   // ---- saving, and keeping track of what's changed ----
   const forms = new Map();   // form -> { name, save }
@@ -4201,7 +4883,7 @@ async function viewSettings(id) {
   if (qrBox) qrBox.innerHTML = window.KCQR ? window.KCQR(appUrl() + "#/here", 150) : `<p class="note">QR code unavailable</p>`;
   document.getElementById("support").href = mailHref(SUPPORT, `${APP} support – ${school.name}`, [
     "Hi,", "", "(Describe your question or what went wrong here.)", "", "", "----", `Dojo: ${school.name}`, `Login: ${ctx.email || ""}`,
-    `Role: ${ctx.role || "owner"}`, `App: build 10, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
+    `Role: ${ctx.role || "owner"}`, `App: build 11, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
 
   const nameForm = document.getElementById("acc-name");
   staffName().then(n => { const i = nameForm.display_name; if (i && staffNameCache && !fieldChanged(i)) { i.value = n; i.defaultValue = n; } });
@@ -4223,10 +4905,9 @@ async function viewSettings(id) {
     if (error) { toast(/reauth|recent/i.test(error.message) ? "For security, sign out and back in, then change your password." : error.message, true); return; }
     toast("Password changed"); e.target.reset();
   });
-  document.getElementById("out").onclick = () => {
-    const items = unsaved();
-    if (items.length) askLeave(items, () => sb.auth.signOut()); else sb.auth.signOut();
-  };
+  const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, () => sb.auth.signOut()); else sb.auth.signOut(); };
+  document.getElementById("out").onclick = signOut;
+  document.getElementById("out2").onclick = signOut;
   v.onclick = guard(async e => {
     const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy);
     const r = e.target.closest("[data-rmplan]"); if (!r) return;
@@ -4246,11 +4927,11 @@ async function viewSettings(id) {
     if ("name" in patch) { const h = document.querySelector("header.top strong"); if (h) h.textContent = patch.name; }
   };
   const num = (f, k) => (f[k].value === "" ? null : Number(f[k].value));
-  track(document.getElementById("f-school"), "Dojo details", schoolSave(f => {
-    const belts = f.belts.value.split("\n").map(b => b.trim()).filter(Boolean);
-    if (!belts.length) throw new Error("Add at least one belt rank");
-    return { name: f.name.value.trim(), belts };
-  }));
+  track(document.getElementById("f-school"), "Club details", schoolSave(f => ({ name: f.name.value.trim() })));
+  const rf = document.getElementById("f-ranks");
+  bindRankEditor(rf);
+  track(rf, "Belt ranks", async f => { await schoolSave(saveRanks)(f); f.__ranksSaved?.(); });
+  drawClubStats().catch(() => { const b = document.getElementById("club-stats"); if (b) b.innerHTML = ""; });
   track(document.getElementById("f-grading"), "Grading", schoolSave(f => ({
     grading_min_classes: Number(f.grading_min_classes.value), grading_min_months: Number(f.grading_min_months.value), grading_fee: num(f, "grading_fee"),
     max_stripes: Math.min(10, Math.max(0, Number(f.max_stripes.value) || 0)), grading_need_syllabus: f.grading_need_syllabus.checked })));
@@ -4264,7 +4945,7 @@ async function viewSettings(id) {
   function drawPlans(list) {
     const box = document.getElementById("plans-box"); if (!box) return;
     box.innerHTML = `${desc(`Give each student or family a plan so invoices fill in the right amount.${cfg.MEMBER_AUTOPAY ? " Add a Stripe payment link to a plan to offer autopay." : ""}`)}
-      ${list.map(p => `<details class="plan"><summary><strong>${esc(p.name)}</strong> ${money(p.amount)}${p.per_family ? ' <span class="tag">Whole family</span>' : ""}${p.stripe_link ? ' <span class="tag ok">Autopay</span>' : ""}</summary>
+      ${list.map(p => `<details class="plan"><summary><strong>${esc(p.name)}</strong> ${money(p.amount)}${p.per_family ? ' <span class="tag">Whole family</span>' : ""}${p.class_limit != null ? ` <span class="tag">${p.class_limit} class${p.class_limit === 1 ? "" : "es"} ${esc((PERIODS.find(x => x[0] === (p.limit_period || "week")) || [, ""])[1])}</span>` : ""}${p.stripe_link ? ' <span class="tag ok">Autopay</span>' : ""}</summary>
         <form data-plan="${p.id}" style="margin-top:10px">${planFields(p)}<div class="actions"><button class="btn small" type="submit">Save plan</button><button class="btn danger small" type="button" data-rmplan="${p.id}">Remove</button></div></form></details>`).join("") || `<p class="muted">No plans yet.</p>`}
       <details class="plan"><summary><strong>+ Add a plan</strong></summary><form data-plan="new" style="margin-top:10px">${planFields({})}<button class="btn small" type="submit">Add plan</button></form></details>`;
     box.querySelectorAll("form[data-plan]").forEach(f => {
@@ -4273,7 +4954,8 @@ async function viewSettings(id) {
         const link = f.stripe_link ? nullIfEmpty(f.stripe_link.value) : (p?.stripe_link ?? null);
         if (link && !/^https:\/\/(buy\.stripe\.com|checkout\.stripe\.com)\//.test(link)) throw new Error("That doesn't look like a Stripe payment link (https://buy.stripe.com/…)");
         if (!f.pname.value.trim() || f.amount.value === "") throw new Error("Give the plan a name and an amount");
-        const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link };
+        const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link,
+          class_limit: f.class_limit.value === "" ? null : Number(f.class_limit.value), limit_period: f.class_limit.value === "" ? null : f.limit_period.value };
         if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
         else await q(sb.from("plans").update(rec).eq("id", f.dataset.plan));
         commitForm(f);
@@ -4324,6 +5006,8 @@ function planFields(p) {
   return `<div class="grid2"><label>Name<input name="pname" required maxlength="60" value="${esc(p.name)}" placeholder="e.g. Kids 2x week"></label>
     <label>Amount per invoice<input name="amount" type="number" min="0" step="0.01" required value="${p.amount ?? ""}"></label></div>
     <label><input type="checkbox" name="per_family" ${p.per_family ? "checked" : ""}>One price covers the whole family</label>
+    <div class="grid2"><label>Classes allowed (leave empty for unlimited) ${helpBtn("allowance")}<input name="class_limit" type="number" min="0" max="1000" value="${p.class_limit ?? ""}" placeholder="Unlimited"></label>
+      <label>Per<select name="limit_period">${PERIODS.map(([k, l]) => opt(k, l, p.limit_period || "week")).join("")}</select></label></div>
     ${cfg.MEMBER_AUTOPAY ? `<label>Stripe payment link for autopay (optional)<input name="stripe_link" type="url" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/…"></label>` : ""}`;
 }
 
@@ -4391,12 +5075,14 @@ async function xeroExport(f, kind) {
 async function viewKiosk() {
   root.innerHTML = `<div class="kiosk"><p class="muted">Loading…</p></div>`;
   const today = todayIso(), dow = new Date().getDay();
-  const [classes, students, stats, nowc] = await Promise.all([
+  const [classes, students, stats, nowc, profs] = await Promise.all([
     q(sb.from("classes").select("*").eq("active", true)),
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,dob").eq("active", true).order("first_name").order("id")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,dob,rank_system,plan_id,family_id").eq("active", true).order("first_name").order("id")),
     loadStats(),
-    sb.rpc("kc_class_now", { p_school: ctx.school.id }).then(r => (r.data && r.data.id ? r.data : null))
+    sb.rpc("kc_class_now", { p_school: ctx.school.id }).then(r => (r.data && r.data.id ? r.data : null)),
+    loadProfiles(true).catch(() => new Map())
   ]);
+  let allow = {};
   const todays = classes.filter(c => c.weekday === dow).sort((a, b) => a.start_time.localeCompare(b.start_time));
   let cls = nowc || todays.find(c => mins(c.start_time) + 120 >= new Date().getHours() * 60 + new Date().getMinutes()) || todays[0] || null;
   let pin = null, search = "";
@@ -4410,14 +5096,16 @@ async function viewKiosk() {
       q(sb.from("attendance").select("student_id").eq("class_id", cls.id).eq("class_date", today)),
       fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", cls.id).gte("class_date", addDays(today, -56)).order("class_date"))]);
     rows.forEach(r => present.add(r.student_id)); recent.forEach(r => regular.set(r.student_id, (regular.get(r.student_id) || 0) + 1));
+    allow = await loadAllowances(today);
   }
   const overlay = html => { const o = document.createElement("div"); o.className = "k-over"; o.innerHTML = `<div class="k-card">${html}</div>`; box.appendChild(o); return o; };
   function draw() {
     const t = search.trim().toLowerCase();
-    let rows = students.filter(s => !t || fullName(s).toLowerCase().includes(t));
+    let rows = students.filter(s => !t || (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(t));
     if (!t) rows = rows.sort((a, b) => (regular.get(b.id) || 0) - (regular.get(a.id) || 0) || fullName(a).localeCompare(fullName(b)));
     document.getElementById("k-grid").innerHTML = rows.slice(0, t ? 60 : 40).map(s => `<button type="button" class="k-tile ${present.has(s.id) ? "on" : ""}" data-k="${s.id}">
-      <strong>${esc(s.first_name)}</strong><span>${esc(s.last_name || "")}</span>${present.has(s.id) ? `<em>✓ Checked in</em>` : ""}</button>`).join("")
+      ${avatar(s, profs.get(s.id), 52)}<strong>${esc(profs.get(s.id)?.preferred_name || s.first_name)}</strong><span>${esc(s.last_name || "")}</span>${beltOf(s)}
+      ${present.has(s.id) ? `<em>✓ Checked in</em>` : allow[s.id] && !allow[s.id].off ? `<small class="k-allow">${esc(allowText(allow[s.id]))}</small>` : ""}</button>`).join("")
       || `<p class="muted">No one called "${esc(search)}". Ask your instructor.</p>`;
     document.getElementById("k-count").textContent = `${present.size} checked in`;
   }
@@ -4453,9 +5141,9 @@ async function viewKiosk() {
         document.getElementById("k-yes").disabled = true;
         await q(sb.from("attendance").upsert({ student_id: s.id, class_id: cls.id, class_date: today }, { onConflict: "student_id,class_id,class_date", ignoreDuplicates: true }));
         present.add(s.id); total.set(s.id, (total.get(s.id) || 0) + 1);
-        const n = total.get(s.id);
+        const n = total.get(s.id), a = allow[s.id]; if (a && !a.off) a.used++;
         o.querySelector(".k-card").innerHTML = `<div class="k-done">✓</div><h2>Welcome, ${esc(s.first_name)}!</h2>
-          ${isBirthday(s.dob, today) ? `<p class="k-extra">🎂 Happy birthday!</p>` : ""}${MILESTONES.includes(n) ? `<p class="k-extra">🎉 That's your ${ordinal(n)} class!</p>` : ""}`;
+          ${isBirthday(s.dob, today) ? `<p class="k-extra">🎂 Happy birthday!</p>` : ""}${MILESTONES.includes(n) ? `<p class="k-extra">🎉 That's your ${ordinal(n)} class!</p>` : ""}${a && !a.off ? `<p class="k-extra">${esc(allowText(a))}</p>` : ""}`;
         search = ""; if (kq) kq.value = ""; draw();
         setTimeout(() => o.remove(), MILESTONES.includes(n) || isBirthday(s.dob, today) ? 3500 : 2000);
       });

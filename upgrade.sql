@@ -1638,3 +1638,150 @@ revoke all on function public.submit_signup(uuid, jsonb) from public;
 grant execute on function public.public_school(uuid) to anon, authenticated;
 grant execute on function public.submit_lead(uuid, jsonb) to anon, authenticated;
 grant execute on function public.submit_signup(uuid, jsonb) to anon, authenticated;
+
+-- Version 11: kids & adults rank systems, class allowances, student profiles, certificate designs ------------------
+
+-- 11a. Rank systems. schools.ranks = { kids_on, kids_until, tip, adults: [rank], kids: [rank] }
+--      rank = { n: grade name, l: belt name, c1, c2, p: 'half'|'centre', sn: stripes on the belt, sc: their colour }
+--      schools.belts stays as the list of every grade name, so older parts keep working.
+alter table public.schools add column if not exists ranks jsonb;
+grant update (ranks) on public.schools to authenticated;
+alter table public.students
+  add column if not exists rank_system text,
+  add column if not exists allow_limit int,
+  add column if not exists allow_period text,
+  add column if not exists allow_from date,
+  add column if not exists allow_to date;
+do $$ begin
+  alter table public.students add constraint students_rank_system_chk check (rank_system is null or rank_system in ('kids', 'adults'));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.students add constraint students_allow_chk check (
+    (allow_limit is null or allow_limit between 0 and 1000)
+    and (allow_period is null or allow_period in ('week', 'fortnight', 'month', 'term', 'dates', 'total')));
+exception when duplicate_object then null; end $$;
+
+-- 11b. Class allowances on plans: e.g. 1 class a week, 10 a term.
+alter table public.plans
+  add column if not exists class_limit int,
+  add column if not exists limit_period text;
+do $$ begin
+  alter table public.plans add constraint plans_limit_chk check (
+    (class_limit is null or class_limit between 0 and 1000) and (limit_period is null or limit_period in ('week', 'fortnight', 'month', 'term')));
+exception when duplicate_object then null; end $$;
+
+-- How many classes a student may come to in the period around p_day, and how many they've used.
+-- A student's own allowance (e.g. 5 classes during Term 1) wins over their plan's.
+create or replace function public.kc_allowance_calc(p_student uuid, p_day date) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare s record; v_lim int; v_per text; v_from date; v_to date; v_start date; v_end date; v_label text; v_used int; v_term record;
+begin
+  select st.*, sc.state as sc_state into s from public.students st join public.schools sc on sc.id = st.school_id where st.id = p_student;
+  if not found then return null; end if;
+  if s.allow_limit is not null then
+    v_lim := s.allow_limit; v_per := coalesce(s.allow_period, 'week'); v_from := s.allow_from; v_to := s.allow_to;
+  else
+    select pl.class_limit, pl.limit_period into v_lim, v_per from public.plans pl
+      where pl.id = coalesce(s.plan_id, (select f.plan_id from public.families f where f.id = s.family_id)) and pl.active;
+    if v_lim is null then return null; end if;
+    v_per := coalesce(v_per, 'week');
+  end if;
+  if v_per = 'week' then
+    v_start := p_day - (extract(isodow from p_day)::int - 1); v_end := v_start + 6; v_label := 'this week';
+  elsif v_per = 'fortnight' then
+    v_start := p_day - ((p_day - date '2024-01-01') % 14); v_end := v_start + 13; v_label := 'this fortnight';
+  elsif v_per = 'month' then
+    v_start := date_trunc('month', p_day)::date; v_end := (date_trunc('month', p_day) + interval '1 month - 1 day')::date; v_label := 'this month';
+  elsif v_per = 'term' then
+    select t.* into v_term from public.school_terms t where t.state = s.sc_state and p_day between t.starts and t.ends limit 1;
+    if not found then return jsonb_build_object('limit', v_lim, 'used', 0, 'label', 'school holidays', 'off', true, 'period', v_per); end if;
+    v_start := v_term.starts; v_end := v_term.ends; v_label := 'in Term ' || v_term.term;
+  elsif v_per = 'dates' then
+    v_start := coalesce(v_from, date '2000-01-01'); v_end := coalesce(v_to, date '2999-12-31');
+    if p_day < v_start then return jsonb_build_object('limit', v_lim, 'used', 0, 'label', 'starts ' || to_char(v_start, 'FMDD Mon'), 'off', true, 'period', v_per); end if;
+    if p_day > v_end then return jsonb_build_object('limit', v_lim, 'used', 0, 'label', 'ended ' || to_char(v_end, 'FMDD Mon'), 'off', true, 'period', v_per); end if;
+    v_label := case when v_to is null then 'since ' || to_char(v_start, 'FMDD Mon') else 'until ' || to_char(v_end, 'FMDD Mon') end;
+  else -- 'total': a class pack
+    v_start := coalesce(v_from, date '2000-01-01'); v_end := coalesce(v_to, date '2999-12-31'); v_label := 'in pack';
+  end if;
+  select count(*) into v_used from public.attendance a where a.student_id = p_student and a.class_date between v_start and v_end;
+  return jsonb_build_object('limit', v_lim, 'used', v_used, 'label', v_label, 'starts', v_start, 'ends', v_end, 'period', v_per);
+end $$;
+revoke all on function public.kc_allowance_calc(uuid, date) from public, anon, authenticated;
+
+-- Staff: every active student with an allowance, for check-in.
+create or replace function public.kc_allowances(p_day date) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_object_agg(s.id, x.a), '{}'::jsonb)
+  from public.students s, lateral (select public.kc_allowance_calc(s.id, p_day) as a) x
+  where s.school_id = public.my_school() and s.active and x.a is not null
+$$;
+revoke all on function public.kc_allowances(date) from public, anon;
+grant execute on function public.kc_allowances(date) to authenticated;
+
+-- 11c. Student profiles: photo, preferred name and a note for instructors. Parents can edit their own children's.
+create table if not exists public.student_profiles (
+  student_id uuid primary key references public.students(id) on delete cascade,
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  preferred_name text check (preferred_name is null or length(preferred_name) <= 40),
+  instructor_note text check (instructor_note is null or length(instructor_note) <= 300),
+  photo text check (photo is null or (photo like 'data:image/%' and length(photo) <= 60000)),
+  updated_at timestamptz not null default now(),
+  updated_by text);
+alter table public.student_profiles enable row level security;
+drop policy if exists "school access" on public.student_profiles;
+create policy "school access" on public.student_profiles for all to authenticated
+  using (school_id = public.my_school()) with check (school_id = public.my_school() and student_id in (select id from public.students where school_id = public.my_school()));
+grant select, insert, update, delete on public.student_profiles to authenticated;
+
+create or replace function public.guardian_save_profile(p_student uuid, p_name text, p_note text, p_photo text, p_photo_set boolean default true)
+returns void language plpgsql volatile security definer set search_path = public as $$
+declare v_school uuid;
+begin
+  if not public.kc_parent_of_student(p_student) then raise exception 'Not your child'; end if;
+  select school_id into v_school from public.students where id = p_student and active;
+  if v_school is null then raise exception 'Student not found'; end if;
+  insert into public.student_profiles (student_id, school_id, preferred_name, instructor_note, photo, updated_at, updated_by)
+  values (p_student, v_school, nullif(trim(left(coalesce(p_name, ''), 40)), ''), nullif(trim(left(coalesce(p_note, ''), 300)), ''), p_photo, now(), 'parent')
+  on conflict (student_id) do update set preferred_name = excluded.preferred_name, instructor_note = excluded.instructor_note,
+    photo = case when p_photo_set then excluded.photo else public.student_profiles.photo end, updated_at = now(), updated_by = 'parent';
+end $$;
+revoke all on function public.guardian_save_profile(uuid, text, text, text, boolean) from public, anon;
+grant execute on function public.guardian_save_profile(uuid, text, text, text, boolean) to authenticated;
+
+-- 11d. Certificate designs: the standard one with options, or the dojo's own picture with fields placed on it.
+create table if not exists public.certificate_templates (
+  school_id uuid primary key default public.my_school() references public.schools(id) on delete cascade,
+  layout jsonb not null default '{}'::jsonb,
+  image text check (image is null or (image like 'data:image/%' and length(image) <= 4000000)),
+  updated_at timestamptz not null default now());
+alter table public.certificate_templates enable row level security;
+drop policy if exists "staff read" on public.certificate_templates;
+drop policy if exists "owner write" on public.certificate_templates;
+create policy "staff read" on public.certificate_templates for select to authenticated using (school_id = public.my_school());
+create policy "owner write" on public.certificate_templates for all to authenticated
+  using (school_id = public.my_school() and public.is_owner()) with check (school_id = public.my_school() and public.is_owner());
+grant select, insert, update, delete on public.certificate_templates to authenticated;
+
+-- 11e. Members page: each child's rank system, profile and class allowance.
+create or replace function public.guardian_overview_v11() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v jsonb := public.guardian_overview_v10(); k jsonb; kids jsonb := '[]'::jsonb; s record;
+begin
+  for k in select * from jsonb_array_elements(coalesce(v->'students', '[]'::jsonb)) loop
+    select st.rank_system, sc.ranks, public.kc_local_now(sc.id)::date as today into s
+      from public.students st join public.schools sc on sc.id = st.school_id where st.id = (k->>'id')::uuid;
+    kids := kids || jsonb_build_array(k || jsonb_build_object(
+      'rank_system', s.rank_system,
+      'school', coalesce(k->'school', '{}'::jsonb) || jsonb_build_object('ranks', s.ranks),
+      'profile', (select jsonb_build_object('preferred_name', p.preferred_name, 'instructor_note', p.instructor_note, 'photo', p.photo)
+                  from public.student_profiles p where p.student_id = (k->>'id')::uuid),
+      'allowance', public.kc_allowance_calc((k->>'id')::uuid, coalesce(s.today, current_date))));
+  end loop;
+  return v || jsonb_build_object('students', kids);
+end $$;
+revoke all on function public.guardian_overview_v11() from public, anon;
+grant execute on function public.guardian_overview_v11() to authenticated;
+
+alter table public.schools alter column schema_version set default 11;
+update public.schools set schema_version = 11 where schema_version < 11;

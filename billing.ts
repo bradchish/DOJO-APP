@@ -28,6 +28,8 @@ const PRICES: Record<string, string | undefined> = {
 };
 const LIMITS: Record<string, number | null> = { starter: 50, club: 150, academy: null };
 const NAMES: Record<string, string> = { starter: "Starter", club: "Club", academy: "Academy" };
+// What each plan should cost a month, in cents (keep in step with PLANS in app.js). Checked against Stripe so a wrong price ID can't charge the wrong amount.
+const CENTS: Record<string, number> = { starter: 2900, club: 4900, academy: 7900 };
 
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
@@ -63,6 +65,11 @@ Deno.serve(async (req) => {
     const plan = String(body.plan || "");
     const fits = async () => {
       if (!(plan in PRICES) || !PRICES[plan]) return "That plan isn't available yet. Please contact support.";
+      if (Object.entries(PRICES).some(([k, v]) => k !== plan && v && v === PRICES[plan]))
+        return `Two plans share the same Stripe price, so ${NAMES[plan]} can't be charged correctly yet. Please contact support.`;
+      const price = await stripe.prices.retrieve(PRICES[plan]!);
+      if (price.unit_amount !== CENTS[plan] || price.recurring?.interval !== "month")
+        return `The Stripe price for ${NAMES[plan]} is $${((price.unit_amount || 0) / 100).toFixed(2)}${price.recurring ? " a " + price.recurring.interval : ""}, but ${NAMES[plan]} should be $${(CENTS[plan] / 100).toFixed(2)} a month. Please contact support.`;
       const { data: used, error } = await admin.rpc("kc_student_count", { p_school: school.id });
       if (error) throw error;
       const limit = LIMITS[plan];
