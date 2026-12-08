@@ -5,7 +5,7 @@
 // Turn "Verify JWT" OFF for this function: Stripe signs its requests instead.
 //
 // Secrets: STRIPE_SECRET_KEY, STRIPE_BILLING_WEBHOOK_SECRET (whsec_... of this webhook),
-//   and the plan prices STRIPE_PRICE_STARTER / _CLUB / _ACADEMY (to record which plan a dojo is on).
+//   Plans come from Table Editor › subscription_plans (the older STRIPE_PRICE_* secrets still count for monthly).
 // Stripe events to send: checkout.session.completed, customer.subscription.created,
 //   customer.subscription.updated, customer.subscription.deleted
 
@@ -19,10 +19,17 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 const idOf = (x: unknown): string | null => typeof x === "string" ? x : (x && typeof x === "object" && "id" in x ? String((x as { id: string }).id) : null);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Which plan a Stripe price belongs to (same secrets as the "billing" function).
-const PLAN_OF: Record<string, string> = {};
-for (const [plan, key] of [["academy", "STRIPE_PRICE_ID"], ["starter", "STRIPE_PRICE_STARTER"], ["club", "STRIPE_PRICE_CLUB"], ["academy", "STRIPE_PRICE_ACADEMY"]]) {
-  const id = Deno.env.get(key); if (id) PLAN_OF[id] = plan;
+// Which plan (and monthly or yearly) a Stripe price belongs to.
+async function planOfPrice(priceId: string | undefined): Promise<{ plan: string; interval: string } | null> {
+  if (!priceId) return null;
+  for (const [plan, key] of [["academy", "STRIPE_PRICE_ID"], ["starter", "STRIPE_PRICE_STARTER"], ["club", "STRIPE_PRICE_CLUB"], ["academy", "STRIPE_PRICE_ACADEMY"]])
+    if (Deno.env.get(key) === priceId) return { plan, interval: "month" };
+  const { data } = await db.from("subscription_plans").select("id, stripe_month, stripe_year");
+  for (const p of data ?? []) {
+    if (p.stripe_month === priceId) return { plan: p.id, interval: "month" };
+    if (p.stripe_year === priceId) return { plan: p.id, interval: "year" };
+  }
+  return null;
 }
 
 // Stripe's subscription status -> the app's.
@@ -60,7 +67,8 @@ Deno.serve(async (req) => {
       case "checkout.session.completed":
         if (o.mode === "subscription")
           await update({ school_id: o.client_reference_id }, { stripe_customer: idOf(o.customer), stripe_subscription: idOf(o.subscription), subscription_status: "active",
-            ...(["starter", "club", "academy"].includes(o.metadata?.plan) ? { plan: o.metadata.plan } : {}) });
+            ...(/^[a-z0-9_]{2,30}$/.test(o.metadata?.plan || "") ? { plan: o.metadata.plan } : {}),
+            ...(["month", "year"].includes(o.metadata?.interval) ? { billing_interval: o.metadata.interval } : {}) });
         break;
       case "customer.subscription.created":
       case "customer.subscription.updated":
@@ -71,8 +79,10 @@ Deno.serve(async (req) => {
         const fields: Record<string, unknown> = deleted ? {} : { stripe_customer: idOf(o.customer), stripe_subscription: o.id };
         if (status) fields.subscription_status = status;
         if (end) fields.current_period_end = new Date(end * 1000).toISOString();
-        const plan = PLAN_OF[o.items?.data?.[0]?.price?.id];
-        if (plan && !deleted) fields.plan = plan;
+        const found = await planOfPrice(o.items?.data?.[0]?.price?.id);
+        if (found && !deleted) { fields.plan = found.plan; fields.billing_interval = found.interval; }
+        // A founding-member (or other) discount on the subscription: the price is locked in while they stay subscribed.
+        if (!deleted) fields.price_locked = (Array.isArray(o.discounts) && o.discounts.length > 0) || !!o.discount;
         // A cancelled old subscription must not lock out a dojo that has since subscribed again.
         await update({ school_id: o.metadata?.school_id, customer: idOf(o.customer), subscription: deleted ? o.id : undefined }, fields);
         break;

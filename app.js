@@ -54,7 +54,7 @@ const HELP = {
     <li>its <b>colours</b>: one colour, or two (half and half, or a stripe down the middle)</li><li><b>stripes</b> that are part of the belt, e.g. a black stripe for level 2, in any colour</li></ul>
     <p>Turn on <b>separate kids ranks</b> to give children their own grades. Each student uses the kids ranks until the age you set, then the adult ranks. You can also choose for one student on their page.</p>
     <p>Stripes awarded between gradings are drawn in the colour you choose here.</p>`],
-  certdesign: ["Certificates", `<p>Use the <b>standard design</b>, or upload your own certificate as a picture (a JPG or PNG, e.g. exported from Canva or scanned) with blank spaces for the name and grade.</p>
+  certdesign: ["Certificates", `<p>Use the <b>standard design</b>, or upload your own certificate (a PDF, JPG or PNG, e.g. exported from Canva or Word, or scanned) with blank spaces for the name and grade.</p>
     <p>For your own design, drag each field (Name, Grade, Date…) to where it should print, and set its size. Choose how it's signed: a line to sign by hand, a signature you draw on screen, a typed name, or no signature, with the instructor's name and rank underneath.</p>
     <p>Certificates fill in each student's name, grade and date by themselves. Download them as pictures, or print them (choose "Save as PDF" to email them).</p>`],
 
@@ -445,7 +445,9 @@ async function loadSyllabusProgress(students) {
 /* ---------- class times ---------- */
 const mins = t => { const [h, m] = String(t).split(":").map(Number); return h * 60 + m; };
 const classLength = c => c && c.end_time ? Math.max(0, mins(c.end_time) - mins(c.start_time)) : 0;
-const classWhen = c => `${DAYS[c.weekday].slice(0,3)} ${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}`;
+const classWhen = c => `${c.starts_on && c.starts_on === c.ends_on ? new Date(c.starts_on + "T00:00:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }) : DAYS[c.weekday].slice(0,3)} ${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}`;
+// The closest date this class runs (for a one-off or short course, a date within its run).
+const classDay = c => { let d = nearestDay(c.weekday); if (c.starts_on && d < c.starts_on) d = c.starts_on; if (c.ends_on && d > c.ends_on) d = c.ends_on; return d; };
 const fmtHours = m => { const h = Math.floor(m / 60), r = Math.round(m % 60); return h ? `${h}h${r ? " " + r + "m" : ""}` : `${r}m`; };
 // The date this class falls on that's closest to today (today if it's on today).
 function nearestDay(weekday, from = todayIso()) {
@@ -484,12 +486,13 @@ function bulkBar(count, actions, onAction) {
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
+const STUDENT_BULK = [["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
 const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan"].includes(k));
 
 async function bulkStudents(action, list) {
   const n = list.length, ids = list.map(s => s.id), who = `${n} student${n > 1 ? "s" : ""}`;
   if (action === "grade") return bulkGrading(list);
+  if (action === "cert") return certsFor(ids);
   if (action === "bill") return bulkBilling(ids);
   if (action === "plan") {
     const plans = await loadPlans();
@@ -651,7 +654,7 @@ async function bulkAttendance(list) {
   if (!classes.length) { toast("Add your classes first", true); return; }
   const n = list.length;
   const row = () => `<div class="att-row grid2"><label>Class<select name="class_id">${classes.map(c => opt(c.id, `${classWhen(c)} ${c.name}`)).join("")}</select></label>
-    <label>Date<input type="date" name="class_date" required value="${nearestDay(classes[0].weekday)}"></label></div>`;
+    <label>Date<input type="date" name="class_date" required value="${classDay(classes[0])}"></label></div>`;
   const f = sheet(`Add attendance for ${n} student${n > 1 ? "s" : ""}`, `<div class="att-rows">${row()}</div>
     <button type="button" class="btn ghost small add-row">+ Another class</button>
     <p class="note">The date jumps to the closest day that class runs. You can still pick a different date.</p>`, async f => {
@@ -701,34 +704,70 @@ const schoolActive = sc => !!sc && (sc.comped || ["active", "past_due"].includes
   || (sc.subscription_status === "trialing" && sc.trial_ends >= todayIso()));
 const trialDaysLeft = sc => sc && !sc.comped && sc.subscription_status === "trialing" ? Math.max(0, -daysAgo(sc.trial_ends)) : null;
 
-/* ---------- plans: priced by active students; every feature and unlimited logins on all of them ---------- */
-// Keep the limits the same as kc_plan_limit() in upgrade.sql and LIMITS in billing.ts. Prices show on the web only.
-const PLANS = cfg.PLANS || [
-  { id: "starter", name: "Starter", limit: 50, price: "$29" },
-  { id: "club", name: "Club", limit: 150, price: "$49" },
-  { id: "academy", name: "Academy", limit: null, price: "$79" }];
+/* ---------- plans: priced by active students and locations; every feature and unlimited logins on all of them ---------- */
+// The real list lives in the database (Supabase › Table Editor › subscription_plans); this is only the fallback
+// until it loads. Prices show on the web only.
+let PLANS = [
+  { id: "starter", name: "Starter", limit: 50, locations: 1, price: "$29", priceYear: "$290", active: true },
+  { id: "club", name: "Club", limit: 150, locations: 2, price: "$49", priceYear: "$490", active: true },
+  { id: "academy", name: "Academy", limit: null, locations: null, price: "$79", priceYear: "$790", active: true }];
+let subPlansLoaded = null;
+const loadSubPlans = () => subPlansLoaded || (subPlansLoaded = sb.from("subscription_plans").select("*").order("sort").then(r => {
+  if (!r.error && r.data?.length) PLANS = r.data.map(p => ({ id: p.id, name: p.name, limit: p.students, locations: p.locations, price: p.price_month, priceYear: p.price_year, active: p.active }));
+  return PLANS;
+}, () => PLANS));
 const planOf = id => PLANS.find(p => p.id === id);
-const planLimitText = p => p.limit ? `Up to ${p.limit} active students` : "Unlimited students";
-const loadUsage = () => sb.rpc("plan_usage").then(r => r.data || null, () => null);
+const planLimitText = p => !p.limit && !p.locations ? "Unlimited students and locations"
+  : `${p.limit ? `Up to ${p.limit} active students` : "Unlimited students"}${p.locations ? ` · ${p.locations} location${p.locations === 1 ? "" : "s"}` : " · unlimited locations"}`;
+const loadUsage = () => Promise.all([sb.rpc("plan_usage").then(r => r.data || null, () => null), loadSubPlans()]).then(([u]) => u);
+const dollars = t => { const m = String(t || "").replace(/,/g, "").match(/\d+(\.\d+)?/); return m ? Number(m[0]) : null; };
+// How much the yearly price saves, e.g. "2 months free".
+const yearSaving = p => { const m = dollars(p.price), y = dollars(p.priceYear); if (!m || !y || y >= m * 12) return "";
+  const months = Math.round((m * 12 - y) / m); return months >= 1 ? `${months} month${months === 1 ? "" : "s"} free` : `save $${Math.round(m * 12 - y)}`; };
+let planInterval = "month";
 // Plan cards with Choose / Switch buttons (web only). usage = plan_usage().
 function planCards(sc, usage) {
   const subscribed = ["active", "past_due"].includes(sc.subscription_status) && !!sc.stripe_subscription;
-  return `<div class="plans">${PLANS.map(p => {
-    const current = subscribed && sc.plan === p.id, tooSmall = p.limit && usage && usage.used > p.limit;
+  const curInt = sc.billing_interval || "month", hasYear = PLANS.some(p => p.priceYear);
+  if (!hasYear) planInterval = "month";
+  const yr = planInterval === "year";
+  const shown = PLANS.filter(p => p.active !== false || (subscribed && sc.plan === p.id));
+  return `${hasYear && !IN_ANDROID_APP ? `<div class="seg plan-seg" role="group" aria-label="Billing"><button type="button" data-int="month" class="${yr ? "" : "on"}">Monthly</button><button type="button" data-int="year" class="${yr ? "on" : ""}">Yearly${yearSaving(PLANS.find(p => p.priceYear) || {}) ? ` <small>${esc(yearSaving(PLANS.find(p => p.priceYear)))}</small>` : ""}</button></div>` : ""}
+  <div class="plans">${shown.map(p => {
+    const current = subscribed && sc.plan === p.id && (curInt === planInterval || IN_ANDROID_APP);
+    const tooSmall = usage && ((p.limit && usage.used > p.limit) || (p.locations && (usage.locations || 0) > p.locations));
+    const noYear = yr && !p.priceYear;
     return `<div class="plan-card ${current ? "on" : ""}"><strong>${esc(p.name)}</strong>
-      ${IN_ANDROID_APP ? "" : `<b class="plan-price">${esc(p.price)}<small>/month</small></b>`}
+      ${IN_ANDROID_APP ? "" : noYear ? `<span class="muted">Monthly only</span>` : `<b class="plan-price">${esc(yr ? p.priceYear : p.price)}<small>/${yr ? "year" : "month"}</small></b>${yr && yearSaving(p) ? `<span class="tag new">${esc(yearSaving(p))}</span>` : ""}`}
       <span>${planLimitText(p)}</span><span class="muted">Every feature, unlimited staff logins</span>
       ${IN_ANDROID_APP ? "" : current ? `<span class="tag ok">Your plan</span>`
-        : tooSmall ? `<span class="note">Too small for your ${usage.used} students</span>`
-        : `<button type="button" class="btn small ${subscribed ? "ghost" : ""}" data-plan-go="${subscribed ? "change" : "checkout"}" data-plan="${p.id}">${subscribed ? "Switch to " : "Choose "}${esc(p.name)}</button>`}</div>`;
-  }).join("")}</div><p class="note">🎁 Every plan includes free setup: we'll bring your members across from your old app.</p>`;
+        : noYear ? ""
+        : tooSmall ? `<span class="note">Too small for your ${usage.limit !== undefined && p.limit && usage.used > p.limit ? `${usage.used} students` : `${usage.locations} locations`}</span>`
+        : `<button type="button" class="btn small ${subscribed ? "ghost" : ""}" data-plan-go="${subscribed ? "change" : "checkout"}" data-plan="${p.id}">${subscribed ? (sc.plan === p.id ? `Switch to ${yr ? "yearly" : "monthly"}` : `Switch to ${esc(p.name)}`) : `Choose ${esc(p.name)}`}</button>`}</div>`;
+  }).join("")}</div>
+  ${yr && !subscribed && !IN_ANDROID_APP ? `<label class="code-box">Founding member code (optional)<input name="plan-code" maxlength="40" autocomplete="off" placeholder="e.g. FOUNDER" style="text-transform:uppercase"></label>
+    <p class="note">Founding member codes are for yearly plans. Your discounted price stays locked in for as long as you stay subscribed.</p>` : ""}
+  <p class="note">🎁 Every plan includes free setup: we'll bring your members across from your old app.</p>`;
 }
-function bindPlanCards(el) {
-  el.querySelectorAll("[data-plan-go]").forEach(b => b.onclick = guard(async () => {
-    const p = planOf(b.dataset.plan);
-    if (b.dataset.planGo === "change" && !confirm(`Switch to ${p.name} (${p.price} a month)? Stripe adjusts your next bill for the rest of this month.`)) return;
-    b.disabled = true; await openBilling(b.dataset.planGo, p.id); b.disabled = false;
-  }));
+function bindPlanCards(el, sc = ctx?.school, usage = null) {
+  if (usage) el._usage = usage;
+  el.onclick = guard(async e => {
+    const t = e.target.closest("[data-int]");
+    if (t) { planInterval = t.dataset.int; el.innerHTML = planCards(sc, el._usage); return; }
+    const b = e.target.closest("[data-plan-go]"); if (!b) return;
+    const p = planOf(b.dataset.plan), yr = planInterval === "year", price = yr ? p.priceYear : p.price;
+    const extra = { interval: planInterval };
+    if (b.dataset.planGo === "change") {
+      const intChange = (sc.billing_interval || "month") !== planInterval;
+      if (!confirm(`Switch to ${p.name}, ${yr ? "yearly" : "monthly"} (${price} a ${yr ? "year" : "month"})? ${intChange ? "Your billing period restarts today, and Stripe credits what's left of your current one." : "Stripe adjusts your next bill for the time that's left."}`)) return;
+    } else {
+      const code = el.querySelector("[name=plan-code]")?.value.trim();
+      if (code) extra.code = code;
+    }
+    b.disabled = true; b.textContent = "Loading…";
+    await openBilling(b.dataset.planGo, p.id, extra);
+    b.disabled = false;
+  });
 }
 // How many students the plan covers, shown when it's getting full.
 function planBanner(usage) {
@@ -748,19 +787,23 @@ function planLimitSheet(msg) {
 }
 
 // Opens Stripe (web only): "checkout" to subscribe, "portal" to manage billing, "change" to switch plans.
-async function openBilling(action, plan) {
+async function openBilling(action, plan, extra = {}) {
   if (IN_ANDROID_APP) return;
-  const { data, error } = await sb.functions.invoke("billing", { body: { action, plan, return_url: appUrl() + "#/settings" } });
+  const { data, error } = await sb.functions.invoke("billing", { body: { action, plan, ...extra, return_url: appUrl() + "#/settings" } });
   let msg = data?.error;
   if (error) {
     // Show Supabase's or the function's own reason, so problems can be fixed.
     let status = "";
-    try { status = error.context?.status ? ` (${error.context.status})` : ""; const j = await error.context.json(); msg = j.error || j.message || j.msg || JSON.stringify(j); }
+    try { status = error.context?.status ? ` (${error.context.status})` : ""; const j = await error.context.json(); msg = j.error || j.message || j.msg || JSON.stringify(j);
+      if (j.needs_confirm === "drop_discount") {
+        if (confirm(`${j.error}\n\nIf you switch to monthly, your founding member discount ends for good, even if you go back to yearly later.\n\nSwitch anyway?`)) return openBilling(action, plan, { ...extra, drop_discount: true });
+        return;
+      } }
     catch { msg = msg || error.message || "Billing isn't set up yet. See the launch guide."; }
     msg = "Billing: " + msg + status;
     console.error("Billing error", error, msg);
   }
-  if (data?.ok && data.plan) { toast(`You're now on ${planOf(data.plan)?.name || data.plan}`); ctx = null; return route(); }
+  if (data?.ok && data.plan) { toast(`You're now on ${planOf(data.plan)?.name || data.plan}${data.interval === "year" ? ", paid yearly" : ""}`); ctx = null; return route(); }
   if (!data?.url) { toast(msg || "Couldn't open billing", true); return; }
   location.href = data.url;
 }
@@ -798,13 +841,15 @@ async function route() {
       if (items.length) { history.replaceState(null, "", leaveGuard.hash); askLeave(items, () => { location.hash = to; }); return; }
       leaveGuard = null;
     }
-    const [page, id, extra] = (location.hash || "#/home").slice(2).split("/");
+    const [page, id, extra] = (location.hash || "#/home").split("?")[0].slice(2).split("/");
+    const hq = new URLSearchParams(location.hash.split("?")[1] || "");
     document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());   // close any open panel when the page changes
     // Public pages: no login needed.
     if (page === "signup") return viewSignup(id);
     if (page === "form") return viewFillForm(id);
     if (page === "trial") return viewTrial(id);
     if (page === "join" && !(await sb.auth.getSession()).data.session) return viewJoin();
+    if (page === "push-keys") return viewPushKeys();
 
     const { data: { session } } = await sb.auth.getSession();
     uid = session?.user?.id || null;
@@ -823,19 +868,20 @@ async function route() {
       if (data && data.schools) ctx = { uid, email: who, school: data.schools, role: data.role || "owner" };
       else {
         // Not dojo staff: a parent, or someone about to set up a dojo.
-        let pd = await sb.rpc("guardian_overview_v11");
-        if (pd.error) pd = await sb.rpc("guardian_overview_v10");
-        if (pd.error) pd = await sb.rpc("guardian_overview");   // database not upgraded yet
+        const pd = await loadOverview();   // falls back to older versions if the database isn't upgraded yet
         if (pd.error) return viewNeedUpgrade();
         ctx = { uid, email: who, parent: pd.data };
       }
     }
+    if (hq.get("paid")) toast("Thank you! Your payment went through. It can take a minute to show as paid.");
+    if (hq.get("autopay")) toast("Automatic payments are set up. Invoices will be paid on their due date.");
     if (ctx.parent) {
+      if (hq.get("paid") || hq.get("autopay")) { const pd = await loadOverview(); if (!pd.error) ctx.parent = pd.data; }
       if (page === "new-dojo") return viewSetup();
       if (page === "join") return viewWelcome("join");
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent, page === "p" ? id : page === "here" ? "home" : null, extra) : viewWelcome();
     }
-    if ((ctx.school.schema_version || 0) < 12) return viewNeedUpgrade();
+    if ((ctx.school.schema_version || 0) < 15) return viewNeedUpgrade();
     if (page === "members") return viewParent(null, id);
     if (!schoolActive(ctx.school)) return viewPaywall();
     if (page === "form-preview") return viewFillForm(null, id);
@@ -844,9 +890,9 @@ async function route() {
     if (page === "certificate") return viewCertificate(id, extra);
     if (page === "join" || page === "here") { location.replace("#/home"); return; }
     // Instructors don't see money.
-    if (!isOwner() && ["payments", "invoice", "bill", "reports", "import"].includes(page)) { location.replace("#/home"); return; }
+    if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
-      forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments",
+      forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments", shop: "payments", homework: "classes",
       grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings", alerts: "home", setup: "home" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
@@ -855,7 +901,7 @@ async function route() {
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
        bill: viewBill, library: () => viewLibrary(id), inbox: () => viewInbox(id), import: viewImport,
-       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide }[page] || viewHome)();
+       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide, homework: viewHomework, shop: viewShop }[page] || viewHome)();
   } catch (e) {
     console.error(e);
     const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
@@ -878,7 +924,13 @@ function shell(active) {
 const navRow = (label, items, active) => `<nav class="seg" aria-label="${label}">${items
   .map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
 const subnav = active => navRow("People", [["students","Students"],["families","Families"],["leads","Leads"],["forms","Forms"]], active);
-const trainNav = active => navRow("Training", [["classes","Classes"],["grading","Grading"],["gradings","Grading days"],["syllabus","Syllabus"],["library","Library"]], active);
+const trainNav = active => navRow("Training", [["classes","Classes"],["grading","Grading"],["gradings","Grading days"],["syllabus","Syllabus"],["library","Library"],["homework","Homework"]], active);
+// The members page data, newest version the database has.
+async function loadOverview() {
+  let r;
+  for (const n of ["guardian_overview_v14", "guardian_overview_v11", "guardian_overview_v10", "guardian_overview"]) { r = await sb.rpc(n); if (!r.error) return r; }
+  return r;
+}
 
 function viewNeedUpgrade() {
   root.innerHTML = `<div class="auth"><h1>One more step</h1><p class="muted">This version needs a database update. In Supabase open SQL Editor &gt; New query, paste in all of <b>upgrade.sql</b> and press Run. Then reload this page.</p>
@@ -1050,7 +1102,7 @@ function viewPaywall() {
     <p class="note" style="margin-top:18px">Questions? <a href="mailto:${esc(SUPPORT)}">${esc(SUPPORT)}</a></p></div>`;
   const portal = document.getElementById("portal"), box = document.getElementById("paywall-plans");
   if (portal) portal.onclick = guard(() => openBilling("portal"));
-  if (box) loadUsage().then(u => { box.innerHTML = planCards(sc, u) + (u ? `<p class="note">You have ${u.used} active student${u.used === 1 ? "" : "s"} (archived and on-hold students don't count).</p>` : ""); bindPlanCards(box); });
+  if (box) loadUsage().then(u => { box.innerHTML = `<div id="pw-cards">${planCards(sc, u)}</div>` + (u ? `<p class="note">You have ${u.used} active student${u.used === 1 ? "" : "s"} (archived and on-hold students don't count).</p>` : ""); bindPlanCards(document.getElementById("pw-cards"), sc, u); });
   document.getElementById("out").onclick = () => sb.auth.signOut();
 }
 
@@ -1079,7 +1131,7 @@ function bindRankEditor(form) {
         <label>Belt name ${r.la ? `<span class="tag">Matches the colours</span>` : `<button type="button" class="linkbtn" data-auto>Match the colours</button>`}<input data-f="l" maxlength="60" value="${esc(r.l)}" placeholder="e.g. Orange & white"></label></div>
       <div class="rk-cols"><label>Colour<input type="color" data-f="c1" value="${esc(r.c1)}"></label>
         <label>Second colour<span class="rk-two"><input type="checkbox" data-f="has2" ${r.c2 ? "checked" : ""} aria-label="Use a second colour"><input type="color" data-f="c2" value="${esc(r.c2 || "#ffffff")}" ${r.c2 ? "" : "disabled"} aria-label="Second colour"></span></label>
-        <label>Two colours as<select data-f="p" ${r.c2 ? "" : "disabled"}>${opt("half", "Half and half", r.p)}${opt("centre", "Stripe down the middle", r.p)}</select></label></div>
+        <label>Two colours as<select data-f="p" ${r.c2 ? "" : "disabled"}>${opt("centre", "Stripe down the middle", r.p)}${opt("half", "Half and half", r.p)}</select></label></div>
       <div class="rk-cols"><label>Stripes on this belt<select data-f="sn">${[0, 1, 2, 3, 4].map(k => opt(String(k), k ? String(k) : "None", String(r.sn))).join("")}</select></label>
         <label>Stripe colour<select data-f="sm" ${r.sn ? "" : "disabled"}>${opt("next", "Same as the next belt", r.sm)}${opt("one", "One colour", r.sm)}</select></label>
         <label class="${r.sm === "one" && r.sn ? "" : "rk-hide"}">Colour<input type="color" data-f="sc" value="${esc(r.sc)}"></label></div>
@@ -1146,7 +1198,7 @@ function bindRankEditor(form) {
     const f = sheet(`Change ${picked.size} grade${picked.size > 1 ? "s" : ""}`, `
       <p class="note">Only the parts you tick are changed.</p>
       <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_c1">Colour</label><input type="color" name="c1" value="#f08a24"></div>
-      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_c2">Second colour</label><select name="c2mode">${opt("none", "None")}${opt("half", "Half and half")}${opt("centre", "Stripe down the middle")}</select><input type="color" name="c2" value="#ffffff"></div>
+      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_c2">Second colour</label><select name="c2mode">${opt("none", "None")}${opt("centre", "Stripe down the middle")}${opt("half", "Half and half")}</select><input type="color" name="c2" value="#ffffff"></div>
       <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_sn">Stripes</label><select name="sn">${[0, 1, 2, 3, 4].map(k => opt(String(k), k ? String(k) : "None")).join("")}</select>
         <select name="sm">${opt("next", "Same as the next belt")}${opt("one", "One colour")}</select><input type="color" name="sc" value="#111111"></div>
       <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_auto">Belt names match the colours</label></div>`, f => {
@@ -1286,7 +1338,8 @@ function subscriptionSummary(sc) {
     : st === "past_due" ? `<span style="color:var(--warn)">Your last payment didn't go through. Stripe will retry; please check your card.</span>`
     : `Subscription cancelled.`;
   const p = planOf(sc.plan), onPlan = ["active", "past_due"].includes(st) && p;
-  const top = `<p>${line}</p>${onPlan ? `<p class="stat">Plan: <b>${esc(p.name)}</b> (${planLimitText(p).toLowerCase()})</p>` : ""}<div id="usage-line"></div>`;
+  const top = `<p>${line}</p>${onPlan ? `<p class="stat">Plan: <b>${esc(p.name)}</b>, paid ${sc.billing_interval === "year" ? "yearly" : "monthly"} (${planLimitText(p).toLowerCase()})</p>` : ""}
+    ${onPlan && sc.price_locked ? `<p class="note">🏅 Founding member price: locked in for as long as you stay subscribed${sc.billing_interval === "year" ? " on a yearly plan" : ""}.</p>` : ""}<div id="usage-line"></div>`;
   if (IN_ANDROID_APP) return top;
   return `${top}<p class="flabel" id="set-plans-anchor">${onPlan ? "Change plan" : st === "trialing" ? "Choose a plan for when your trial ends" : "Choose a plan"}</p><div id="plan-cards"></div>
     ${sc.stripe_customer ? `<div class="actions" style="margin-top:10px"><button class="btn ghost small" id="sub-portal">Manage billing &amp; invoices</button></div>` : ""}`;
@@ -1304,9 +1357,9 @@ const beltSwatch = (b, stripes = 0) => `<span class="belt-sw" style="--belt:${be
 // schools.ranks = { kids_on, kids_until, style, adults: [rank], kids: [rank] }
 // rank = { n: grade name (e.g. "10th Kyu"), l: belt name (e.g. "Orange & white"), la: belt name follows the colours,
 //          c1, c2 (second colour or ""), p: "half" | "centre", sn: stripes on the belt, sm: "one" (one colour) | "next" (the next belt's colour), sc }
-const RANK_BLANK = { n: "", l: "", la: true, c1: "#f4f4f4", c2: "", p: "half", sn: 0, sm: "one", sc: "#111111" };
+const RANK_BLANK = { n: "", l: "", la: true, c1: "#f4f4f4", c2: "", p: "centre", sn: 0, sm: "one", sc: "#111111" };
 const normRank = x => ({ n: String(x?.n ?? "").trim().slice(0, 40), l: String(x?.l ?? "").trim().slice(0, 60), la: x?.la === undefined ? !x?.l : x.la !== false,
-  c1: x?.c1 || beltColour(x?.n), c2: x?.c2 || "", p: x?.p === "centre" ? "centre" : "half", sn: Math.max(0, Math.min(4, Number(x?.sn) || 0)),
+  c1: x?.c1 || beltColour(x?.n), c2: x?.c2 || "", p: x?.p === "half" ? "half" : "centre", sn: Math.max(0, Math.min(4, Number(x?.sn) || 0)),
   sm: x?.sm === "next" ? "next" : "one", sc: x?.sc || "#111111" });
 // Stripes "the same as the next belt" take that belt's main colour.
 const resolveRanks = list => list.map((r, i) => r.sm === "next" ? { ...r, sc: (list[i + 1] || r).c1 } : r);
@@ -1405,8 +1458,8 @@ function buildTemplate({ style = "karate", grades, dans, word, beginner = true }
 }
 // Kids version: two levels per grade, half white and half the grade's colour, level 2 with a black stripe.
 const kidsFrom = adults => adults.filter(r => !/dan|black/i.test(r.n + " " + colourName(r.c1))).flatMap(r => lum(r.c1) > 0.85 ? [normRank({ ...r })] : [
-  normRank({ n: r.n, la: true, c1: BC.white, c2: r.c1, p: "half", sn: 0 }),
-  normRank({ n: `${r.n} (level 2)`, la: true, c1: BC.white, c2: r.c1, p: "half", sn: 1, sm: "one", sc: BC.black })]).map(r => ({ ...r, l: autoBeltName(r) }));
+  normRank({ n: r.n, la: true, c1: BC.white, c2: r.c1, p: "centre", sn: 0 }),
+  normRank({ n: `${r.n} (level 2)`, la: true, c1: BC.white, c2: r.c1, p: "centre", sn: 1, sm: "one", sc: BC.black })]).map(r => ({ ...r, l: autoBeltName(r) }));
 
 /* ---------- student profile pictures ---------- */
 function avatar(s, prof, size = 40) {
@@ -1502,11 +1555,11 @@ async function viewParent(data, tab, extra) {
   const isStaff = !!ctx.school;
   if (!data) {
     root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`;
-    let r = await sb.rpc("guardian_overview_v11"); if (r.error) r = await sb.rpc("guardian_overview_v10"); if (r.error) r = await sb.rpc("guardian_overview");
+    const r = await loadOverview();
     data = await q(Promise.resolve(r)); pState.files = null;
   }
   pState.data = data;
-  if (!PTABS.some(t => t[0] === tab) && !["alerts", "guide"].includes(tab)) tab = "home";
+  if (!PTABS.some(t => t[0] === tab) && !["alerts", "guide", "timetable"].includes(tab)) tab = "home";
   const kids = data.students || [], prof = data.profile || {};
   const schools = [...new Map(kids.map(k => [k.school.id, k.school])).values()];
   const schoolName = schools.map(x => x.name).join(" & ") || APP;
@@ -1523,9 +1576,9 @@ async function viewParent(data, tab, extra) {
     main.innerHTML = `<div class="empty"><h2>Nothing linked yet</h2><p>${isStaff ? "Add your own email under Parent access on a family to preview what parents see." : "Ask your dojo to add this email or mobile number."}</p></div>`;
     return;
   }
-  const refresh = async (t = tab, x) => { const fresh = await q(sb.rpc("guardian_overview_v11")); if (ctx.parent) ctx.parent = fresh; viewParent(fresh, t, x); };
+  const refresh = async (t = tab, x) => { const fresh = await q(loadOverview()); if (ctx.parent) ctx.parent = fresh; viewParent(fresh, t, x); };
   { const seen = alertsSeen(); setBell(parentAlerts(data, kids).filter(x => x.at > seen).length); }
-  await ({ home: pHome, progress: pProgress, library: pLibrary, messages: pMessages, me: pMe, alerts: pAlerts, guide: pGuide }[tab])(main, data, { refresh, base, extra, kids, schools, prof, isStaff });
+  await ({ home: pHome, progress: pProgress, library: pLibrary, messages: pMessages, me: pMe, alerts: pAlerts, guide: pGuide, timetable: pTimetable }[tab])(main, data, { refresh, base, extra, kids, schools, prof, isStaff });
   window.scrollTo(0, 0);
 }
 
@@ -1537,6 +1590,7 @@ async function pHome(main, data, { refresh, base, kids, prof, isStaff }) {
   main.innerHTML = `
     <section class="hello"><h1>${hi}${prof.display_name ? ", " + esc(prof.display_name) : ""} 👋</h1>
       <p class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</p></section>
+    <a class="card guide-card tt-card" href="${base}timetable"><strong>📅 Class timetable</strong><span class="sub">This week's classes, plus holiday classes and one-off sessions</span></a>
     ${(() => { try { return localStorage.getItem("kc-pguide-seen") ? "" : `<a class="card guide-card" href="${base}guide"><strong>👋 New here?</strong><span class="sub">See how the app works and where everything is</span></a>`; } catch { return ""; } })()}
     ${!isStaff && !prof.consent_at && !prof.consent_declined_at ? `<section class="card notice consent-card"><h2>Your privacy</h2>
       <p>${esc(schools0(data))} keeps your family's details (contact details, attendance, gradings, forms and payments) in ${esc(APP)} to run classes and memberships. Only the dojo can see them, and you can ask for them to be removed at any time.${cfg.PRIVACY_URL ? ` <a href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</p>
@@ -1604,16 +1658,20 @@ async function pProgress(main, data, { refresh, kids }) {
     ${nb && (skills.length || beltFiles.length) ? `<section class="card"><h2>What to learn for ${esc(nb)}</h2>
       ${cats.map(c => `${c ? `<p class="flabel">${esc(c)}</p>` : ""}${skills.filter(x => x.category === c).map(x => `<div class="skill ${x.done ? "done" : ""}"><span aria-hidden="true">${x.done ? "✓" : "○"}</span>${esc(x.name)}<span class="sr">${x.done ? " (passed)" : " (to learn)"}</span></div>`).join("")}`).join("")}
       ${beltFiles.length ? `<p class="flabel">Watch and read</p>${mediaTiles(beltFiles)}` : ""}</section>` : ""}
-    <section class="card"><h2>Badges</h2><div class="badges">${b.earned.map(x => `<span class="badge"><b aria-hidden="true">${x.icon}</b>${esc(x.label)}</span>`).join("")
-      || `<p class="muted">The first badge comes at 10 classes!</p>`}
+    <section class="card"><h2>Badges</h2>${awardsEarned(st.total_classes || 0, b.streak).length ? `<p class="note" style="margin-top:0">Tap an award to download or print it.</p>` : ""}<div class="badges">${awardsEarned(st.total_classes || 0, b.streak).reverse().map(x => `<button type="button" class="badge" data-award="${x.key}"><b aria-hidden="true">${x.icon}</b>${esc(x.title)}</button>`).join("")}${b.earned.filter(x => !/classes|weeks in a row/.test(x.label)).map(x => `<span class="badge"><b aria-hidden="true">${x.icon}</b>${esc(x.label)}</span>`).join("")
+      || (awardsEarned(st.total_classes || 0, b.streak).length ? "" : `<p class="muted">The first badge comes at 10 classes!</p>`)}
       ${b.next ? `<span class="badge locked"><b aria-hidden="true">🔒</b>${esc(b.next.label)}<small>${b.next.togo} to go</small></span>` : ""}</div></section>
     <section class="card"><h2>Training</h2>
       <div class="kpis"><div><b>${st.total_classes || 0}</b><span>classes</span></div><div><b>${fmtHours(st.minutes_trained || 0)}</b><span>on the mat</span></div><div><b>${b.streak}</b><span>week streak</span></div></div>
       <p class="flabel">Classes each week</p>${weeklyBars(att)}
       ${att.length ? `<p class="flabel">Recent classes</p>${att.slice(0, 5).map(a => `<div class="hist"><span>${esc(a.class)}</span><span class="muted">${fmtDate(a.class_date)}</span></div>`).join("")}
         ${att.length > 5 ? `<details><summary class="note">Show more</summary>${att.slice(5, 60).map(a => `<div class="hist"><span>${esc(a.class)}</span><span class="muted">${fmtDate(a.class_date)}</span></div>`).join("")}</details>` : ""}` : ""}</section>
-    ${(k.gradings || []).length ? `<section class="card"><h2>Gradings</h2>${k.gradings.map(x => `<div class="hist"><span>${beltSwatch(x.belt)} ${esc(x.belt)}${x.stripes ? ` (${x.stripes} stripe${x.stripes > 1 ? "s" : ""})` : ""}</span><span class="muted">${fmtDate(x.graded_on)}</span></div>`).join("")}</section>` : ""}`;
+    ${(k.gradings || []).length ? `<section class="card"><h2>Gradings</h2>${k.gradings.map(x => `<div class="hist"><span>${beltSwatch(x.belt)} ${esc(x.belt)}${x.stripes ? ` (${x.stripes} stripe${x.stripes > 1 ? "s" : ""})` : ""}</span><span class="muted">${fmtDate(x.graded_on)}</span></div>`).join("")}</section>` : ""}
+    ${homeworkCard(k, files, data.comments || [], nb, !!ctx.school)}`;
   main.querySelectorAll(".kid-switch [data-kid]").forEach(x => x.onclick = () => { pState.kid = x.dataset.kid; pProgress(main, data, { refresh, kids }); });
+  main.querySelector(".badges")?.addEventListener("click", e => { const a = e.target.closest("[data-award]"); if (!a) return;
+    awardSheet({ ...awardOf(a.dataset.award), name: fullName(k), school: k.school?.name || "", date: certDate(todayIso()) }); });
+  bindHomework(main, k, nb, refresh);
   fillThumbs(main);
   bindParentCommon(main, files, refresh);
 }
@@ -1675,6 +1733,7 @@ async function pMessages(main, data, { refresh, base, extra, prof, isStaff }) {
     const id = await q(sb.rpc("guardian_send", { p_school: open.school_id, p_kind: open.kind, p_body: body }));
     f.body.value = ""; f.querySelector("button").disabled = false; await load();
     if (open.kind === "direct") sendEmailFn({ notify_message: id });   // lets the dojo know by email
+    if (open.kind === "direct") pushStaff(open.school_id, "messages", `Message from ${pState.data?.profile?.display_name || "a parent"}`, body.slice(0, 140), "#/inbox");
   });
 }
 
@@ -1696,7 +1755,8 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
       ${invs.slice(0, 12).map(i => `<div class="hist"><span>${esc(i.description)} ${statusTag(i)}<span class="sub muted">${invNo(i)}${i.paid_on ? " · paid " + fmtDate(i.paid_on) : ""}</span></span><strong>${money(i.amount)}</strong></div>`).join("")}
       ${owing && paySchool ? `${unpaid.map(i => { const pl = payLines(paySchool, i); return pl.link ? `<p><a class="btn small" href="${esc(pl.link)}" target="_blank" rel="noopener">${esc(pl.label)}: ${invNo(i)} (${money(i.amount)})</a></p>` : ""; }).join("")}
         ${payLines(paySchool, null).lines.length ? `<h3>How to pay</h3><p style="white-space:pre-line">${payLines(paySchool, null).lines.filter(l => !/^https?:/.test(l.split(": ").pop())).map(esc).join("\n")}</p>` : ""}
-        <p class="note">Please use the invoice number (e.g. ${invNo(unpaid[0])}) as your payment reference.</p>` : ""}</section>` : ""}
+        <p class="note">Please use the invoice number (e.g. ${invNo(unpaid[0])}) as your payment reference.</p>` : ""}
+      ${isStaff ? "" : payOnlineHtml(data, kids, unpaid)}</section>` : kids.some(k => k.school?.pay_ready) && !isStaff ? `<section class="card" id="payments"><h2>Payments</h2>${payOnlineHtml(data, kids, [])}</section>` : ""}
     <section class="card"><h2>Forms</h2>${forms.map(x => `<div class="hist" style="align-items:center"><span>${esc(x.title)}<span class="sub muted">for ${esc(x.student)}${x.completed_at ? ` · done ${fmtDate(x.updated_at || x.completed_at)}` : ""}</span></span>
         <a class="btn small ${x.completed_at ? "ghost" : ""}" href="#/form/${x.token}">${x.completed_at ? "View or update" : "Fill in"}</a></div>`).join("") || `<p class="muted">No forms yet.</p>`}</section>
     <section class="card"><h2>Documents</h2><p class="note" style="margin-top:0">Files on your child's record, like a signed paper form or a medical letter. Only you and the dojo can see them.</p>
@@ -1719,6 +1779,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
         <label><input type="checkbox" name="messages" ${on("messages") ? "checked" : ""}>💬 Replies to my messages</label>
         <label><input type="checkbox" name="progress" ${on("progress") ? "checked" : ""}>🥋 Gradings, milestones and birthday wishes</label></div>
         <p class="flabel">Show in the app (🔔)</p><div class="checks">${PARENT_ALERTS.map(([k, l]) => `<label><input type="checkbox" name="app_${k}" ${alertOn(n, k) ? "checked" : ""}>${esc(l)}</label>`).join("")}</div>
+        ${pushBoxHtml(n, PARENT_PUSH)}
         <button class="btn small" type="submit">Save</button></form></section>
     <section class="card"><h2>Privacy</h2>
       <p>${prof.consent_at ? `✓ You agreed on ${fmtDate(prof.consent_at)} to ${esc(schools0(data))} storing your family's details in ${esc(APP)}.`
@@ -1730,6 +1791,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
       ${replyTo ? `<a class="btn ghost small" href="${esc(mailHref(replyTo, `Question for ${schools0(data)}`, ""))}">Email the dojo</a>` : ""}</div></section>
     ${isStaff ? "" : `<div class="actions" style="margin:8px 0 30px"><button class="btn ghost" id="out">Sign out</button><button class="btn danger" id="p-del">Delete my account</button></div>`}`;
   bindParentCommon(main, files, refresh);
+  if (!isStaff) { bindPayOnline2(main, refresh); bindPushBox(main); }
   const out = document.getElementById("out"); if (out) out.onclick = () => sb.auth.signOut();
   document.getElementById("p-fb").onclick = () => feedbackSheet();
   const pdel = document.getElementById("p-del"); if (pdel) pdel.onclick = guard(() => deleteAccountSheet());
@@ -1757,7 +1819,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
   if (nf) nf.onsubmit = guard(async e => {
     e.preventDefault();
     await saveProfile({ display_name: nullIfEmpty(nf.display_name.value), notify: { announcements: nf.announcements.checked, messages: nf.messages.checked, progress: nf.progress.checked,
-      app: Object.fromEntries(PARENT_ALERTS.map(([k]) => [k, nf["app_" + k].checked])) } });
+      app: Object.fromEntries(PARENT_ALERTS.map(([k]) => [k, nf["app_" + k].checked])), push: readPush(nf, PARENT_PUSH) } });
     toast("Saved"); refresh("me");
   });
   const cy = document.getElementById("cons-yes");
@@ -2193,7 +2255,7 @@ async function viewHome() {
   let next = null, inDays = 0;
   for (let d = 0; d < 7 && !next; d++) {
     const wd = (dow + d) % 7;
-    next = classes.filter(c => c.weekday === wd && (d > 0 || endM(c) + 15 >= nowM)).sort((a, b) => a.start_time.localeCompare(b.start_time))[0] || null;
+    next = classes.filter(c => c.weekday === wd && runsOn(c, addDays(todayIso(), d)) && (d > 0 || endM(c) + 15 >= nowM)).sort((a, b) => a.start_time.localeCompare(b.start_time))[0] || null;
     inDays = d;
   }
   const onNow = next && inDays === 0 && mins(next.start_time) - 45 <= nowM;
@@ -2224,7 +2286,7 @@ async function viewHome() {
         <span class="sub">${l ? `${away(s)} days since their last class` : `Joined ${away(s)} days ago, hasn't trained yet`}${s.last_contacted ? ` · <b>Messaged ${daysAgo(s.last_contacted) === 0 ? "today" : daysAgo(s.last_contacted) + " days ago"}</b>` : ""}</span></a>
       <div class="actions">${c.email ? `<button type="button" class="btn ghost small" data-miss="${s.id}">Email</button>` : ""}${c.phone ? `<a class="btn ghost small" data-sms="${s.id}" href="${esc(smsHref(c.phone, missYouText(s)))}">Text</a>` : ""}${!c.email && !c.phone ? `<span class="note">No email or phone on file</span>` : ""}</div></div>`;
   };
-  const annRow = a => `<div class="ann"><div class="inv-top"><strong>${esc(a.title)}</strong><button type="button" class="btn ghost small" data-ann-del="${a.id}">Delete</button></div>
+  const annRow = a => `<div class="ann"><div class="inv-top"><strong>${esc(a.title)}</strong><span><button type="button" class="btn ghost small" data-ann-post="${a.id}">📣 Post</button><button type="button" class="btn ghost small" data-ann-del="${a.id}">Delete</button></span></div>
       ${a.body ? `<p class="ann-body">${esc(a.body)}</p>` : ""}
       ${annFiles.filter(f => f.announcement_id === a.id).map(f => fileRow(f)).join("")}
       <p class="sub">${a.class_id ? esc(a.classes?.name || "One class") : "Everyone"} · ${a.expires_on ? `shows until ${fmtDate(a.expires_on)}` : "no end date"} · ${a.emailed_at ? `emailed ${fmtDate(a.emailed_at)}` : `<button type="button" class="linkbtn" data-ann-mail="${a.id}">Email it now</button>`}</p></div>`;
@@ -2305,6 +2367,8 @@ async function viewHome() {
         text: greet(s, `You've just trained your ${ordinal(n)} class at ${school}! 🎉 That's a big effort. Keep it up!`, `${s.first_name} has just trained their ${ordinal(n)} class at ${school}! 🎉 That's a big effort. Well done, ${s.first_name}!`) }); }
     if (t.closest("#ann-new")) return announcementSheet(classes);
     const of = t.closest("[data-open]"); if (of) return openFile(annFiles.find(f => f.id === of.dataset.open));
+    const ap = t.closest("[data-ann-post]");
+    if (ap) { const a = anns.find(x => x.id === ap.dataset.annPost); return socialSheet({ title: "Post this announcement", file: a.title, text: `📣 ${a.title}${a.body ? "\n\n" + a.body : ""}`, image: () => textCardImage(a.title, a.body ? [a.body.slice(0, 120)] : []) }); }
     const am = t.closest("[data-ann-mail]");
     if (am) { if (!confirm("Email this announcement to everyone it's for?")) return; if (reportSend(await sendEmailFn({ announcement_id: am.dataset.annMail }))) route(); return; }
     const ad = t.closest("[data-ann-del]");
@@ -2327,6 +2391,10 @@ function announcementSheet(classes) {
     if (f.files.files.length) await uploadMany(f.files.files, { kind: "announcement", announcement_id: row.id });
     if (f.email.checked) reportSend(await sendEmailFn({ announcement_id: row.id }));
     else toast("Announcement posted");
+    const cid = nullIfEmpty(f.class_id.value);
+    let who = null;
+    if (cid) who = [...new Set((await fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", cid).gte("class_date", addDays(todayIso(), -56)).order("class_date"))).map(r => r.student_id))];
+    if (!who || who.length) pushParents(who, "announcements", f.title.value.trim(), f.body.value.trim().slice(0, 160), "#/p/home");
     route();
   }, "Post");
 }
@@ -2335,6 +2403,8 @@ function announcementSheet(classes) {
 async function viewReports() {
   const v = loading();
   const r = await q(sb.rpc("school_report", { p_months: 12 }));
+  const ihCard = document.createElement("section"); ihCard.className = "card no-print"; ihCard.id = "instructor-hours";
+  instructorHoursCard(ihCard);
   const M = r.months || [];
   let sel = M.length - 1;
   const mName = (m, style = "long") => new Date(m.start + "T00:00:00").toLocaleDateString("en-AU", { month: style, year: style === "long" ? "numeric" : undefined });
@@ -2377,6 +2447,7 @@ async function viewReports() {
     document.getElementById("r-month").onchange = e => { sel = Number(e.target.value); draw(); };
     document.getElementById("r-print").onclick = () => window.print();
     v.querySelectorAll("[data-m]").forEach(g => g.onclick = () => { sel = Number(g.dataset.m); draw(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+    v.appendChild(ihCard);
   }
   draw();
 }
@@ -2398,13 +2469,16 @@ async function viewCheckin() {
     v.innerHTML = `<div class="empty"><h2>Add your classes first</h2><p>Check-in works one class at a time.</p><a class="btn" href="#/classes">Add classes</a></div>`;
     return;
   }
-  const dow = new Date().getDay();
-  const sorted = [...classes].sort((a, b) =>
-    (a.weekday === dow ? 0 : 1) - (b.weekday === dow ? 0 : 1) || a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
+  const dow = new Date().getDay(), tday = todayIso();
+  const sorted = classes.filter(c => classCurrent(c, addDays(tday, -7))).sort((a, b) =>
+    (runsOn(a, tday) ? 0 : 1) - (runsOn(b, tday) ? 0 : 1) || a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
+  if (!sorted.length) sorted.push(...classes);
   if (!sorted.some(c => c.id === ci.classId)) ci.classId = sorted[0].id;
-  if (!ci.date) ci.date = nearestDay(sorted.find(c => c.id === ci.classId).weekday);
+  if (!ci.date) ci.date = classDay(sorted.find(c => c.id === ci.classId));
   ci.touched = false;
-  const present = new Map(), regular = new Map();
+  const present = new Map(), regular = new Map(), bk = new Map();
+  let cx = null;
+  await loadClassExtras().catch(() => null);
   const total = new Map(students.map(s => [s.id, stats.get(s.id)?.total_classes || 0]));
   let search = "";
   const plansCI = await loadPlans().catch(() => []);
@@ -2422,10 +2496,11 @@ async function viewCheckin() {
 
   v.innerHTML = `${chips.length ? `<div class="chips" aria-label="Today">${chips.join("")}</div>` : ""}
     <div class="card controls">
-      <label>Class<select id="ci-class">${sorted.map(c => `<option value="${c.id}" ${c.id===ci.classId?"selected":""}>${c.weekday===dow?"Today: ":""}${classWhen(c)} ${esc(c.name)}</option>`).join("")}</select></label>
+      <label>Class<select id="ci-class">${sorted.map(c => `<option value="${c.id}" ${c.id===ci.classId?"selected":""}>${runsOn(c, tday)?"Today: ":""}${classWhen(c)} ${esc(c.name)}</option>`).join("")}</select></label>
       <label>Date<input type="date" id="ci-date" value="${ci.date}"></label></div>
     <div class="bar"><input type="search" id="ci-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost fbtn" id="ci-filt" aria-haspopup="dialog"></button><span class="pill" id="ci-count">0</span></div>
     <p class="stat fsum" id="ci-fsum" hidden></p>
+    <div id="ci-extra"></div>
     <div class="list" id="ci-list"></div>
     <div class="actions" style="margin-top:14px"><a class="btn ghost small" href="#/student/new">+ New student</a><a class="btn ghost small" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`;
 
@@ -2433,7 +2508,10 @@ async function viewCheckin() {
   function draw() {
     const term = search.toLowerCase();
     let rows = students.filter(s => (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(term)).filter(CF.match);
-    if (CF.sort === "regulars") rows = [...rows].sort((a, b) => (regular.get(b.id) || 0) - (regular.get(a.id) || 0));
+    if (CF.sort === "regulars") rows = [...rows].sort((a, b) => (bk.get(b.id) === "booked") - (bk.get(a.id) === "booked") || (regular.get(b.id) || 0) - (regular.get(a.id) || 0));
+    const cls = classes.find(c => c.id === ci.classId) || {}, nb = [...bk.values()].filter(x => x === "booked").length, nw = bk.size - nb;
+    document.getElementById("ci-extra").innerHTML = cx ? `<div class="card notice"><p><strong>This class is cancelled</strong>${cx.reason ? ": " + esc(cx.reason) : ""}</p><div class="actions"><button type="button" class="btn ghost small" id="ci-opts">Class options</button></div></div>`
+      : `<div class="ci-meta">${bk.size || cls.booking ? `<span class="chip">📌 ${nb}${cls.capacity ? "/" + cls.capacity : ""} booked${nw ? `, ${nw} on the waitlist` : ""}</span>` : ""}<button type="button" class="linkbtn" id="ci-opts">Class options: bookings, cancel, who's teaching</button></div>`;
     document.getElementById("ci-filt").innerHTML = CF.label();
     const fs = document.getElementById("ci-fsum"); fs.hidden = !CF.count();
     if (CF.count()) fs.innerHTML = `${rows.length} match your filters · <button type="button" class="linkbtn" id="ci-clearf">Clear filters</button>`;
@@ -2444,7 +2522,8 @@ async function viewCheckin() {
       const tags = (isBirthday(s.dob, ci.date) ? ` <span class="tag new">🎂 Birthday${ageOn(s.dob, ci.date) ? ", turns " + ageOn(s.dob, ci.date) : ""}</span>` : "")
         + (on && MILESTONES.includes(n) ? ` <span class="tag ok">🎉 ${ordinal(n)} class</span>` : "")
         + (!on && MILESTONES.includes(n + 1) ? ` <span class="tag">${ordinal(n + 1)} class next</span>` : "")
-        + (isOverdue(s) ? ` <span class="tag warn">Payment overdue</span>` : "") + (allow[s.id] ? " " + allowTag(allow[s.id]) : "");
+        + (isOverdue(s) ? ` <span class="tag warn">Payment overdue</span>` : "") + (allow[s.id] ? " " + allowTag(allow[s.id]) : "")
+        + (bk.get(s.id) === "booked" ? ` <span class="tag new">📌 Booked</span>` : bk.get(s.id) === "waitlist" ? ` <span class="tag">Waitlist</span>` : "");
       const pr = profs.get(s.id);
       return `<button class="row checkin ${on?"on":""}" data-id="${s.id}" aria-pressed="${on}">${avatar(s, pr, 42)}
       <span class="ci-main"><strong>${esc(shownName(s, pr))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}</span></span>${pr?.instructor_note ? `<span class="sub ci-note">⚠ ${esc(pr.instructor_note)}</span>` : ""}</span><span class="tick">${on?"✓":""}</span></button>`;
@@ -2452,11 +2531,15 @@ async function viewCheckin() {
   }
   async function loadAtt() {
     present.clear(); regular.clear();
-    const [rows, recent] = await Promise.all([
+    bk.clear();
+    const [rows, recent, books, canc] = await Promise.all([
       q(sb.from("attendance").select("id,student_id").eq("class_id", ci.classId).eq("class_date", ci.date)),
       // who usually comes to this class (last 8 weeks)
-      fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", ci.classId).gte("class_date", addDays(ci.date, -56)).lt("class_date", ci.date).order("class_date"))
+      fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", ci.classId).gte("class_date", addDays(ci.date, -56)).lt("class_date", ci.date).order("class_date")),
+      sb.from("class_bookings").select("student_id,status").eq("class_id", ci.classId).eq("class_date", ci.date).neq("status", "cancelled").then(r => r.data || []),
+      sb.from("class_cancellations").select("*").eq("class_id", ci.classId).eq("class_date", ci.date).maybeSingle().then(r => r.data || null)
     ]);
+    books.forEach(b => bk.set(b.student_id, b.status)); cx = canc;
     rows.forEach(r => present.set(r.student_id, r.id));
     recent.forEach(r => regular.set(r.student_id, (regular.get(r.student_id) || 0) + 1));
     allow = await loadAllowances(ci.date);
@@ -2481,15 +2564,17 @@ async function viewCheckin() {
       draw();
       const n = total.get(sid), st = students.find(x => x.id === sid);
       if (a && !a.off && a.used > a.limit) toast(`${st.first_name} has now used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${a.label}.`, true);
-      else if (MILESTONES.includes(n)) toast(`🎉 That's ${st.first_name}'s ${ordinal(n)} class!`);
+      else if (MILESTONES.includes(n)) awardPop(st, n);
     }
   });
   document.getElementById("ci-filt").onclick = () => CF.open();
   document.getElementById("ci-fsum").onclick = e => { if (e.target.closest("#ci-clearf")) CF.clear(); };
+  document.getElementById("ci-extra").onclick = guard(async e => { if (!e.target.closest("#ci-opts")) return;
+    await classDateSheet(classes.find(c => c.id === ci.classId), ci.date, loadAtt); });
   document.getElementById("ci-class").onchange = guard(async e => {
     ci.classId = e.target.value;
     // Jump the date to the closest day this class runs, unless you've picked a date yourself.
-    if (!ci.touched) { ci.date = nearestDay(classes.find(c => c.id === ci.classId).weekday); document.getElementById("ci-date").value = ci.date; }
+    if (!ci.touched) { ci.date = classDay(classes.find(c => c.id === ci.classId)); document.getElementById("ci-date").value = ci.date; }
     await loadAtt();
   });
   document.getElementById("ci-date").onchange = guard(async e => { if (e.target.value) { ci.date = e.target.value; ci.touched = true; await loadAtt(); } });
@@ -2595,7 +2680,8 @@ async function deleteAccountSheet() {
 
 /* ---------- notifications: a list of what needs your attention, under the 🔔 ---------- */
 const STAFF_ALERTS = [["messages", "Messages from parents"], ["signups", "New online sign-ups"], ["forms", "Forms filled in"], ["trials", "Trial classes today"],
-  ["leads", "New enquiries"], ["birthdays", "Birthdays today"], ["allowance", "Students who've used their classes"], ["profiles", "Profile changes by parents"], ["overdue", "Overdue payments"]];
+  ["leads", "New enquiries"], ["birthdays", "Birthdays today"], ["allowance", "Students who've used their classes"], ["profiles", "Profile changes by parents"], ["overdue", "Overdue payments"],
+  ["homework", "Homework videos to check"], ["autopay", "Automatic payments that failed"]];
 const PARENT_ALERTS = [["messages", "Messages from the dojo"], ["classnow", "A class is on now (check in)"], ["forms", "Forms to fill in"], ["invoices", "Invoices due"],
   ["announcements", "Announcements"], ["gradings", "Gradings and belts"], ["allowance", "Classes left on your plan"], ["birthdays", "Birthdays"]];
 let myNotifyCache = null;
@@ -2613,7 +2699,7 @@ async function staffAlerts(force) {
   if (staffAlertCache && !force && Date.now() - staffAlertCache.t < 90000) return staffAlertCache.items;
   const today = todayIso(), since = addDays(today, -14), n = await myNotify(), own = isOwner();
   const ok = r => r.data || [];
-  const [studs, review, forms, threads, reads, trials, leads, overdue, allow, profs] = await Promise.all([
+  const [studs, review, forms, threads, reads, trials, leads, overdue, allow, profs, hw, apf] = await Promise.all([
     fetchAll(() => sb.from("students").select("id,first_name,last_name,dob").eq("active", true).order("id")).catch(() => []),
     sb.from("students").select("id,first_name,last_name,created_at").eq("needs_review", true).then(ok),
     sb.from("form_requests").select("id,title,completed_at, students(first_name,last_name)").gte("completed_at", since).order("completed_at", { ascending: false }).limit(30).then(ok),
@@ -2623,7 +2709,9 @@ async function staffAlerts(force) {
     sb.from("leads").select("id,name,student_name,created_at").eq("status", "new").gte("created_at", since).then(ok),
     own ? sb.from("invoices").select("id", { count: "exact", head: true }).is("paid_on", null).eq("draft", false).lt("due_on", today).then(r => r.count || 0) : 0,
     loadAllowances(today),
-    sb.from("student_profiles").select("student_id,updated_at").eq("updated_by", "parent").gte("updated_at", since).then(ok)]);
+    sb.from("student_profiles").select("student_id,updated_at").eq("updated_by", "parent").gte("updated_at", since).then(ok),
+    sb.from("files").select("id,student_id,title,created_at").eq("category", "Homework").is("reviewed_at", null).gte("created_at", since).then(ok),
+    own ? sb.from("invoices").select("id,number,autopay_tried_at").is("paid_on", null).not("autopay_error", "is", null).gte("autopay_tried_at", since).then(ok) : []]);
   const S = new Map(studs.map(s => [s.id, s])), nm = id => S.get(id) ? fullName(S.get(id)) : "A student", items = [];
   const add = (k, icon, title, href, at) => { if (alertOn(n, k)) items.push({ k, icon, title, href, at }); };
   threads.filter(t => unreadOf(t, reads)).forEach(t => add("messages", "💬", `${t.kind === "group" ? "Dojo chat" : esc(t.title || t.person)}: ${esc((t.last_body || "").slice(0, 80))}`, "#/inbox/" + t.id, t.last_at));
@@ -2634,6 +2722,8 @@ async function staffAlerts(force) {
   studs.filter(s => isBirthday(s.dob, today)).forEach(s => add("birthdays", "🎂", `<b>${esc(fullName(s))}</b> has a birthday today${ageOn(s.dob) ? ` (${ageOn(s.dob)})` : ""}`, "#/student/" + s.id, today + "T00:00:00"));
   Object.entries(allow).filter(([, a]) => !a.off && a.used >= a.limit).forEach(([id, a]) => add("allowance", "🎫", `<b>${esc(nm(id))}</b> has used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${esc(a.label)}`, "#/student/" + id, today + "T00:00:00"));
   profs.forEach(p => add("profiles", "👤", `A parent updated <b>${esc(nm(p.student_id))}</b>'s profile`, "#/student/" + p.student_id, p.updated_at));
+  hw.forEach(f => add("homework", "🎥", `<b>${esc(nm(f.student_id))}</b> sent a homework video: ${esc(f.title)}`, "#/homework", f.created_at));
+  apf.forEach(i => add("autopay", "⚠️", `Automatic payment failed for <b>${esc(invNo(i))}</b>`, "#/invoice/" + i.id, i.autopay_tried_at));
   if (own && overdue) add("overdue", "💳", `<b>${overdue}</b> invoice${overdue === 1 ? " is" : "s are"} overdue`, "#/payments", today + "T00:00:00");
   items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   staffAlertCache = { t: Date.now(), items };
@@ -2745,6 +2835,7 @@ function pGuide(main, data, { kids }) {
     ${sec("📚", "Library", `<p>Syllabus sheets, kata videos and grading information from the dojo.</p>`, "#/p/library")}
     ${sec("💬", "Messages", `<p>Ask the dojo a question privately, or join the dojo chat if your dojo has it turned on.</p>`, "#/p/messages")}
     ${sec("👤", "Me", `<p>Your child's profile (photo, preferred name, anything instructors should know), invoices and how to pay, forms, documents, your contact details and which emails you get.</p>`, "#/p/me")}
+    ${sec("📅", "Timetable", `<p>Every class this week, plus holiday classes and one-off sessions. Open it from the card on Home.</p>`, "#/p/timetable")}
     ${sec("🔔", "Notifications", `<p>The bell at the top shows what needs your attention: new messages, forms to fill in, invoices, gradings and more.</p>`, "#/p/alerts")}
     <section class="card guide-sec"><h2><span aria-hidden="true">📱</span> Tips</h2><ul>
       <li><b>Add it to your phone:</b> on iPhone tap Share › Add to Home Screen; on Android install it from Google Play or tap the Chrome menu › Install app.</li>
@@ -3042,7 +3133,7 @@ async function viewStudent(id, leadId) {
         <div class="grid2"><label>Date<input type="date" name="graded_on" value="${todayIso()}" required></label>
         <label>Note<input name="notes" placeholder="optional"></label></div>
         ${gradingFeeField()}
-        <div class="actions"><button class="btn small" type="submit">Record grading</button><a class="btn ghost small" href="#/certificate/student/${s.id}">🏅 Create certificate</a></div></form>
+        <div class="actions"><button class="btn small" type="submit">Record grading</button><a class="btn ghost small" href="#/certificate/student/${s.id}">🏅 Create certificate</a><button type="button" class="btn ghost small" data-awards14="${s.id}">🏆 Awards</button>${isOwner() ? `<button type="button" class="btn ghost small" data-sell14="${s.id}">🛍 Sell an item</button>` : ""}</div></form>
       ${RS.kids ? `<p class="note">Using the <b>${sysOf(s) === "kids" ? "kids" : "adult"}</b> ranks${s.rank_system ? " (chosen for this student)" : s.dob ? ` (age ${ageOn(s.dob)})` : ""}.</p>` : ""}
       ${grades.length ? `<h3>History</h3>${grades.map(g => `<div class="hist"><span>${esc(g.belt)}${g.stripes ? ` (${g.stripes} stripe${g.stripes>1?"s":""})` : ""}${g.notes ? ` – ${esc(g.notes)}` : ""}</span>
         <span class="muted">${fmtDate(g.graded_on)} <a class="btn ghost small" href="#/certificate/grading/${g.id}">Certificate</a> <button type="button" class="btn ghost small" data-ungrade="${g.id}" aria-label="Remove grading on ${fmtDate(g.graded_on)}">Remove</button></span></div>`).join("")}` : ""}
@@ -3288,8 +3379,9 @@ async function viewGrading() {
     shown = rows.filter(r => !onlyReady || r.g.ready).map(r => r.s);
     document.getElementById("sel-slot").innerHTML = selectToggle(selecting);
     document.getElementById("g-selall").innerHTML = selecting ? `<button type="button" class="linkbtn" id="sel-all">${shown.length && shown.every(x => sel.has(x.id)) ? "Unselect all shown" : `Select all ${shown.length} shown`}</button> · tick everyone who passed, then Record grading` : "";
-    bulkBar(selecting ? sel.size : 0, [["grade","Record grading"],["clear","Clear"]], guard(async k => {
+    bulkBar(selecting ? sel.size : 0, [["grade","Record grading"],["cert","🏅 Certificates"],["clear","Clear"]], guard(async k => {
       if (k === "clear") { sel.clear(); return draw(); }
+      if (k === "cert") return certsFor([...sel]);
       await bulkGrading(students.filter(x => sel.has(x.id)));
     }));
     document.getElementById("g-list").innerHTML = rows.filter(r => !onlyReady || r.g.ready).map(({ s, g }) => {
@@ -3514,6 +3606,7 @@ async function viewThread(id) {
     const m = await q(sb.from("messages").insert({ thread_id: id, from_staff: true, sender: ctx.uid, sender_name: me, body }).select("id").single());
     f.reset(); f.querySelector("button").disabled = false; await load(); box.scrollTop = box.scrollHeight;
     if (t.kind === "direct") sendEmailFn({ notify_message: m.id });   // emails the parent (at most every 30 minutes)
+    if (t.kind === "direct" && /@/.test(t.person || "")) pushFn({ action: "send_person", email: t.person, kind: "messages", title: `Message from ${ctx.school.name}`, body: body.slice(0, 140), url: "#/p/messages" });
   });
   document.querySelector("#send textarea").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) document.getElementById("send").requestSubmit(); });
   box.onclick = guard(async e => {
@@ -4079,7 +4172,8 @@ async function viewGradingDay(id) {
       ${desc(`Mark each student above, then save. Passing students move to their new belt. <b>${n("pass")}</b> pass, <b>${n("fail")}</b> not yet, <b>${n("absent")}</b> absent, <b>${n("invited")}</b> still to mark.`)}
       <button type="button" class="btn small" id="gd-save" ${toSave.length ? "" : "disabled"}>${toSave.length ? `Save results and update ${toSave.length} belt${toSave.length > 1 ? "s" : ""}` : "Results saved"}</button></div>
     <div class="card">${head("h3", "4. Certificates", "certificates", "One landscape A4 page for each student who passed.")}
-      <a class="btn ghost small ${n("pass") ? "" : "disabled"}" href="#/certificate/event/${ev.id}" ${n("pass") ? "" : 'aria-disabled="true" tabindex="-1"'}>Print certificates (${n("pass")})</a></div>` : ""}
+      <a class="btn ghost small ${n("pass") ? "" : "disabled"}" href="#/certificate/event/${ev.id}" ${n("pass") ? "" : 'aria-disabled="true" tabindex="-1"'}>Print certificates (${n("pass")})</a>
+      ${n("pass") ? `<button type="button" class="btn ghost small" id="gd-post">📣 Post results</button>` : ""}</div>` : ""}
     <h3>Manage</h3><button class="btn danger" id="gd-del">Delete grading day</button>`;
 
   document.getElementById("gd-edit").onclick = () => gradingEventSheet(ev);
@@ -4146,6 +4240,11 @@ async function viewGradingDay(id) {
     }
     route();
   });
+  const gdp = document.getElementById("gd-post");
+  if (gdp) gdp.onclick = () => { const passed = entries.filter(e => e.result === "pass");
+    socialSheet({ title: "Post grading results", consent: true, file: ev.name,
+      text: `🎉 Congratulations to everyone who graded at ${ctx.school.name} on ${new Date(ev.held_on + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long" })}!\n\n${passed.map(e => `🥋 ${e.students.first_name}: ${rankLabel(e.to_belt, e.students)}`).join("\n")}\n\nSo proud of your hard work. Osu!`,
+      image: () => textCardImage("Grading results", [`${passed.length} student${passed.length === 1 ? "" : "s"} passed`, new Date(ev.held_on + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" })]) }); };
   document.getElementById("gd-del").onclick = guard(async () => {
     if (!confirm("Delete this grading day? Belts already updated and invoices already made stay as they are.")) return;
     await q(sb.from("grading_events").delete().eq("id", ev.id)); toast("Deleted"); location.hash = "#/gradings";
@@ -4243,6 +4342,70 @@ function drawCert(cv, lay, tplImg, c, sign) {
 }
 const certFile = c => `Certificate ${c.name} ${c.rank?.n || ""}`.replace(/[^\p{L}\p{N} ._-]/gu, "").replace(/\s+/g, " ").trim() + ".png";
 
+// Certificates for students chosen elsewhere (People › Select, Grading readiness › Select).
+function certsFor(ids) {
+  try { sessionStorage.setItem("cert-ids", JSON.stringify(ids)); } catch { /* ignore */ }
+  location.hash = "#/certificate/pick/multi";
+}
+// Choose one or more students: search, tick, done.
+function studentPicker(list, ids, done) {
+  const picked = new Set(ids);
+  const wrap = panel("Choose students", `<input type="search" data-q placeholder="Search by name or grade" aria-label="Search" style="margin-top:0">
+    <div class="actions" style="margin:8px 0"><button type="button" class="btn ghost small" data-all>Select all shown</button><button type="button" class="btn ghost small" data-none>Clear</button></div>
+    <div class="list pick-list" data-l></div>
+    <div class="actions" style="margin-top:12px"><button type="button" class="btn" data-done></button><button type="button" class="btn ghost" data-close>Cancel</button></div>`);
+  const L = wrap.querySelector("[data-l]"), Q = wrap.querySelector("[data-q]"), D = wrap.querySelector("[data-done]");
+  const shown = () => { const t = Q.value.trim().toLowerCase(); return list.filter(s => !t || (fullName(s) + " " + rankLabel(s.belt, s)).toLowerCase().includes(t)); };
+  const draw = () => {
+    L.innerHTML = shown().map(s => `<label class="row pick-row"><input type="checkbox" value="${s.id}" ${picked.has(s.id) ? "checked" : ""}><span>${esc(fullName(s))}<span class="sub">${esc(rankLabel(s.belt, s))}</span></span></label>`).join("") || `<p class="muted">Nobody matches.</p>`;
+    D.textContent = picked.size ? `Make ${picked.size} certificate${picked.size === 1 ? "" : "s"}` : "Choose at least one";
+    D.disabled = !picked.size;
+  };
+  Q.oninput = draw;
+  L.onchange = e => { const c = e.target; if (c.checked) picked.add(c.value); else picked.delete(c.value); draw(); };
+  wrap.querySelector("[data-all]").onclick = () => { shown().forEach(s => picked.add(s.id)); draw(); };
+  wrap.querySelector("[data-none]").onclick = () => { picked.clear(); draw(); };
+  D.onclick = () => { wrap.remove(); done(list.filter(s => picked.has(s.id)).map(s => s.id)); };
+  draw(); Q.focus();
+}
+// The first page of a PDF, drawn onto a canvas (pdf.js loads only when someone picks a PDF).
+const PDFJS = cfg.PDFJS_URL || "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.min.mjs";
+async function pdfFirstPage(file) {
+  const lib = await import(PDFJS);
+  lib.GlobalWorkerOptions.workerSrc = PDFJS.replace(/pdf\.min\.mjs$/, "pdf.worker.min.mjs");
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const page = await doc.getPage(1), v1 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: 2400 / Math.max(v1.width, v1.height) });
+  const c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvas: c, canvasContext: g, viewport: vp }).promise;
+  const pages = doc.numPages; try { await doc.cleanup?.(); } catch { /* ignore */ }
+  return { canvas: c, pages };
+}
+// Pictures to one PDF: an A4 page for each (landscape or portrait to match). No library needed.
+function canvasesToPdf(canvases) {
+  const parts = [], offs = []; let len = 0;
+  const put = x => { const b = typeof x === "string" ? new TextEncoder().encode(x) : x; parts.push(b); len += b.length; };
+  const begin = n => { offs[n] = len; put(`${n} 0 obj\n`); };
+  put("%PDF-1.4\n%âãÏÓ\n");
+  const n = canvases.length, pageIds = canvases.map((_, i) => 3 + i * 3);
+  begin(1); put("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+  begin(2); put(`<< /Type /Pages /Kids [${pageIds.map(i => i + " 0 R").join(" ")}] /Count ${n} >>\nendobj\n`);
+  canvases.forEach((cv, i) => {
+    const land = cv.width >= cv.height, W = land ? 841.89 : 595.28, H = land ? 595.28 : 841.89, p = pageIds[i];
+    const bin = atob(cv.toDataURL("image/jpeg", 0.88).split(",")[1]), jpg = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) jpg[k] = bin.charCodeAt(k);
+    const draw = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+    begin(p); put(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${p + 2} 0 R >> >> /Contents ${p + 1} 0 R >>\nendobj\n`);
+    begin(p + 1); put(`<< /Length ${draw.length} >>\nstream\n${draw}\nendstream\nendobj\n`);
+    begin(p + 2); put(`<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`);
+    put(jpg); put("\nendstream\nendobj\n");
+  });
+  const total = 2 + n * 3, xref = len;
+  put(`xref\n0 ${total + 1}\n0000000000 65535 f \n` + Array.from({ length: total }, (_, k) => String(offs[k + 1]).padStart(10, "0") + " 00000 n \n").join(""));
+  put(`trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: "application/pdf" });
+}
 // #/certificate/event/<id>, /grading/<id>, /student/<id>, /pick
 async function viewCertificate(kind, id) {
   root.innerHTML = `<div class="public"><p class="muted">Loading…</p></div>`;
@@ -4264,46 +4427,67 @@ async function viewCertificate(kind, id) {
   }
   const pickMode = kind === "student" || kind === "pick";
   if (kind === "student") back = "#/student/" + id;
-  if (kind === "pick") back = "#/grading";
-  let pick = { sid: kind === "student" ? id : (list?.[0]?.id || ""), belt: "", stripes: 0, date: todayIso() };
-  const pickStudent = () => list.find(s => s.id === pick.sid);
-  const syncPick = () => { const s = pickStudent(); if (!s) { certs = []; return; } if (!pick.belt || !beltsFor(s).includes(pick.belt)) { pick.belt = s.belt || beltsFor(s)[0] || ""; pick.stripes = s.stripes || 0; }
-    certs = [mk(s, pick.belt, pick.stripes, pick.date)]; };
+  if (kind === "pick") back = id === "multi" ? "#/students" : "#/grading";
+  let many = null; if (kind === "pick" && id === "multi") { try { many = JSON.parse(sessionStorage.getItem("cert-ids") || "null"); } catch { many = null; } }
+  const ids0 = (many || []).filter(x => list.some(s => s.id === x));
+  let pick = { ids: kind === "student" ? [id] : ids0.length ? ids0 : (list?.[0] ? [list[0].id] : []), belt: "", stripes: 0, date: todayIso(), which: "current" };
+  const chosen = () => pick.ids.map(x => list.find(s => s.id === x)).filter(Boolean);
+  const pickStudent = () => chosen()[0];
+  const syncPick = () => { const ss = chosen(); if (!ss.length) { certs = []; return; }
+    if (ss.length === 1) { const s = ss[0]; if (!pick.belt || !beltsFor(s).includes(pick.belt)) { pick.belt = s.belt || beltsFor(s)[0] || ""; pick.stripes = s.stripes || 0; }
+      certs = [mk(s, pick.belt, pick.stripes, pick.date)]; return; }
+    certs = ss.map(s => pick.which === "next" ? mk(s, nextRank(s) || s.belt || beltsFor(s)[0], 0, pick.date) : mk(s, s.belt || beltsFor(s)[0], s.stripes || 0, pick.date))
+      .sort((a, b) => a.name.localeCompare(b.name)); };
   if (pickMode) syncPick();
   const sigImg = await loadImg(lay.sign.image);
   root.innerHTML = `<div class="cert-bar no-print"><a class="btn ghost small" href="${back}">‹ Back</a>
-      ${pickMode ? `<div class="cert-pick"><label>Student<select id="cp-s">${list.map(s => opt(s.id, fullName(s), pick.sid)).join("")}</select></label>
-        <label>Grade<select id="cp-b"></select></label><label>Stripes<select id="cp-st"></select></label><label>Date<input type="date" id="cp-d" value="${pick.date}"></label></div>` : ""}
+      ${pickMode ? `<div class="cert-pick"><label>Students<button type="button" class="btn ghost small cp-who" id="cp-who"></button></label>
+        <label>Grade<select id="cp-b"></select></label><label id="cp-st-l">Stripes<select id="cp-st"></select></label><label>Date<input type="date" id="cp-d" value="${pick.date}"></label></div>` : ""}
       <div class="cert-pick"><label>Signed by<input id="c-signer" value="${esc(sign.name)}" maxlength="80" placeholder="e.g. Sensei John Smith"></label>
         <label>Their rank<input id="c-rank" value="${esc(sign.rank)}" maxlength="60" placeholder="e.g. 3rd Dan, Chief Instructor"></label>
         <label>Signature<select id="c-mode">${opt("line", "Line to sign by hand", sign.mode)}${lay.sign.image ? opt("drawn", "Saved signature", sign.mode) : ""}${opt("typed", "Typed name", sign.mode)}${opt("none", "No signature", sign.mode)}</select></label></div>
-      <div class="actions"><button class="btn small" id="c-dl">Download</button><button class="btn ghost small" id="c-print">Print</button>${isOwner() ? `<a class="btn ghost small" href="#/cert-design">Change design</a>` : ""}${helpBtn("certdesign")}</div></div>
+      <div class="actions"><button class="btn small" id="c-dl">Download PDF</button><button class="btn ghost small" id="c-png">Pictures</button><button class="btn ghost small" id="c-print">Print</button>${isOwner() ? `<a class="btn ghost small" href="#/cert-design">Change design</a>` : ""}${helpBtn("certdesign")}</div></div>
     <div id="certs" class="certs"></div>`;
   const box = document.getElementById("certs"), canvases = [];
   function draw() {
     canvases.length = 0;
     if (!certs.length) { box.innerHTML = `<p class="muted" style="padding:20px">${kind === "event" ? "Nobody has passed yet, so there are no certificates to print." : "Nothing to show."}</p>`; return; }
-    box.innerHTML = certs.map((c, i) => `<figure class="cert-fig"><img class="cert-img" data-i="${i}" alt="Certificate for ${esc(c.name)}"><figcaption class="no-print"><button type="button" class="btn ghost small" data-dl="${i}">Download ${esc(c.name)}</button></figcaption></figure>`).join("");
+    box.innerHTML = certs.map((c, i) => `<figure class="cert-fig"><img class="cert-img" data-i="${i}" alt="Certificate for ${esc(c.name)}"><figcaption class="no-print"><button type="button" class="btn ghost small" data-dl="${i}">Download ${esc(c.name)}</button><button type="button" class="btn ghost small" data-post="${i}">📣 Post</button></figcaption></figure>`).join("");
     certs.forEach((c, i) => { const cv = document.createElement("canvas"); drawCert(cv, lay, tplImg, c, { ...sign, img: sigImg }); canvases[i] = cv; box.querySelector(`img[data-i="${i}"]`).src = cv.toDataURL("image/png"); });
     const portrait = canvases[0] && canvases[0].height > canvases[0].width;
     let st = document.getElementById("cert-page-style");
     if (!st) { st = document.createElement("style"); st.id = "cert-page-style"; document.head.appendChild(st); }
     st.textContent = `@page { size: A4 ${portrait ? "portrait" : "landscape"}; margin: 0 }`;
-    document.getElementById("c-dl").textContent = certs.length > 1 ? `Download all ${certs.length}` : "Download";
+    document.getElementById("c-dl").textContent = certs.length > 1 ? `Download PDF (all ${certs.length})` : "Download PDF";
+    document.getElementById("c-png").textContent = certs.length > 1 ? "Pictures (one each)" : "Picture";
   }
   const dl = i => { const a = document.createElement("a"); a.href = canvases[i].toDataURL("image/png"); a.download = certFile(certs[i]); document.body.appendChild(a); a.click(); a.remove(); };
-  document.getElementById("c-dl").onclick = async () => { for (let i = 0; i < certs.length; i++) { dl(i); await new Promise(r => setTimeout(r, 350)); } };
-  box.onclick = e => { const b = e.target.closest("[data-dl]"); if (b) dl(Number(b.dataset.dl)); };
+  document.getElementById("c-png").onclick = async () => { for (let i = 0; i < certs.length; i++) { dl(i); await new Promise(r => setTimeout(r, 350)); } };
+  document.getElementById("c-dl").onclick = guard(async () => {
+    if (!certs.length) return;
+    const blob = canvasesToPdf(canvases), a = document.createElement("a"), url = URL.createObjectURL(blob);
+    a.href = url; a.download = certs.length === 1 ? certFile(certs[0]).replace(/\.png$/, ".pdf") : `Certificates ${certs.length} students ${(certs[0].date || todayIso())}.pdf`.replace(/[^\w .-]+/g, "");
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+  });
+  box.onclick = e => { const b = e.target.closest("[data-dl]"); if (b) dl(Number(b.dataset.dl));
+    const p = e.target.closest("[data-post]"); if (p) { const i = Number(p.dataset.post), c = certs[i];
+      socialSheet({ title: "Post this certificate", consent: true, file: certFile(c).replace(/\.png$/, ""),
+        text: `🎉 Congratulations ${c.name.split(" ")[0]} on achieving ${c.rank?.n || "a new grade"}${c.rank?.l && c.rank.l !== c.rank.n ? ` (${c.rank.l})` : ""} at ${c.school}! Your hard work is paying off. Osu! 🥋`,
+        image: () => new Promise(r => canvases[i].toBlob(r, "image/png")) }); } };
   document.getElementById("c-print").onclick = () => window.print();
   const upd = () => { sign = { mode: document.getElementById("c-mode").value, name: document.getElementById("c-signer").value, rank: document.getElementById("c-rank").value }; draw(); };
   ["c-signer", "c-rank"].forEach(k => { document.getElementById(k).oninput = upd; });
   document.getElementById("c-mode").onchange = upd;
   if (pickMode) {
-    const fillPick = () => { const s = pickStudent(); if (!s) return;
-      document.getElementById("cp-b").innerHTML = (beltsFor(s).includes(pick.belt) ? beltsFor(s) : [pick.belt, ...beltsFor(s)]).filter(Boolean).map(b => opt(b, rankLabel(b, s), pick.belt)).join("");
+    const fillPick = () => { const ss = chosen(), s = ss[0];
+      document.getElementById("cp-who").textContent = !ss.length ? "Choose students" : ss.length === 1 ? fullName(s) + " ▾" : `${ss.length} students ▾`;
+      document.getElementById("cp-st-l").hidden = ss.length !== 1;
+      if (!s) { document.getElementById("cp-b").innerHTML = ""; return; }
+      document.getElementById("cp-b").innerHTML = ss.length > 1 ? opt("current", "Each student's current grade", pick.which) + opt("next", "Each student's next grade", pick.which)
+        : (beltsFor(s).includes(pick.belt) ? beltsFor(s) : [pick.belt, ...beltsFor(s)]).filter(Boolean).map(b => opt(b, rankLabel(b, s), pick.belt)).join("");
       document.getElementById("cp-st").innerHTML = stripeOpts(pick.stripes); };
-    document.getElementById("cp-s").onchange = e => { pick.sid = e.target.value; pick.belt = ""; syncPick(); fillPick(); draw(); };
-    document.getElementById("cp-b").onchange = e => { pick.belt = e.target.value; syncPick(); draw(); };
+    document.getElementById("cp-who").onclick = () => studentPicker(list, pick.ids, ids => { pick.ids = ids; pick.belt = ""; syncPick(); fillPick(); draw(); });
+    document.getElementById("cp-b").onchange = e => { if (chosen().length > 1) pick.which = e.target.value; else pick.belt = e.target.value; syncPick(); draw(); };
     document.getElementById("cp-st").onchange = e => { pick.stripes = Number(e.target.value); syncPick(); draw(); };
     document.getElementById("cp-d").onchange = e => { if (e.target.value) { pick.date = e.target.value; syncPick(); draw(); } };
     fillPick();
@@ -4327,8 +4511,8 @@ async function viewCertDesign() {
       <label>Title<input id="cd-title" maxlength="60" value="${esc(lay.title)}"></label>
       <div class="grid2"><label>Border and seal colour<input type="color" id="cd-acc" value="${esc(lay.accent)}"></label><label class="inline-check" style="align-self:end"><input type="checkbox" id="cd-belt" ${lay.showBelt !== false ? "checked" : ""}>Show the belt picture</label></div></div>
     <div class="card" id="cd-cus">
-      <label>Your certificate picture (JPG or PNG with blank spaces for the name and grade)<input type="file" id="cd-file" accept="image/png,image/jpeg"></label>
-      <p class="note">Tip: design it in Canva or Word, leave the spaces blank, and save it as a picture. Then drag each field below to where it should print.</p>
+      <label>Your certificate (PDF, JPG or PNG, with blank spaces for the name and grade)<input type="file" id="cd-file" accept="application/pdf,.pdf,image/png,image/jpeg"></label>
+      <p class="note">Tip: design it in Canva or Word, leave the spaces blank, and save it as a PDF or picture. For a PDF, the first page is used. Then drag each field below to where it should print.</p>
       <div class="grid2"><label>Font<select id="cd-font">${opt("serif", "Classic (serif)", lay.font)}${opt("sans", "Modern (sans-serif)", lay.font)}${opt("script", "Handwritten", lay.font)}</select></label>
         <label>Text colour<input type="color" id="cd-ink" value="${esc(lay.color)}"></label></div>
       <p class="flabel">Fields: tick to show, tap a name to select it, then drag it on the picture</p>
@@ -4381,8 +4565,14 @@ async function viewCertDesign() {
   document.getElementById("cd-fields").addEventListener("click", e => { const b = e.target.closest("[data-sel]"); if (b) { sel = b.dataset.sel; render(); } });
   document.getElementById("cd-file").onchange = guard(async e => {
     const file = e.target.files[0]; if (!file) return;
-    const src = URL.createObjectURL(file), raw = await loadImg(src); URL.revokeObjectURL(src);
-    if (!raw) { toast("That picture couldn't be opened. Use a JPG or PNG.", true); return; }
+    let raw = null;
+    if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+      const lbl = e.target.closest("label"), was = lbl.firstChild.textContent; lbl.firstChild.textContent = "Opening your PDF… ";
+      try { const r = await pdfFirstPage(file); raw = r.canvas; if (r.pages > 1) toast(`Your PDF has ${r.pages} pages. The first page is used.`); }
+      catch (err) { console.error(err); toast("That PDF couldn't be opened. Try saving it again, or as a JPG or PNG.", true); return; }
+      finally { lbl.firstChild.textContent = was; }
+    } else { const src = URL.createObjectURL(file); raw = await loadImg(src); URL.revokeObjectURL(src); }
+    if (!raw) { toast("That file couldn't be opened. Use a PDF, JPG or PNG.", true); return; }
     const k = Math.min(1, 2000 / Math.max(raw.width, raw.height)), c = document.createElement("canvas");
     c.width = Math.round(raw.width * k); c.height = Math.round(raw.height * k);
     const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(raw, 0, 0, c.width, c.height);
@@ -4429,7 +4619,7 @@ async function viewLeads() {
   const joined = recent.filter(l => l.status === "joined").length;
   let filter = "open";
 
-  v.innerHTML = `${subnav("leads")}
+  v.innerHTML = `${subnav("leads")}${trialFunnelHtml(leads)}
     <p class="stat">Last 12 months: <b>${recent.length}</b> enquiries, <b>${joined}</b> joined${recent.length ? ` (<b>${Math.round(joined / recent.length * 100)}%</b>)` : ""}. Trial bookings from your website land here.</p>
     <div class="seg" id="l-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}${counts[k] ? ` <b>${counts[k]}</b>` : ""}</button>`).join("")}</div>
     <details class="card"><summary><strong>Add an enquiry</strong></summary>
@@ -4513,43 +4703,214 @@ async function viewLead(id) {
 }
 
 /* ---------- classes ---------- */
+/* ---------- classes: weekly, one-off, or a set number of weeks ---------- */
+const dowOf = d => new Date(d + "T00:00:00").getDay();
+// Does this class run on this date?
+const runsOn = (c, d) => c.weekday === dowOf(d) && (!c.starts_on || d >= c.starts_on) && (!c.ends_on || d <= c.ends_on);
+// Still on the timetable (not finished).
+const classCurrent = (c, today = todayIso()) => !c.ends_on || c.ends_on >= today;
+const classKind = c => !c.starts_on ? "weekly" : c.starts_on === c.ends_on ? "once" : "times";
+const classDates = c => classKind(c) === "weekly" ? "" : classKind(c) === "once" ? fmtDate(c.starts_on)
+  : `${c.repeats || Math.round((new Date(c.ends_on) - new Date(c.starts_on)) / 604800000) + 1} weeks, ${fmtDate(c.starts_on)} – ${fmtDate(c.ends_on)}`;
+const mondayOf = d => addDays(d, -((dowOf(d) + 6) % 7));
+const shortDay = d => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+
+function classFields(c = {}) {
+  const kind = classKind(c);
+  return `<label>Name<input name="name" required maxlength="80" value="${esc(c.name)}" placeholder="e.g. Kids Karate"></label>
+    <label>How often<select name="kind">${opt("weekly", "Every week", kind)}${opt("once", "Once only (one-off)", kind)}${opt("times", "A set number of weeks", kind)}</select></label>
+    <div class="cls-weekly"><label>Day<select name="weekday">${DAYS.map((d, i) => opt(i, d, c.weekday ?? 1)).join("")}</select></label></div>
+    <div class="grid2 cls-dated"><label><span class="cls-date-l">${kind === "times" ? "First class" : "Date"}</span><input type="date" name="starts_on" value="${esc(c.starts_on || "")}"></label>
+      <label class="cls-times">Number of weeks<input type="number" name="repeats" min="2" max="52" value="${c.repeats || 4}"></label></div>
+    <div class="grid2"><label>Start time<input type="time" name="start_time" required value="${esc((c.start_time || "17:00").slice(0, 5))}"></label>
+      <label>Finish time<input type="time" name="end_time" value="${esc((c.end_time || "").slice(0, 5))}"></label></div>
+    <div class="grid2"><label>Who it's for (optional)<input name="audience" maxlength="60" value="${esc(c.audience)}" placeholder="e.g. Kids 5–12"></label>
+      <label>Instructor (optional)<input name="instructor" maxlength="60" value="${esc(c.instructor)}" placeholder="e.g. Sensei John Smith"></label></div>
+    <label>Note for the timetable (optional)<input name="notes" maxlength="200" value="${esc(c.notes)}" placeholder="e.g. Bring sparring gear"></label>
+    ${kc14.locs.length || kc14.ins.length ? `<div class="grid2">${kc14.locs.length ? `<label>Location<select name="location_id">${opt("", "Not set", "")}${kc14.locs.map(l => opt(l.id, l.name, c.location_id || (kc14.locs.length === 1 ? kc14.locs[0].id : ""))).join("")}</select></label>` : ""}
+      ${kc14.ins.length ? `<label>Instructor (for pay)<select name="instructor_id">${opt("", "Not set", "")}${kc14.ins.map(i => opt(i.id, i.name, c.instructor_id || "")).join("")}</select></label>` : ""}</div>` : ""}
+    <div class="grid2"><label>Most students (optional)<input type="number" name="capacity" min="1" max="1000" value="${esc(c.capacity ?? "")}" placeholder="No limit"></label>
+      <label class="inline-check" style="align-self:end"><input type="checkbox" name="booking" ${c.booking ? "checked" : ""}>Parents book a spot</label></div>
+    <p class="note">With "Parents book a spot", parents see a Book button on the timetable. When the class is full they can join the waitlist, and move up by themselves if someone cancels.</p>`;
+}
+function bindClassFields(f) {
+  const sync = () => { const k = f.kind.value;
+    f.querySelector(".cls-weekly").hidden = k !== "weekly"; f.querySelector(".cls-dated").hidden = k === "weekly";
+    f.querySelector(".cls-times").hidden = k !== "times"; f.querySelector(".cls-date-l").textContent = k === "times" ? "First class" : "Date";
+    f.starts_on.required = k !== "weekly"; };
+  f.kind.addEventListener("change", sync); sync();
+}
+function classRec(f) {
+  const k = f.kind.value;
+  const r = { name: f.name.value.trim(), start_time: f.start_time.value, end_time: nullIfEmpty(f.end_time.value),
+    audience: nullIfEmpty(f.audience.value), instructor: nullIfEmpty(f.instructor.value), notes: nullIfEmpty(f.notes.value),
+    capacity: f.capacity.value ? Math.max(1, Math.min(1000, Number(f.capacity.value))) : null, booking: f.booking.checked };
+  if (f.location_id) r.location_id = nullIfEmpty(f.location_id.value);
+  if (f.instructor_id) { r.instructor_id = nullIfEmpty(f.instructor_id.value); if (r.instructor_id && !r.instructor) r.instructor = kc14.ins.find(i => i.id === r.instructor_id)?.name || null; }
+  if (r.end_time && r.end_time <= r.start_time) throw new Error("Finish time must be after the start time");
+  if (k === "weekly") Object.assign(r, { weekday: Number(f.weekday.value), starts_on: null, ends_on: null, repeats: null });
+  else {
+    if (!f.starts_on.value) throw new Error("Choose the date");
+    const n = k === "once" ? 1 : Math.max(2, Math.min(52, Number(f.repeats.value) || 2));
+    Object.assign(r, { weekday: dowOf(f.starts_on.value), starts_on: f.starts_on.value, ends_on: addDays(f.starts_on.value, 7 * (n - 1)), repeats: n });
+  }
+  return r;
+}
+function classSheet(c, after) {
+  const isNew = !c?.id;
+  const f = sheet(isNew ? "Add a class" : `Edit ${c.name}`, `${classFields(c || { start_time: "17:00", end_time: "18:00" })}
+    ${isNew ? "" : `<div class="actions"><button type="button" class="btn ghost small" data-post>📣 Post to socials</button><button type="button" class="btn danger small" data-rm>Remove class</button></div>`}`, async f => {
+    const r = classRec(f);
+    if (isNew) await q(sb.from("classes").insert(r)); else await q(sb.from("classes").update(r).eq("id", c.id));
+    toast(isNew ? "Class added" : "Class saved"); after?.();
+  }, isNew ? "Add class" : "Save class");
+  bindClassFields(f);
+  f.querySelector("[data-rm]")?.addEventListener("click", guard(async () => {
+    if (!confirm("Remove this class from the timetable? Past attendance is kept.")) return;
+    await q(sb.from("classes").update({ active: false }).eq("id", c.id)); f.closest(".sheet-wrap").remove(); toast("Class removed"); after?.();
+  }));
+  f.querySelector("[data-post]")?.addEventListener("click", () => { f.closest(".sheet-wrap").remove(); postClass(c); });
+}
+
+/* ---------- timetable: a week at a time (timetableHtml is in the build 14 block) ---------- */
+const weekNav = ws => `<div class="tt-nav"><button type="button" class="btn ghost small" data-wk="-7" aria-label="Previous week">‹</button>
+  <span class="tt-range">${esc(shortDay(ws))} – ${esc(shortDay(addDays(ws, 6)))}</span><button type="button" class="btn ghost small" data-wk="7" aria-label="Next week">›</button>
+  ${ws !== mondayOf(todayIso()) ? `<button type="button" class="linkbtn" data-wk="0">This week</button>` : ""}</div>`;
+// The week as text, for a post.
+function timetableText(classes, ws, school) {
+  const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(ws, i)).map(d => [d, classes.filter(c => runsOn(c, d)).sort((a, b) => a.start_time.localeCompare(b.start_time))]).filter(([, l]) => l.length);
+  return `🥋 ${school} timetable: ${shortDay(ws)} – ${shortDay(addDays(ws, 6))}\n\n` + days.map(([d, l]) => `${new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long" })}\n` +
+    l.map(c => `• ${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""} ${c.name}${c.audience ? ` (${c.audience})` : ""}${classKind(c) === "once" ? " – one-off!" : ""}`).join("\n")).join("\n\n");
+}
+// The week as a square picture, for Instagram and Facebook.
+function timetableImage(classes, ws, school) {
+  const W = 1080, cv = document.createElement("canvas"); cv.width = W; cv.height = W;
+  const g = cv.getContext("2d"), F = "'Helvetica Neue', Arial, sans-serif";
+  g.fillStyle = "#14161c"; g.fillRect(0, 0, W, W);
+  g.fillStyle = "#e63946"; g.fillRect(0, 0, W, 14);
+  g.fillStyle = "#ffffff"; g.font = `700 52px ${F}`; g.textAlign = "left"; g.fillText(school.slice(0, 32), 60, 100);
+  g.fillStyle = "#9aa0a6"; g.font = `400 34px ${F}`; g.fillText(`Timetable · ${shortDay(ws)} – ${shortDay(addDays(ws, 6))}`, 60, 152);
+  let y = 220; const rows = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(ws, i)).map(d => [d, classes.filter(c => runsOn(c, d)).sort((a, b) => a.start_time.localeCompare(b.start_time))]).filter(([, l]) => l.length);
+  const lines = rows.reduce((n, [, l]) => n + l.length + 1, 0), step = Math.min(56, (W - y - 60) / Math.max(1, lines));
+  rows.forEach(([d, l]) => {
+    g.fillStyle = "#e63946"; g.font = `700 ${Math.round(step * 0.62)}px ${F}`; g.fillText(new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long" }).toUpperCase(), 60, y); y += step;
+    l.forEach(c => { g.fillStyle = "#ffffff"; g.font = `600 ${Math.round(step * 0.58)}px ${F}`; g.fillText(`${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}`, 80, y);
+      g.font = `400 ${Math.round(step * 0.58)}px ${F}`; g.fillText(`${c.name}${c.audience ? "  ·  " + c.audience : ""}${classKind(c) === "once" ? "  ·  one-off" : ""}`.slice(0, 48), 330, y); y += step; });
+  });
+  return new Promise(r => cv.toBlob(r, "image/png"));
+}
+// A simple square card (title and a few lines) for posts without a picture.
+function textCardImage(title, lines = []) {
+  const W = 1080, cv = document.createElement("canvas"); cv.width = W; cv.height = W;
+  const g = cv.getContext("2d"), F = "'Helvetica Neue', Arial, sans-serif", school = ctx.school.name;
+  g.fillStyle = "#14161c"; g.fillRect(0, 0, W, W); g.fillStyle = "#e63946"; g.fillRect(0, W - 18, W, 18);
+  g.fillStyle = "#9aa0a6"; g.font = `600 36px ${F}`; g.textAlign = "center"; g.fillText(school.toUpperCase().slice(0, 40), W / 2, 120);
+  const wrap = (t, px, max) => { g.font = `700 ${px}px ${F}`; const out = []; let cur = ""; String(t).split(/\s+/).forEach(w => { const tr = cur ? cur + " " + w : w; if (g.measureText(tr).width > max && cur) { out.push(cur); cur = w; } else cur = tr; }); if (cur) out.push(cur); return out; };
+  const tl = wrap(title, 76, W - 160).slice(0, 4); let y = 380 - tl.length * 40;
+  g.fillStyle = "#ffffff"; tl.forEach(l => { g.font = `700 76px ${F}`; g.fillText(l, W / 2, y); y += 92; });
+  y += 30; g.fillStyle = "#c8ccd4";
+  lines.slice(0, 6).forEach(l => { g.font = `400 40px ${F}`; wrap(l, 40, W - 200).slice(0, 2).forEach(x => { g.font = `400 40px ${F}`; g.fillText(x, W / 2, y); y += 54; }); });
+  return new Promise(r => cv.toBlob(r, "image/png"));
+}
+
+// Training › Classes: a list, or the timetable. Staff can add and edit.
+let ttWeek = null;
 async function viewClasses() {
   const v = loading();
-  const classes = await q(sb.from("classes").select("*").eq("active", true));
-  classes.sort((a, b) => a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
-  const fields = (c = {}) => `<label>Name<input name="name" required maxlength="80" value="${esc(c.name)}" placeholder="e.g. Kids Karate"></label>
-      <label>Day<select name="weekday">${DAYS.map((d, i) => opt(i, d, c.weekday ?? 1)).join("")}</select></label>
-      <div class="grid2"><label>Start time<input type="time" name="start_time" required value="${esc((c.start_time || "17:00").slice(0, 5))}"></label>
-      <label>Finish time<input type="time" name="end_time" value="${esc((c.end_time || "").slice(0, 5))}"></label></div>`;
-  v.innerHTML = `${trainNav("classes")}<h2>Weekly classes</h2>
-    <div class="list" style="margin-bottom:16px">${classes.map(c => `<details class="row cls"><summary><span><strong>${esc(c.name)}</strong>
-        <span class="sub">${DAYS[c.weekday]} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}</span></span><span class="muted">Edit</span></summary>
-        <form data-edit="${c.id}" style="margin-top:12px">${fields(c)}
-          <div class="actions"><button class="btn small" type="submit">Save</button><button class="btn danger small" type="button" data-rm="${c.id}" aria-label="Remove ${esc(c.name)}">Remove class</button></div></form></details>`).join("") || `<p class="muted">No classes yet.</p>`}</div>
-    <form id="cf" class="card"><h3 style="margin-top:0">Add a class</h3>${fields({ start_time: "17:00", end_time: "18:00" })}
-      <button class="btn" type="submit">Add class</button></form>
-    <p class="note">Finish times are used to add up each student's total training time.</p>`;
-  const rec = f => {
-    const r = { name: f.name.value.trim(), weekday: Number(f.weekday.value), start_time: f.start_time.value, end_time: nullIfEmpty(f.end_time.value) };
-    if (r.end_time && r.end_time <= r.start_time) { toast("Finish time must be after the start time", true); return null; }
-    return r;
+  const [all] = await Promise.all([q(sb.from("classes").select("*").eq("active", true)), loadClassExtras()]);
+  let mode = "list", wk = { cancels: [], counts: [] }, loc = "";
+  const shown = () => loc ? all.filter(c => c.location_id === loc) : all;
+  const loadWk = async () => { wk = await loadWeekExtras(ttWeek, addDays(ttWeek, 6)); };
+  try { mode = localStorage.getItem("cls-view") || "list"; } catch { /* ignore */ }
+  ttWeek = ttWeek || mondayOf(todayIso());
+  await loadWk();
+  const draw = () => {
+    const today = todayIso(), all = shown(), weekly = all.filter(c => classKind(c) === "weekly").sort((a, b) => a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
+    const special = all.filter(c => classKind(c) !== "weekly").sort((a, b) => a.starts_on.localeCompare(b.starts_on) || a.start_time.localeCompare(b.start_time));
+    const upcoming = special.filter(c => classCurrent(c, today)), finished = special.filter(c => !classCurrent(c, today));
+    const row = c => `<button type="button" class="row cls" data-cls="${c.id}"><span><strong>${esc(c.name)}</strong>${c.audience ? ` <span class="tag">${esc(c.audience)}</span>` : ""}
+      <span class="sub">${classKind(c) === "weekly" ? DAYS[c.weekday] : esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}${c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}</span></span><span class="muted">Edit</span></button>`;
+    v.innerHTML = `${trainNav("classes")}
+      <div class="hrow-wrap"><div class="seg" id="cls-mode" role="group" aria-label="View">${[["list", "List"], ["timetable", "Timetable"]].map(([k, l]) => `<button type="button" data-mode="${k}" class="${mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
+        <div class="actions" style="margin:0"><button type="button" class="btn small" id="cls-add">+ Add a class</button></div></div>
+      ${locSeg(kc14.locs, loc)}
+      ${mode === "timetable" ? `${weekNav(ttWeek)}${timetableHtml(all, ttWeek, { editable: true, ...wk, locs: kc14.locs })}
+        <div class="actions" style="margin-top:12px"><button type="button" class="btn ghost small" id="tt-post">📣 Post this week's timetable</button><a class="btn ghost small" href="#/members/timetable">See what parents see</a></div>
+        <p class="note">Tap a class to see bookings, cancel that date, or change who's teaching. Parents see this timetable on their members page.</p>`
+      : `<h2>Weekly classes</h2><div class="list">${weekly.map(row).join("") || `<p class="muted">No weekly classes yet.</p>`}</div>
+        <h2>One-off and short-run classes</h2>${desc("Holiday classes, seminars, gradings practice or a 4-week beginners course. They show on the timetable only on their dates.")}
+        <div class="list">${upcoming.map(row).join("") || `<p class="muted">None coming up. Add one with + Add a class › How often.</p>`}</div>
+        ${finished.length ? `<details class="card"><summary>Finished (${finished.length})</summary><div class="list" style="margin-top:10px">${finished.map(row).join("")}</div></details>` : ""}
+        <p class="note">Finish times are used to add up each student's total training time.</p>`}`;
   };
-  document.getElementById("cf").onsubmit = guard(async e => {
-    e.preventDefault(); const r = rec(e.target); if (!r) return;
-    await q(sb.from("classes").insert(r));
-    toast("Class added"); route();
-  });
-  v.querySelectorAll("form[data-edit]").forEach(f => f.onsubmit = guard(async e => {
-    e.preventDefault(); const r = rec(f); if (!r) return;
-    await q(sb.from("classes").update(r).eq("id", f.dataset.edit));
-    toast("Class saved"); route();
-  }));
   v.onclick = guard(async e => {
-    const b = e.target.closest("[data-rm]"); if (!b) return;
-    if (!confirm("Remove this class from the schedule? Past attendance is kept.")) return;
-    await q(sb.from("classes").update({ active: false }).eq("id", b.dataset.rm));
-    toast("Class removed"); route();
+    const m = e.target.closest("[data-mode]"); if (m) { mode = m.dataset.mode; try { localStorage.setItem("cls-view", mode); } catch { /* ignore */ } return draw(); }
+    const l = e.target.closest("[data-loc]"); if (l) { loc = l.dataset.loc; return draw(); }
+    const w = e.target.closest("[data-wk]"); if (w) { ttWeek = w.dataset.wk === "0" ? mondayOf(todayIso()) : addDays(ttWeek, Number(w.dataset.wk)); await loadWk(); return draw(); }
+    if (e.target.closest("#cls-add")) return classSheet(null, route);
+    const live = shown();
+    if (e.target.closest("#tt-post")) return socialSheet({ title: "Post this week's timetable", text: timetableText(live, ttWeek, ctx.school.name), image: () => timetableImage(live, ttWeek, ctx.school.name), file: "Timetable" });
+    const c = e.target.closest("[data-cls]"); if (!c) return;
+    const cls = all.find(x => x.id === c.dataset.cls);
+    if (c.dataset.date) return classDateSheet(cls, c.dataset.date, async () => { await loadWk(); draw(); });
+    classSheet(cls, route);
   });
+  draw();
+}
+function postClass(c) {
+  const when = classKind(c) === "weekly" ? `Every ${DAYS[c.weekday]}` : classKind(c) === "once" ? new Date(c.starts_on + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" }) : classDates(c);
+  const time = `${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) : ""}`;
+  socialSheet({ title: `Post ${c.name}`, file: c.name,
+    text: `🥋 ${c.name}${c.audience ? ` (${c.audience})` : ""}\n📅 ${when}\n🕔 ${time}${c.instructor ? `\n👤 With ${c.instructor}` : ""}${c.notes ? `\n\n${c.notes}` : ""}\n\nSee you on the mat at ${ctx.school.name}!`,
+    image: () => textCardImage(c.name, [when, time, c.audience || ""].filter(Boolean)) });
+}
+
+/* ---------- post to socials: copy the words, open the app, paste ---------- */
+const SOCIALS = [["facebook", "Facebook", "Your page link, e.g. facebook.com/johnsmithkarate"], ["instagram", "Instagram", "Your handle, e.g. @johnsmithkarate"],
+  ["tiktok", "TikTok", "Your handle, e.g. @johnsmithkarate"], ["x", "X (Twitter)", "Your handle, e.g. @johnsmithkarate"], ["youtube", "YouTube", "Your channel link"]];
+const handleOf = v => String(v || "").trim().replace(/^https?:\/\/(www\.)?[^/]+\//, "").replace(/^@/, "").replace(/\/.*$/, "");
+function socialUrl(k, v, text) {
+  const val = String(v || "").trim();
+  if (k === "facebook") return /^https?:/.test(val) ? val : val ? "https://www.facebook.com/" + handleOf(val) : "https://www.facebook.com/";
+  if (k === "instagram") return "https://www.instagram.com/" + (val ? handleOf(val) + "/" : "");
+  if (k === "tiktok") return "https://www.tiktok.com/upload";
+  if (k === "x") return "https://x.com/intent/post?text=" + encodeURIComponent(text.slice(0, 270));
+  if (k === "youtube") return /^https?:/.test(val) ? val : "https://studio.youtube.com/";
+  return val;
+}
+// opts: { title, text, image: () => Promise<Blob>, file (name), consent (mentions a student) }
+async function socialSheet({ title = "Post to socials", text, image, file = "post", consent = false }) {
+  const so = ctx.school.socials || {};
+  const extra = [so.add_trial && !text.includes("#/trial/") ? `Book a free trial: ${location.origin + location.pathname}#/trial/${ctx.school.id}` : "", so.hashtags || ""].filter(Boolean).join("\n\n");
+  const full = text + (extra ? "\n\n" + extra : "");
+  const nets = SOCIALS.filter(([k]) => so[k]);
+  const f = sheet(title, `
+    ${consent ? `<p class="note warn-note">⚠ Only post a student's name or photo if their family agreed (for example the photo question on your membership form).</p>` : ""}
+    <label>Your post (change anything you like)<textarea name="text" rows="9">${esc(full)}</textarea></label>
+    ${image ? `<div class="post-img"><p class="muted">Making the picture…</p></div>` : ""}
+    <div class="post-btns">
+      ${navigator.share ? `<button type="button" class="btn" data-share>Share… (pick the app)</button>` : ""}
+      ${(nets.length ? nets : [["facebook", "Facebook"], ["instagram", "Instagram"]]).map(([k, l]) => `<button type="button" class="btn ghost" data-net="${k}">Copy and open ${l}</button>`).join("")}
+      <button type="button" class="btn ghost" data-copy-post>Copy the words</button>${image ? `<button type="button" class="btn ghost" data-save-img>Save the picture</button>` : ""}</div>
+    <p class="note">${nets.length ? "" : `Add your pages in Settings › Social media and they'll show here. `}The words are copied for you: open the app, start a post and paste.${image ? " Add the saved picture to the post." : ""}</p>`, () => false, "Done");
+  f.querySelector("[type=submit]").remove(); f.querySelector("[data-close]").textContent = "Close";
+  let blob = null;
+  if (image) image().then(b => { blob = b; const box = f.querySelector(".post-img"); if (box && b) box.innerHTML = `<img src="${URL.createObjectURL(b)}" alt="Picture for the post">`; });
+  const words = () => f.text.value;
+  const save = () => { if (!blob) return; const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${String(file).replace(/[^\p{L}\p{N} ._-]/gu, "").trim() || "post"}.png`; document.body.appendChild(a); a.click(); a.remove(); };
+  const copyWords = async () => { try { await navigator.clipboard.writeText(words()); return true; } catch { return false; } };
+  f.addEventListener("click", guard(async e => {
+    if (e.target.closest("[data-share]")) {
+      const files = blob ? [new File([blob], `${file}.png`, { type: "image/png" })] : [];
+      await copyWords();
+      try { await navigator.share(files.length && navigator.canShare?.({ files }) ? { text: words(), files } : { text: words() }); } catch { /* cancelled */ }
+      return;
+    }
+    const n = e.target.closest("[data-net]");
+    if (n) { const ok = await copyWords(); if (blob && n.dataset.net !== "x") save(); window.open(socialUrl(n.dataset.net, so[n.dataset.net], words()), "_blank", "noopener"); toast(ok ? "Copied. Start a post and paste it in." : "Copy the words above, then paste them into your post."); return; }
+    if (e.target.closest("[data-copy-post]")) { toast((await copyWords()) ? "Copied. Paste it into your post." : "Select the words above and copy them.", false); return; }
+    if (e.target.closest("[data-save-img]")) save();
+  }));
 }
 
 /* ---------- payments ---------- */
@@ -4574,7 +4935,7 @@ async function viewPayments() {
   const unpaid = real.filter(i => !i.paid_on), overdue = unpaid.filter(i => invStatus(i) === "overdue");
   const got = real.filter(i => i.paid_on && i.paid_on >= monthStart);
   v.innerHTML = `<div class="stat">Owing <b>${money(sum(unpaid))}</b> (${unpaid.length}) · Overdue <b>${money(sum(overdue))}</b> (${overdue.length}) · Received this month <b>${money(sum(got))}</b></div>
-    <div class="actions" style="margin-bottom:12px"><a class="btn" href="#/bill">+ Create invoices</a>
+    <div class="actions" style="margin-bottom:12px"><a class="btn" href="#/bill">+ Create invoices</a><a class="btn ghost" href="#/shop">🛍 Shop</a>
       ${unsent.length ? `<button class="btn ghost" id="send-unsent">Email ${unsent.length} unsent</button>` : ""}</div>
     ${drafts.length ? `<div class="card notice"><p><strong>${drafts.length} draft invoice${drafts.length > 1 ? "s" : ""}</strong> prepared by automatic billing, waiting for you to check (${money(sum(drafts))}).</p>
       <div class="actions" style="margin-top:10px"><button class="btn small" id="drafts-send">Send all drafts</button><button class="btn ghost small" id="drafts-view">Review them</button></div></div>` : ""}
@@ -4789,7 +5150,7 @@ async function viewBill() {
     const chosen = classes.filter(c => st.classIds.includes(c.id));
     let n = 0, sk = 0, pk = 0;
     for (let d = dateOf(st.from); dIso(d) <= st.to; d.setDate(d.getDate() + 1)) {
-      const ds = dIso(d), cnt = chosen.filter(c => c.weekday === d.getDay()).length;
+      const ds = dIso(d), cnt = chosen.filter(c => runsOn(c, ds)).length;
       if (!cnt) continue;
       if (st.skipSchool && inRanges(ds, sh)) { sk += cnt; continue; }
       if (st.skipPublic && ph.includes(ds)) { pk += cnt; continue; }
@@ -4983,6 +5344,7 @@ async function viewInvoice(id, payerKey) {
     <p class="note no-print">${i.draft ? "Draft: not sent to the parent yet. " : ""}${i.emailed_at ? "Last emailed " + fmtDate(i.emailed_at) : "Not emailed yet"}${i.reminder_sent_at ? ", reminder sent " + fmtDate(i.reminder_sent_at) : ""}.${i.period_label ? " Billing period: " + esc(i.period_label) + "." : ""}${i.stripe_invoice_id ? " Created by Stripe autopay." : ""}</p>
     <div class="no-print">
     <h3>Payment</h3>
+    ${!i.paid_on && i.autopay_error ? `<p class="tag warn" style="margin-bottom:8px">Automatic payment failed: ${esc(i.autopay_error)}</p>` : ""}
     <div class="card">${i.paid_on
       ? `<p style="margin-bottom:12px">Paid on <b>${fmtDate(i.paid_on)}</b>${i.method ? ` by ${esc(i.method)}` : ""}.</p><button class="btn ghost small" id="unpay">Mark as unpaid</button>`
       : `<form id="pf"><div class="grid2"><label>Date paid<input type="date" name="paid_on" required value="${todayIso()}"></label>
@@ -5118,8 +5480,10 @@ async function viewSettings(id) {
     fees: "fee fees payment pay bank payid cash card eftpos invoice invoices automatic billing", plans: "membership plans plan price prices classes allowed limit per week fortnight month term pass upgrade",
     online: "signup sign-up sign up waiver trial booking form website embed link", members: "parents parent members page chat messages notifications login",
     checkin: "self check-in checkin kiosk tablet qr poster", staff: "instructors instructor staff logins invite team roles", data: "import export xero backup backups csv gymdesk revolutionise spreadsheet accountant",
-    certs: "certificate certificates template design signature sign print download", subscription: "subscription kyuconnect plan billing stripe price limit upgrade",
-    account: "password email login name sign out signout logout delete account remove", notify: "notifications notification bell alerts emails email messages", support: "help contact support privacy policy feedback setup guide" };
+    certs: "certificate certificates template design signature sign print download",
+    payonline: "online payments pay now card direct debit autopay automatic payments stripe connect", trials: "trial trials follow up followup emails convert conversion leads",
+    locations: "location locations hall halls venue address branch", instructors: "instructor instructors pay rate hours wages cover covers", subscription: "subscription kyuconnect plan billing stripe price limit upgrade",
+    account: "password email login name sign out signout logout delete account remove", notify: "notifications notification bell alerts emails email messages", social: "social media socials facebook instagram tiktok twitter x youtube post hashtags share", support: "help contact support privacy policy feedback setup guide" };
   const grp = (k, icon, title, line, body, help = "") => `<details class="sgroup" id="set-${k}" data-sec="${k}" data-k="${KEYS[k] || ""}"${want === k ? " open" : ""}>
     <summary><span class="sg-ico" aria-hidden="true">${icon}</span><span class="sg-t"><b>${title}</b><small>${line}</small></span>
       <span class="sg-dirty" hidden>Not saved</span>${helpBtn(help)}<span class="sg-chev" aria-hidden="true"></span></summary>
@@ -5149,7 +5513,7 @@ async function viewSettings(id) {
       <p><strong>Sign-up form with waiver</strong></p><p class="note">New members fill in their details and sign. Their student record (and family) is created and shows under People › New sign-ups.</p>
       <div class="actions" style="margin-bottom:16px"><button type="button" class="btn ghost small" data-copy="${esc(signupUrl)}">Copy link</button><a class="btn ghost small" href="${esc(signupUrl)}" target="_blank" rel="noopener">Open</a></div>
       <p><strong>Free trial booking form</strong></p><p class="note">Enquiries land in People › Leads. Link to it from your website's "Book a trial" button, or paste the code into a page.</p>
-      <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button type="button" class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button></div>
+      <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button type="button" class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button><button type="button" class="btn ghost small" id="post-trial2">📣 Post to socials</button></div>
       ${sub("f-waiver", "Waiver", `<label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>`)}`)]
     : [];
   const members = `<p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email or mobile. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
@@ -5159,6 +5523,12 @@ async function viewSettings(id) {
         <label><input type="radio" name="chat_mode" value="everyone" ${school.chat_mode === "everyone" ? "checked" : ""}>Everyone can chat (you can remove messages)</label></div>`, "messages") : ""}`;
   groups.push(
     grp("members", "👨‍👩‍👧", "Parents and dojo chat", owner ? "How parents sign in, and whether they can chat" : "How parents sign in", members, "notify"),
+    ...(owner ? [grp("social", "📣", "Social media", "Your pages, for Post to socials", sub("f-social", "", `
+      ${desc("Add your pages and every \"Post to socials\" button gets a shortcut to them. Posts are copied for you: open the app and paste.")}
+      ${SOCIALS.map(([k, l, ph]) => `<label>${l}<input name="so_${k}" maxlength="200" value="${esc((school.socials || {})[k] || "")}" placeholder="${esc(ph)}"></label>`).join("")}
+      <label>Hashtags added to every post (optional)<input name="so_hashtags" maxlength="200" value="${esc((school.socials || {}).hashtags || "")}" placeholder="e.g. #karate #martialarts #coffsharbour"></label>
+      <label class="inline-check"><input type="checkbox" name="so_add_trial" ${(school.socials || {}).add_trial ? "checked" : ""}>Add my free trial booking link to every post</label>`)
+      + `<div class="actions" style="margin-top:12px"><button type="button" class="btn ghost small" id="post-trial">📣 Post a free trial offer</button><button type="button" class="btn ghost small" id="post-tt">📣 Post this week's timetable</button></div>`)] : []),
     grp("notify", "🔔", "Notifications", "What shows under the bell, and which emails go out", sub("f-notify", "Show under the 🔔", `
       <div class="checks">${STAFF_ALERTS.filter(([k]) => owner || k !== "overdue").map(([k, l]) => `<label><input type="checkbox" name="app_${k}" ${alertOn(myN, k) ? "checked" : ""}>${esc(l)}</label>`).join("")}</div>
       <p class="note">These are just for you${owner ? "" : " (each instructor chooses their own)"}. Parents choose their own on their members page.</p>`)
@@ -5192,8 +5562,11 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 12</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 16</p>`));
 
+  if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
+  { const i = groups.findIndex(g => g.includes('id="set-notify"'));
+    if (i >= 0) groups[i] = groups[i].replace(/<\/div><\/details>$/, `<form id="f-push" class="sform">${pushBoxHtml(myN, STAFF_PUSH)}<div class="sform-foot"><button class="btn small" type="submit">Save</button></div></form></div></details>`); }
   v.innerHTML = `<h2>Settings</h2>
     <div class="set-search"><input type="search" id="set-q" placeholder="Search settings, e.g. belts, password, PayID" aria-label="Search settings" autocomplete="off"></div>
     <p class="note" id="set-hint">Tap a section to open it. Each part has its own Save button, and we'll check with you before you leave with changes not saved.</p>
@@ -5245,7 +5618,7 @@ async function viewSettings(id) {
   if (qrBox) qrBox.innerHTML = window.KCQR ? window.KCQR(appUrl() + "#/here", 150) : `<p class="note">QR code unavailable</p>`;
   document.getElementById("support").href = mailHref(SUPPORT, `${APP} support – ${school.name}`, [
     "Hi,", "", "(Describe your question or what went wrong here.)", "", "", "----", `Dojo: ${school.name}`, `Login: ${ctx.email || ""}`,
-    `Role: ${ctx.role || "owner"}`, `App: build 12, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
+    `Role: ${ctx.role || "owner"}`, `App: build 16, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
 
   const nameForm = document.getElementById("acc-name");
   staffName().then(n => { const i = nameForm.display_name; if (i && staffNameCache && !fieldChanged(i)) { i.value = n; i.defaultValue = n; } });
@@ -5275,6 +5648,12 @@ async function viewSettings(id) {
     await q(sb.from("parent_profiles").upsert({ user_id: ctx.uid, notify, updated_at: new Date().toISOString() }, { onConflict: "user_id" }));
     myNotifyCache = notify; staffAlertCache = null; setTimeout(updateStaffBell, 100);
   });
+  track(document.getElementById("f-push"), "Phone notifications", async f => {
+    const cur = await myNotify(true), notify = { ...cur, push: readPush(f, STAFF_PUSH) };
+    await q(sb.from("parent_profiles").upsert({ user_id: ctx.uid, notify, updated_at: new Date().toISOString() }, { onConflict: "user_id" }));
+    myNotifyCache = notify;
+  });
+  bindPushBox(document.getElementById("set-notify") || v);
   const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, () => sb.auth.signOut()); else sb.auth.signOut(); };
   document.getElementById("out").onclick = signOut;
   document.getElementById("out2").onclick = signOut;
@@ -5298,6 +5677,7 @@ async function viewSettings(id) {
   };
   const num = (f, k) => (f[k].value === "" ? null : Number(f[k].value));
   track(document.getElementById("f-school"), "Club details", schoolSave(f => ({ name: f.name.value.trim() })));
+  bindSettings14({ track, schoolSave }).catch(e => console.error(e));
   const rf = document.getElementById("f-ranks");
   bindRankEditor(rf);
   track(rf, "Belt ranks", async f => { await schoolSave(saveRanks)(f); f.__ranksSaved?.(); });
@@ -5309,6 +5689,14 @@ async function viewSettings(id) {
   track(document.getElementById("f-pay"), "Payment methods", schoolSave(f => readPaymentSettings(f)));
   track(document.getElementById("f-auto"), "Automatic billing", schoolSave(f => readAutomationSettings(f)));
   track(document.getElementById("f-waiver"), "Waiver", schoolSave(f => ({ waiver_text: f.waiver_text.value.trim() })));
+  track(document.getElementById("f-social"), "Social media", schoolSave(f => ({ socials: { ...Object.fromEntries(SOCIALS.map(([k]) => [k, f["so_" + k].value.trim()])),
+    hashtags: f.so_hashtags.value.trim(), add_trial: f.so_add_trial.checked } })));
+  document.getElementById("post-trial2").onclick = () => document.getElementById("post-trial").click();
+  document.getElementById("post-trial").onclick = () => socialSheet({ title: "Post a free trial offer", file: "Free trial",
+    text: `🥋 Try a free class at ${school.name}!\n\nKids and adults welcome, no experience needed. Book your free trial here:\n${trialUrl}`,
+    image: () => textCardImage("Try a free class", ["Kids and adults welcome", "No experience needed", "Book online"]) });
+  document.getElementById("post-tt").onclick = guard(async () => { const cls = await q(sb.from("classes").select("*").eq("active", true)), ws = mondayOf(todayIso());
+    socialSheet({ title: "Post this week's timetable", file: "Timetable", text: timetableText(cls, ws, school.name), image: () => timetableImage(cls, ws, school.name) }); });
   track(document.getElementById("chat-f"), "Dojo chat", schoolSave(f => ({ chat_mode: f.chat_mode.value })), "Saved. Parents see the dojo chat under Messages.");
 
   // Membership plans: each one opens to edit, with its own Save.
@@ -5343,8 +5731,9 @@ async function viewSettings(id) {
   if (uline) loadUsage().then(u => {
     if (!u) return;
     uline.innerHTML = `<p class="stat">Active students: <b>${u.used}</b>${u.limit ? ` of ${u.limit}` : ""}${u.limit ? "" : school.subscription_status === "trialing" ? " (no limit during your trial)" : ""}</p>
-      ${u.limit ? `<span class="meter" aria-hidden="true"><span style="width:${Math.min(100, Math.round(u.used / u.limit * 100))}%"></span></span>` : ""}`;
-    if (cards) { cards.innerHTML = planCards(school, u); bindPlanCards(cards); }
+      ${u.limit ? `<span class="meter" aria-hidden="true"><span style="width:${Math.min(100, Math.round(u.used / u.limit * 100))}%"></span></span>` : ""}
+      ${u.locations || u.location_limit ? `<p class="stat">Locations: <b>${u.locations || 0}</b>${u.location_limit ? ` of ${u.location_limit}` : ""}</p>` : ""}`;
+    if (cards) { planInterval = school.billing_interval || "month"; cards.innerHTML = planCards(school, u); bindPlanCards(cards, school, u); }
   });
 
   bindStaff();
@@ -5453,7 +5842,7 @@ async function viewKiosk() {
     loadProfiles(true).catch(() => new Map())
   ]);
   let allow = {};
-  const todays = classes.filter(c => c.weekday === dow).sort((a, b) => a.start_time.localeCompare(b.start_time));
+  const todays = classes.filter(c => runsOn(c, today)).sort((a, b) => a.start_time.localeCompare(b.start_time));
   let cls = nowc || todays.find(c => mins(c.start_time) + 120 >= new Date().getHours() * 60 + new Date().getMinutes()) || todays[0] || null;
   let pin = null, search = "";
   try { pin = sessionStorage.getItem("kiosk-pin"); } catch { /* ignore */ }
@@ -5513,9 +5902,9 @@ async function viewKiosk() {
         present.add(s.id); total.set(s.id, (total.get(s.id) || 0) + 1);
         const n = total.get(s.id), a = allow[s.id]; if (a && !a.off) a.used++;
         o.querySelector(".k-card").innerHTML = `<div class="k-done">✓</div><h2>Welcome, ${esc(s.first_name)}!</h2>
-          ${isBirthday(s.dob, today) ? `<p class="k-extra">🎂 Happy birthday!</p>` : ""}${MILESTONES.includes(n) ? `<p class="k-extra">🎉 That's your ${ordinal(n)} class!</p>` : ""}${a && !a.off ? `<p class="k-extra">${esc(allowText(a))}</p>` : ""}`;
+          ${isBirthday(s.dob, today) ? `<p class="k-extra">🎂 Happy birthday!</p>` : ""}${MILESTONES.includes(n) ? `<p class="k-extra k-award"><span aria-hidden="true">${awardOf("c" + n).icon}</span> Award unlocked: ${n} classes! Ask your instructor for your certificate.</p>` : ""}${a && !a.off ? `<p class="k-extra">${esc(allowText(a))}</p>` : ""}`;
         search = ""; if (kq) kq.value = ""; draw();
-        setTimeout(() => o.remove(), MILESTONES.includes(n) || isBirthday(s.dob, today) ? 3500 : 2000);
+        setTimeout(() => o.remove(), MILESTONES.includes(n) ? 6000 : isBirthday(s.dob, today) ? 3500 : 2000);
       });
     };
     draw();
@@ -5554,6 +5943,647 @@ function download(name, cols, rows) {
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = name; document.body.appendChild(a); a.click(); a.remove();
 }
+
+
+/* =====================================================================
+   Build 14: phone notifications, online payments, bookings and waitlists,
+   cancelling a class, trial follow-ups, awards, video homework, the shop,
+   locations, and instructor pay.
+   ===================================================================== */
+
+// ---------- small shared pieces ----------
+let kc14 = { locs: [], ins: [] }, liteStudents = null;
+async function loadClassExtras() {
+  const [l, i] = await Promise.all([sb.from("locations").select("*").eq("active", true).order("name"), sb.from("instructors").select("*").eq("active", true).order("name")]);
+  kc14 = { locs: l.data || [], ins: i.data || [] };
+  return kc14;
+}
+const locName = id => (kc14.locs.find(l => l.id === id) || {}).name || "";
+async function loadWeekExtras(from, to) {
+  const [x, b] = await Promise.all([
+    sb.from("class_cancellations").select("*").gte("class_date", from).lte("class_date", to),
+    sb.from("class_bookings").select("class_id,class_date,student_id,status").gte("class_date", from).lte("class_date", to).neq("status", "cancelled")]);
+  const counts = [];
+  (b.data || []).forEach(r => { let c = counts.find(x => x.class_id === r.class_id && x.class_date === r.class_date);
+    if (!c) counts.push(c = { class_id: r.class_id, class_date: r.class_date, booked: 0, waitlist: 0 }); c[r.status === "booked" ? "booked" : "waitlist"]++; });
+  return { cancels: x.data || [], counts };
+}
+async function studentsLite(force) {
+  if (liteStudents && !force) return liteStudents;
+  return (liteStudents = await fetchAll(() => sb.from("students").select("id,first_name,last_name,family_id").eq("active", true).order("first_name").order("id")));
+}
+// A panel with its own buttons (not a form).
+function panel(title, html) {
+  const wrap = document.createElement("div");
+  wrap.className = "sheet-wrap";
+  wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h2>${esc(title)}</h2>${html}</div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener("click", e => { if (e.target === wrap || e.target.closest("[data-close]")) close(); });
+  wrap.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  return wrap;
+}
+const locSeg = (locs, cur) => locs.length > 1 ? `<div class="seg loc-seg" role="group" aria-label="Location"><button type="button" data-loc="" class="${cur ? "" : "on"}">All locations</button>${locs.map(l =>
+  `<button type="button" data-loc="${l.id}" class="${cur === l.id ? "on" : ""}">📍 ${esc(l.name)}</button>`).join("")}</div>` : "";
+
+// ---------- phone notifications ----------
+async function pushFn(body) {
+  try { const { data, error } = await sb.functions.invoke("push", { body }); if (error) return { error: error.message }; return data || {}; }
+  catch (e) { return { error: String(e?.message || e) }; }
+}
+const b64u = s => { const b = atob((s + "=".repeat((4 - s.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+async function pushSub() {
+  if (!pushSupported()) return null;
+  try { const reg = await navigator.serviceWorker.getRegistration(); return reg ? await reg.pushManager.getSubscription() : null; } catch { return null; }
+}
+async function pushEnable() {
+  if (!pushSupported()) throw new Error(isIos() && !isStandalone() ? "On iPhone and iPad: tap Share › Add to Home Screen, open KyuConnect from your Home Screen, then turn this on there." : "This browser can't show notifications. Try Chrome, or the app from Google Play.");
+  const k = await pushFn({ action: "key" });
+  if (!k?.key) throw new Error("Phone notifications aren't switched on for the app yet. Please let your dojo know.");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("Notifications are blocked for this app. Allow them in your browser or phone settings, then try again.");
+  const reg = await navigator.serviceWorker.register("sw.js"); await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(k.key) });
+  const save = s => { const j = s.toJSON(); return sb.from("push_subscriptions").upsert({ user_id: ctx.uid, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth,
+    user_agent: navigator.userAgent.slice(0, 200) }, { onConflict: "endpoint" }); };
+  let { error } = await save(sub);
+  if (error) {   // this device was last used by someone else: start fresh
+    await sub.unsubscribe().catch(() => {});
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(k.key) });
+    ({ error } = await save(sub));
+    if (error) throw new Error(error.message);
+  }
+}
+async function pushDisable() {
+  const sub = await pushSub(); if (!sub) return;
+  await sb.from("push_subscriptions").delete().eq("endpoint", sub.endpoint);
+  await sub.unsubscribe().catch(() => {});
+}
+const STAFF_PUSH = [["messages", "💬 Messages from parents"], ["homework", "🎥 Homework videos and replies"]];
+const PARENT_PUSH = [["announcements", "📣 Announcements"], ["cancel", "🚫 Class cancellations"], ["messages", "💬 Replies from the dojo"],
+  ["bookings", "📌 A spot opens up from the waitlist"], ["invoices", "💳 New and overdue invoices"], ["homework", "🎥 Comments on homework videos"]];
+const pushPrefs = (n, kinds) => kinds.map(([k, l]) => `<label><input type="checkbox" name="push_${k}" ${(n?.push || {})[k] !== false ? "checked" : ""}>${esc(l)}</label>`).join("");
+const readPush = (f, kinds) => Object.fromEntries(kinds.map(([k]) => [k, !!f["push_" + k]?.checked]));
+function pushBoxHtml(n, kinds) {
+  return `<div class="pushbox"><p class="flabel">Phone notifications</p>
+    <p class="note" style="margin-top:0">Pop-up alerts on this phone or computer, even when ${esc(APP)} is closed. Turn them on for each device you use.</p>
+    <p class="push-state" data-push-state>Checking this device…</p>
+    <div class="actions"><button type="button" class="btn small" data-push="on" hidden>Turn on for this device</button>
+      <button type="button" class="btn ghost small" data-push="test" hidden>Send a test</button><button type="button" class="btn ghost small" data-push="off" hidden>Turn off on this device</button></div>
+    <p class="flabel">Notify me about</p><div class="checks">${pushPrefs(n, kinds)}</div></div>`;
+}
+async function bindPushBox(el) {
+  const box = el.querySelector(".pushbox"); if (!box) return;
+  const st = box.querySelector("[data-push-state]"), b = k => box.querySelector(`[data-push="${k}"]`);
+  const show = async () => {
+    const sub = await pushSub(), on = !!sub && Notification.permission === "granted";
+    st.textContent = !pushSupported() ? (isIos() && !isStandalone() ? "On iPhone and iPad, add the app to your Home Screen first (Share › Add to Home Screen), then open it from there." : "This browser can't show notifications.")
+      : on ? "✓ On for this device." : Notification.permission === "denied" ? "Blocked for this app. Allow notifications in your browser or phone settings." : "Off for this device.";
+    b("on").hidden = on || !pushSupported(); b("test").hidden = !on; b("off").hidden = !on;
+  };
+  box.addEventListener("click", guard(async e => {
+    const x = e.target.closest("[data-push]"); if (!x) return;
+    if (x.dataset.push === "on") { await pushEnable(); toast("Notifications are on for this device"); pushFn({ action: "test" }); }
+    if (x.dataset.push === "off") { await pushDisable(); toast("Notifications are off for this device"); }
+    if (x.dataset.push === "test") { const r = await pushFn({ action: "test" }); toast(r.error || (r.sent ? "Test sent. It should pop up in a moment." : r.note || "Nothing was sent. Try turning it off and on again."), !!r.error || !r.sent); }
+    await show();
+  }));
+  await show();
+}
+// Fire-and-forget pushes after something happens in the app.
+const pushParents = (ids, kind, title, body, url = "#/p/home") => pushFn({ action: "send", kind, title, body, url, ...(ids ? { student_ids: ids } : {}) });
+const pushStaff = (schoolId, kind, title, body, url) => pushFn({ action: "send_staff", school_id: schoolId, kind, title, body, url });
+
+// Settings helper (for the person who runs KyuConnect): make the VAPID key pair once, in the browser.
+async function viewPushKeys() {
+  root.innerHTML = `<div class="auth"><h1>Phone notification keys</h1><p class="muted">Make these once, for the whole app (not per dojo).</p><div id="pk"><p class="muted">Making keys…</p></div></div>`;
+  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey)), jwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
+  const pub = btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  document.getElementById("pk").innerHTML = `<p>In Supabase: <b>Edge Functions › Secrets</b>, add these two. Keep the private key secret: don't put it in config.js, GitHub or email.</p>
+    <label>VAPID_PUBLIC_KEY<input readonly value="${esc(pub)}"></label><button class="btn ghost small" data-copy="${esc(pub)}">Copy</button>
+    <label>VAPID_PRIVATE_KEY<input readonly value="${esc(jwk.d)}"></label><button class="btn ghost small" data-copy="${esc(jwk.d)}">Copy</button>
+    <p class="note">Only make them once. New keys switch off every phone that already turned notifications on.</p><p><a class="btn" href="#/home">Done</a></p>`;
+  root.onclick = e => { const c = e.target.closest("[data-copy]"); if (c) copy(c.dataset.copy); };
+}
+
+// ---------- online payments (Stripe Connect) ----------
+async function payFn(body) {
+  const { data, error } = await sb.functions.invoke("pay", { body: { return_url: appUrl() + location.hash, ...body } });
+  if (error) { let msg; try { msg = (await error.context.json()).error; } catch { msg = error.message; } throw new Error(msg || "Online payments aren't switched on yet"); }
+  return data;
+}
+async function bindPayOnline(box) {
+  if (!box) return;
+  const sc = ctx.school;
+  box.innerHTML = `<p class="muted">Checking your Stripe account…</p>`;
+  let st;
+  try { st = await payFn({ action: "status" }); } catch (e) { box.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  if (typeof st.ready === "boolean") ctx.school.stripe_ready = st.ready;
+  const [fa, sa] = await Promise.all([sb.from("families").select("id", { count: "exact", head: true }).eq("autopay_on", true), sb.from("students").select("id", { count: "exact", head: true }).eq("autopay_on", true)]);
+  const autos = (fa.count || 0) + (sa.count || 0);
+  box.innerHTML = `${desc("Parents pay invoices by card or direct debit from the members page, and can turn on autopay so invoices are paid on their due date. The money goes straight to your own Stripe account.")}
+    ${!st.connected ? `<div class="actions"><button type="button" class="btn" data-pay="connect">Connect with Stripe</button></div>
+        <p class="note">Takes about 10 minutes: your business details, ABN and the bank account for payouts. Stripe's fees come out of each payment.</p>`
+      : !st.ready ? `<p class="tag warn">Not finished</p><p class="note">Stripe needs a few more details${st.due ? ` (${st.due} item${st.due > 1 ? "s" : ""})` : ""} before you can take payments.</p>
+        <div class="actions"><button type="button" class="btn" data-pay="connect">Finish setting up</button></div>`
+      : `<p><span class="tag ok">✓ Connected</span>${st.payouts ? "" : ` <span class="tag warn">Payouts not set up yet</span>`}</p>
+        <label class="inline-check"><input type="checkbox" data-pay-on ${sc.online_pay ? "checked" : ""}>Show "Pay now" and autopay to parents</label>
+        <p class="stat"><b>${autos}</b> ${autos === 1 ? "family has" : "families have"} autopay on.</p>
+        <div class="actions"><button type="button" class="btn ghost small" data-pay="dashboard">Open Stripe (payouts and refunds)</button></div>`}
+    <p class="note">Paid online invoices are marked paid by themselves. Autopay charges each invoice once, on its due date (or the next morning if the invoice is made late). If a payment fails, the invoice shows the reason and stays unpaid.</p>`;
+  box.onclick = guard(async e => {
+    const b = e.target.closest("[data-pay]"); if (!b) return;
+    const r = await payFn({ action: b.dataset.pay });
+    if (r.url) { if (b.dataset.pay === "dashboard") window.open(r.url, "_blank", "noopener"); else location.href = r.url; }
+  });
+  box.onchange = guard(async e => {
+    if (!e.target.matches("[data-pay-on]")) return;
+    await q(sb.from("schools").update({ online_pay: e.target.checked }).eq("id", sc.id));
+    ctx.school.online_pay = e.target.checked; toast(e.target.checked ? "Parents can now pay online" : "Online payments are hidden from parents");
+  });
+}
+// Members page › Me › Payments: pay now, and autopay.
+function payOnlineHtml(data, kids, unpaid) {
+  const ready = new Set(kids.filter(k => k.school?.pay_ready).map(k => k.school.id));
+  if (!ready.size) return "";
+  const payers = [...new Map(kids.filter(k => ready.has(k.school.id)).map(k => [k.family_id || k.id, k])).values()];
+  return `${unpaid.filter(i => ready.has(i.school_id)).map(i => `<p><button type="button" class="btn small" data-paynow="${i.id}">💳 Pay ${money(i.amount)} now: ${invNo(i)}</button></p>`).join("")}
+    <h3>Automatic payments</h3>${payers.map(k => { const who = k.family_id ? "your family" : k.first_name;
+      return k.autopay_on ? `<p>✓ Automatic payments are on for ${esc(who)}${k.pay_method_label ? ` (${esc(k.pay_method_label)})` : ""}. Invoices are paid on their due date.
+          <button type="button" class="linkbtn" data-autooff="${k.family_id || ""}|${k.family_id ? "" : k.id}">Turn off</button></p>`
+        : `<p><button type="button" class="btn ghost small" data-autoon="${k.family_id || ""}|${k.family_id ? "" : k.id}">Set up automatic payments${payers.length > 1 ? ` for ${esc(who)}` : ""}</button></p>`; }).join("")}
+    <p class="note">Card or bank account (direct debit). Payments are handled securely by Stripe; the dojo never sees your card number.</p>`;
+}
+function bindPayOnline2(main, refresh) {
+  main.addEventListener("click", guard(async e => {
+    const p = e.target.closest("[data-paynow]"), on = e.target.closest("[data-autoon]"), off = e.target.closest("[data-autooff]");
+    if (p) {
+      const save = confirm("Save this card or bank account for automatic payments? Future invoices will then be paid on their due date.\n\nOK = pay and turn on automatic payments\nCancel = just pay this one");
+      const r = await payFn({ action: "checkout", invoice_id: p.dataset.paynow, save, return_url: appUrl() + "#/p/me" });
+      if (r.url) location.href = r.url;
+    }
+    if (on) { const [fam, stu] = on.dataset.autoon.split("|"); const r = await payFn({ action: "autopay", family_id: fam || null, student_id: stu || null, return_url: appUrl() + "#/p/me" }); if (r.url) location.href = r.url; }
+    if (off) {
+      if (!confirm("Turn off automatic payments? You'll need to pay each invoice yourself.")) return;
+      const [fam, stu] = off.dataset.autooff.split("|"); await q(sb.rpc("guardian_autopay_off", { p_family: fam || null, p_student: stu || null }));
+      toast("Automatic payments are off"); refresh("me");
+    }
+  }));
+}
+
+// ---------- timetable with cancellations, bookings and locations ----------
+function timetableHtml(classes, weekStart, { editable = false, cancels = [], counts = [], mine = [], kids = [], locs = [], bookable = false } = {}) {
+  const today = todayIso(), L = new Map(locs.map(l => [l.id, l.name]));
+  const cnt = (c, d) => counts.find(x => x.class_id === c.id && x.class_date === d) || { booked: 0, waitlist: 0 };
+  return `<div class="tt">${[0, 1, 2, 3, 4, 5, 6].map(i => {
+    const d = addDays(weekStart, i), list = classes.filter(c => runsOn(c, d)).sort((a, b) => a.start_time.localeCompare(b.start_time));
+    return `<section class="tt-day ${d === today ? "today" : ""} ${list.length ? "" : "tt-empty"}"><h3>${esc(shortDay(d))}${d === today ? ' <span class="tag ok">Today</span>' : ""}</h3>
+      ${list.map(c => {
+        const x = cancels.find(y => y.class_id === c.id && y.class_date === d), n = cnt(c, d), full = c.capacity && n.booked >= c.capacity;
+        const spots = c.capacity ? `${n.booked}/${c.capacity} booked${n.waitlist ? ` · ${n.waitlist} waiting` : ""}` : n.booked ? `${n.booked} booked` : "";
+        const book = bookable && c.booking && !x && d >= today ? `<span class="tt-book">${kids.map(k => {
+          const m = mine.find(b => b.class_id === c.id && b.class_date === d && b.student_id === k.id);
+          return m ? `<span class="tt-mine">${m.status === "booked" ? "✓" : "⏳"} ${esc(k.first_name)} ${m.status === "booked" ? "booked" : `on the waitlist (#${m.position})`}
+              <button type="button" class="linkbtn" data-book="${c.id}|${d}|${k.id}|off">${m.status === "booked" ? "Cancel" : "Leave"}</button></span>`
+            : `<button type="button" class="btn small ${full ? "ghost" : ""}" data-book="${c.id}|${d}|${k.id}|on">${full ? "Join waitlist" : "Book"}${kids.length > 1 ? ": " + esc(k.first_name) : ""}</button>`; }).join("")}</span>` : "";
+        const tag = editable ? `button type="button" data-cls="${c.id}" data-date="${d}"` : "div";
+        return `<${tag} class="tt-cls ${classKind(c) !== "weekly" ? "special" : ""} ${x ? "cancelled" : ""}">
+          <span class="tt-time">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}</span><strong>${esc(c.name)}</strong>
+          ${x ? `<span class="tag warn">Cancelled</span>${x.reason ? `<span class="tt-sub">${esc(x.reason)}</span>` : ""}` : ""}
+          ${c.audience ? `<span class="tt-sub">${esc(c.audience)}</span>` : ""}${c.instructor ? `<span class="tt-sub">${esc(c.instructor)}</span>` : ""}
+          ${L.size > 1 && c.location_id ? `<span class="tt-sub">📍 ${esc(L.get(c.location_id) || "")}</span>` : ""}
+          ${!x && (c.booking || spots) ? `<span class="tt-sub">${c.booking ? "📌 " : "👥 "}${spots || "Booking needed"}</span>` : ""}
+          ${classKind(c) === "once" ? `<span class="tag new">One-off</span>` : classKind(c) === "times" ? `<span class="tag new">Week ${Math.round((new Date(d) - new Date(c.starts_on)) / 604800000) + 1} of ${c.repeats}</span>` : ""}
+          ${c.notes ? `<span class="tt-sub tt-note">${esc(c.notes)}</span>` : ""}${book}</${editable ? "button" : "div"}>`; }).join("") || `<p class="muted tt-none">No classes</p>`}</section>`; }).join("")}</div>`;
+}
+
+// Members page › Timetable: parents see the week, book a spot or join the waitlist.
+async function pTimetable(main) {
+  main.innerHTML = `<p class="muted">Loading…</p>`;
+  let list = [];
+  const load = async () => { const { data, error } = await sb.rpc("guardian_timetable"); list = error ? [] : (data || []); };
+  await load();
+  let ws = mondayOf(todayIso()), loc = "";
+  const draw = () => {
+    main.innerHTML = `<h1 class="ptitle">Timetable</h1>${weekNav(ws)}${list.map(s => { const locs = s.locations || [], cls = loc ? s.classes.filter(c => c.location_id === loc) : s.classes;
+      return `${list.length > 1 ? `<h2>${esc(s.school)}</h2>` : ""}${locSeg(locs, loc)}${s.classes.length ? timetableHtml(cls, ws, { cancels: s.cancellations || [], counts: s.counts || [], mine: s.mine || [], kids: s.kids || [], locs, bookable: true })
+        : `<p class="muted">The dojo hasn't added its classes yet.</p>`}`; }).join("") || `<p class="muted">No timetable yet.</p>`}
+      ${list.some(s => s.classes.some(c => c.booking)) ? `<p class="note">📌 These classes need booking. If one is full, join the waitlist: if a spot opens up you're booked in and we'll let you know.</p>` : ""}`;
+  };
+  main.onclick = guard(async e => {
+    const w = e.target.closest("[data-wk]"); if (w) { ws = w.dataset.wk === "0" ? mondayOf(todayIso()) : addDays(ws, Number(w.dataset.wk)); return draw(); }
+    const l = e.target.closest("[data-loc]"); if (l) { loc = l.dataset.loc; return draw(); }
+    const b = e.target.closest("[data-book]"); if (!b) return;
+    const [cid, d, sid, act] = b.dataset.book.split("|"), kid = list.flatMap(s => s.kids || []).find(k => k.id === sid);
+    if (act === "on") {
+      const r = await q(sb.rpc("guardian_book", { p_student: sid, p_class: cid, p_date: d }));
+      toast(r.status === "booked" ? `${kid?.first_name || "Your child"} is booked in` : `${kid?.first_name || "Your child"} is on the waitlist (number ${r.position}). We'll let you know if a spot opens.`);
+    } else {
+      if (!confirm("Cancel this booking?")) return;
+      const r = await q(sb.rpc("guardian_unbook", { p_student: sid, p_class: cid, p_date: d }));
+      if (r?.promoted) pushFn({ action: "promoted", class_id: cid, class_date: d, student_id: r.promoted });
+      toast("Booking cancelled");
+    }
+    await load(); draw();
+  });
+  draw();
+}
+
+// Training › a class on one date: bookings, cancel, who's teaching.
+async function classDateSheet(c, d, after) {
+  const [x, books, cover, studs] = await Promise.all([
+    q(sb.from("class_cancellations").select("*").eq("class_id", c.id).eq("class_date", d).maybeSingle()),
+    q(sb.from("class_bookings").select("*").eq("class_id", c.id).eq("class_date", d).neq("status", "cancelled").order("created_at")),
+    q(sb.from("class_covers").select("*").eq("class_id", c.id).eq("class_date", d).maybeSingle()),
+    studentsLite()]);
+  const S = new Map(studs.map(s => [s.id, s])), nm = id => S.get(id) ? fullName(S.get(id)) : "A student";
+  const booked = books.filter(b => b.status === "booked"), wait = books.filter(b => b.status === "waitlist"), past = d < todayIso();
+  const row = (b, pos) => `<div class="row brow"><span>${pos ? `<b>${pos}.</b> ` : ""}${esc(nm(b.student_id))}</span>${past ? "" : `<button type="button" class="linkbtn" data-unb="${b.student_id}">Remove</button>`}</div>`;
+  const wrap = panel(`${c.name} · ${shortDay(d)}`, `
+    <p class="muted" style="margin-top:0">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}${c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}</p>
+    ${x ? `<div class="card notice"><p><strong>Cancelled</strong>${x.reason ? ": " + esc(x.reason) : ""}</p>
+        <div class="actions"><button type="button" class="btn small" data-undo>Undo: the class is on</button><button type="button" class="btn ghost small" data-postx>📣 Post the cancellation</button></div></div>`
+      : `<div class="actions"><button type="button" class="btn ghost small" data-ci>✅ Check in</button>${past ? "" : `<button type="button" class="btn danger small" data-cancel>Cancel this class…</button>`}</div>`}
+    ${c.booking || books.length ? `<h3>Booked${c.capacity ? ` (${booked.length} of ${c.capacity})` : ` (${booked.length})`}</h3>
+      <div class="list">${booked.map(b => row(b)).join("") || `<p class="muted">Nobody yet.</p>`}</div>
+      ${wait.length ? `<p class="flabel">Waitlist</p><div class="list">${wait.map((b, i) => row(b, i + 1)).join("")}</div>` : ""}
+      ${x || past ? "" : `<form class="bar" data-addb style="margin-top:8px"><select name="s" aria-label="Student" style="margin-top:0"><option value="">Book a student in…</option>${studs.filter(s => !books.some(b => b.student_id === s.id)).map(s => opt(s.id, fullName(s))).join("")}</select><button class="btn small" type="submit">Book</button></form>`}` : ""}
+    ${kc14.ins.length ? `<h3>Who's teaching</h3><form class="bar" data-cover><select name="i" aria-label="Instructor" style="margin-top:0">${opt("", "Nobody set", "")}${kc14.ins.map(i => opt(i.id, i.name + (i.id === c.instructor_id ? " (usual)" : ""), cover?.instructor_id || c.instructor_id || "")).join("")}</select><button class="btn ghost small" type="submit">Save</button></form>
+      <p class="note">Change it when someone covers this class. Pay is added up under Reports › Instructor hours.</p>` : ""}
+    <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost small" data-edit>Edit class</button><button type="button" class="btn ghost small" data-post>📣 Post to socials</button><button type="button" class="btn ghost small" data-close>Close</button></div>`);
+  const again = () => { wrap.remove(); after?.(); classDateSheet(c, d, after); };
+  wrap.addEventListener("click", guard(async e => {
+    if (e.target.closest("[data-undo]")) { await q(sb.from("class_cancellations").delete().eq("id", x.id)); toast("The class is back on the timetable"); return again(); }
+    if (e.target.closest("[data-cancel]")) { wrap.remove(); return cancelClassSheet(c, d, () => { after?.(); classDateSheet(c, d, after); }); }
+    if (e.target.closest("[data-ci]")) { wrap.remove(); ci.classId = c.id; ci.date = d; ci.touched = true; location.hash = "#/checkin"; return; }
+    if (e.target.closest("[data-edit]")) { wrap.remove(); return classSheet(c, after); }
+    if (e.target.closest("[data-post]")) { wrap.remove(); return postClass(c); }
+    if (e.target.closest("[data-postx]")) { wrap.remove(); return socialSheet({ title: "Post the cancellation", file: c.name + " cancelled",
+      text: `⚠️ ${c.name} on ${new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })} is cancelled${x.reason ? ` (${x.reason})` : ""}. Sorry for the trouble, see you at the next class!`,
+      image: () => textCardImage(`${c.name}: cancelled`, [shortDay(d), x.reason || ""].filter(Boolean)) }); }
+    const u = e.target.closest("[data-unb]");
+    if (u) { if (!confirm(`Remove ${nm(u.dataset.unb)}'s booking?`)) return;
+      const r = await q(sb.rpc("staff_unbook", { p_student: u.dataset.unb, p_class: c.id, p_date: d }));
+      if (r?.promoted) { pushFn({ action: "promoted", class_id: c.id, class_date: d, student_id: r.promoted }); toast(`${nm(r.promoted)} moved up from the waitlist`); }
+      return again(); }
+  }));
+  wrap.querySelector("[data-addb]")?.addEventListener("submit", guard(async e => {
+    e.preventDefault(); const sid = e.target.s.value; if (!sid) return;
+    const r = await q(sb.rpc("staff_book", { p_student: sid, p_class: c.id, p_date: d }));
+    toast(r.status === "booked" ? `${nm(sid)} is booked in` : `The class is full: ${nm(sid)} is on the waitlist (#${r.position})`); again();
+  }));
+  wrap.querySelector("[data-cover]")?.addEventListener("submit", guard(async e => {
+    e.preventDefault(); const iid = e.target.i.value;
+    if (!iid || iid === c.instructor_id) await q(sb.from("class_covers").delete().eq("class_id", c.id).eq("class_date", d));
+    else await q(sb.from("class_covers").upsert({ class_id: c.id, class_date: d, instructor_id: iid }, { onConflict: "class_id,class_date" }));
+    toast("Saved"); again();
+  }));
+}
+// Cancel one date: marks the timetable and tells everyone affected.
+async function cancelClassSheet(c, d, after) {
+  const day = new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" });
+  const f = sheet(`Cancel ${c.name}`, `<p class="muted" style="margin-top:0">${esc(day)}, ${fmtTime(c.start_time)}</p>
+    <label>Reason (optional, shown to parents)<input name="reason" maxlength="300" placeholder="e.g. Hall unavailable, Sensei John Smith is away"></label>
+    <label class="inline-check"><input type="checkbox" name="tell" checked>Tell everyone affected (email and phone notification)</label>
+    <label>Message<textarea name="text" rows="6">Hi {first},\n\n${esc(c.name)} on ${esc(day)} at ${esc(fmtTime(c.start_time))} is cancelled. Sorry for the trouble – see you at the next class.\n\n${esc(ctx.school.name)}</textarea></label>
+    <p class="note">"Everyone affected" means anyone booked in, plus students who came to this class in the last 8 weeks.</p>`, async f => {
+    const reason = nullIfEmpty(f.reason.value.trim());
+    const { error } = await sb.from("class_cancellations").insert({ class_id: c.id, class_date: d, reason });
+    if (error && !/duplicate|unique/i.test(error.message)) throw new Error(error.message);
+    if (f.tell.checked) {
+      const [att, bk] = await Promise.all([
+        fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", c.id).gte("class_date", addDays(d, -56)).order("class_date")),
+        q(sb.from("class_bookings").select("student_id").eq("class_id", c.id).eq("class_date", d).neq("status", "cancelled"))]);
+      const ids = [...new Set([...att, ...bk].map(r => r.student_id))];
+      if (ids.length) {
+        const text = f.text.value.replace("is cancelled.", `is cancelled${reason ? ` (${reason})` : ""}.`);
+        reportSend(await sendMessage(ids, `${c.name} cancelled: ${shortDay(d)}`, text));
+        pushParents(ids, "cancel", `${c.name} is cancelled`, `${shortDay(d)}, ${fmtTime(c.start_time)}${reason ? ": " + reason : ""}`, "#/p/timetable");
+      } else toast("Class cancelled. Nobody to tell yet.");
+    } else toast("Class cancelled");
+    after?.();
+  }, "Cancel the class");
+  f.querySelector("[type=submit]").classList.add("danger");
+}
+
+// ---------- awards for kids: class milestones and weekly streaks ----------
+const STREAKS = [4, 8, 12, 26, 52];
+const awardOf = key => { const n = Number(key.slice(1));
+  return key[0] === "w" ? { key, icon: n >= 26 ? "🔥" : "📅", title: `${n} weeks in a row`, line: "for training every single week" }
+    : { key, icon: n >= 100 ? "🏆" : n >= 50 ? "🔥" : n >= 25 ? "⭐" : "🎯", title: `${n} classes`, line: "for turning up and training hard" }; };
+const awardsEarned = (total, streak) => [...MILESTONES.filter(m => m <= total).map(m => "c" + m), ...STREAKS.filter(w => w <= streak).map(w => "w" + w)].map(awardOf);
+function drawAward(cv, a) {
+  const W = 2000, H = 1414; cv.width = W; cv.height = H;
+  const g = cv.getContext("2d"), F = "Georgia, 'Times New Roman', serif";
+  g.fillStyle = "#fffdf7"; g.fillRect(0, 0, W, H);
+  g.strokeStyle = "#b08d3c"; g.lineWidth = 18; g.strokeRect(50, 50, W - 100, H - 100); g.lineWidth = 4; g.strokeRect(92, 92, W - 184, H - 184);
+  g.textAlign = "center";
+  const fit = (t, y, px, w = "", col = "#1d1d1f") => { if (!t) return; let s = px; do { g.font = `${w} ${s}px ${F}`; s -= 2; } while (g.measureText(t).width > W * 0.8 && s > 12); g.fillStyle = col; g.fillText(t, W / 2, y); };
+  fit(String(a.school || "").toUpperCase(), 230, 52, "600", "#6b6f76");
+  g.font = `200px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`; g.fillStyle = "#1d1d1f"; g.fillText(a.icon, W / 2, 500);
+  fit("Award of Achievement", 660, 96, "700");
+  fit("presented to", 750, 46, "italic", "#6b6f76");
+  fit(a.name, 890, 124, "700", "#b08d3c");
+  fit(a.title, 1020, 70, "600");
+  fit(a.line, 1100, 44, "", "#444");
+  fit(a.date, 1240, 40, "", "#6b6f76");
+}
+function printImage(src, landscape = true) {
+  document.querySelectorAll(".print-only").forEach(x => x.remove());
+  const d = document.createElement("div"); d.className = "print-only"; d.innerHTML = `<img src="${src}" alt="">`;
+  document.body.appendChild(d); document.body.classList.add("printing");
+  let st = document.getElementById("cert-page-style"); if (!st) { st = document.createElement("style"); st.id = "cert-page-style"; document.head.appendChild(st); }
+  st.textContent = `@page { size: A4 ${landscape ? "landscape" : "portrait"}; margin: 0 }`;
+  const done = () => { document.body.classList.remove("printing"); d.remove(); removeEventListener("afterprint", done); };
+  addEventListener("afterprint", done);
+  d.querySelector("img").onload = () => setTimeout(() => window.print(), 50);
+}
+// One award, on screen: download, print, post.
+function awardSheet(a, { post = false } = {}) {
+  const cv = document.createElement("canvas"); drawAward(cv, a);
+  const src = cv.toDataURL("image/png"), file = `${a.name} ${a.title}.png`.replace(/[^\w .-]+/g, "");
+  const wrap = panel(`${a.icon} ${a.title}`, `<img class="award-img" src="${src}" alt="Award for ${esc(a.name)}: ${esc(a.title)}">
+    <div class="actions" style="margin-top:12px"><a class="btn small" href="${src}" download="${esc(file)}">Download</a><button type="button" class="btn ghost small" data-print>Print</button>
+      ${post ? `<button type="button" class="btn ghost small" data-post>📣 Post to socials</button>` : ""}<button type="button" class="btn ghost small" data-close>Close</button></div>`);
+  wrap.querySelector("[data-print]").onclick = () => printImage(src);
+  wrap.querySelector("[data-post]")?.addEventListener("click", () => { wrap.remove(); socialSheet({ title: "Post this award", consent: true, file: file.replace(/\.png$/, ""),
+    text: `🎉 Huge congratulations to ${a.name.split(" ")[0]} on ${a.title} at ${a.school}! ${a.icon} Keep it up! 🥋`, image: () => new Promise(r => cv.toBlob(r, "image/png")) }); });
+}
+// A pop-up at check-in when someone reaches a milestone.
+function awardPop(s, n, { kiosk = false } = {}) {
+  const a = { ...awardOf("c" + n), name: fullName(s), school: ctx.school?.name || "", date: certDate(todayIso()) };
+  const wrap = panel("Milestone!", `<div class="award-pop"><p class="award-ico" aria-hidden="true">${a.icon}</p><p class="award-big">${esc(s.first_name)} just reached <b>${n} classes</b>!</p></div>
+    <div class="actions">${kiosk ? "" : `<button type="button" class="btn small" data-show>See the award</button>`}<button type="button" class="btn ghost small" data-close>${kiosk ? "Osu!" : "Close"}</button></div>`);
+  wrap.classList.add("award-wrap");
+  wrap.querySelector("[data-show]")?.addEventListener("click", () => { wrap.remove(); awardSheet(a, { post: true }); });
+  if (kiosk) setTimeout(() => wrap.remove(), 6000);
+}
+// Staff: a student's awards.
+async function awardsFor(sid) {
+  const [st, att] = await Promise.all([loadStats([sid]), fetchAll(() => sb.from("attendance").select("class_date").eq("student_id", sid).gte("class_date", addDays(todayIso(), -800)).order("class_date"))]);
+  return awardsEarned(st.get(sid)?.total_classes || 0, trainingStreak(att));
+}
+async function awardListSheet(s) {
+  const list = await awardsFor(s.id);
+  const wrap = panel(`${s.first_name}'s awards`, list.length ? `<div class="badges">${list.map(a => `<button type="button" class="badge" data-aw="${a.key}"><b aria-hidden="true">${a.icon}</b>${esc(a.title)}</button>`).join("")}</div>
+      <p class="note">Tap one to download, print or post it.</p><div class="actions"><button type="button" class="btn ghost small" data-close>Close</button></div>`
+    : `<p class="muted">No awards yet. The first comes at ${MILESTONES[0]} classes, or ${STREAKS[0]} weeks in a row.</p><div class="actions"><button type="button" class="btn ghost small" data-close>Close</button></div>`);
+  wrap.onclick = e => { const b = e.target.closest("[data-aw]"); if (!b) return; wrap.remove();
+    awardSheet({ ...awardOf(b.dataset.aw), name: fullName(s), school: ctx.school.name, date: certDate(todayIso()) }, { post: true }); };
+}
+
+// ---------- video homework ----------
+function homeworkCard(k, files, comments, nb, isStaff) {
+  const mine = files.filter(f => f.kind === "student" && f.student_id === k.id && f.category === "Homework");
+  const thread = f => comments.filter(c => c.file_id === f.id).map(c => `<div class="hw-c ${c.from_staff ? "staff" : ""}"><b>${esc(c.author_name || (c.from_staff ? "Instructor" : "Parent"))}</b> ${esc(c.body)}<small>${fmtDate(String(c.created_at).slice(0, 10))}</small></div>`).join("");
+  return `<section class="card" id="homework"><h2>Video homework</h2>
+    <p class="note" style="margin-top:0">Film ${esc(k.first_name)} practising${nb ? ` for ${esc(nb)}` : ""} and send it in. An instructor will watch it and leave a comment.</p>
+    ${mine.map(f => `<div class="hw">${fileRow(f)}<p class="hw-st">${f.reviewed_at ? `<span class="tag ok">✓ Checked${f.reviewed_by ? " by " + esc(f.reviewed_by) : ""}</span>` : `<span class="tag">Waiting for an instructor</span>`}</p>
+      ${thread(f)}${isStaff ? "" : `<form class="bar hw-reply" data-hwreply="${f.id}"><input name="body" maxlength="2000" placeholder="Reply…" aria-label="Reply" style="margin-top:0"><button class="btn ghost small" type="submit">Send</button></form>`}</div>`).join("") || `<p class="muted">Nothing sent yet.</p>`}
+    ${isStaff ? "" : `<form id="up-hw" style="margin-top:12px"><label>What is it?<input name="title" maxlength="150" placeholder="e.g. Pinan Nidan kata"></label>
+      <label>Video (up to 200 MB, about 3 minutes)<input type="file" name="file" required accept="video/*"></label><button class="btn small" type="submit">Send to the dojo</button></form>`}</section>`;
+}
+function bindHomework(main, k, nb, refresh) {
+  const up = main.querySelector("#up-hw");
+  if (up) up.onsubmit = guard(async e => {
+    e.preventDefault(); const file = up.file.files[0]; if (!file) return;
+    if (!/^video\//.test(file.type)) return toast("Please choose a video", true);
+    if (file.size > 209715200) return toast("That video is too big (200 MB at most). Try a shorter clip.", true);
+    const btn = up.querySelector("button"); btn.disabled = true; btn.textContent = "Uploading… keep this page open";
+    let r = null;
+    try {
+      r = await q(sb.rpc("guardian_add_file", { p: { student_id: k.id, name: file.name, title: up.title.value.trim() || "Homework video", mime: file.type, size: file.size, homework: true, belt: nb || null } }));
+      await putFile(r.id, file);
+      pushStaff(k.school.id, "homework", "New homework video", `${k.first_name}: ${up.title.value.trim() || "Homework video"}`, "#/homework");
+      toast("Sent! You'll see the instructor's comments here."); pState.files = null; refresh("progress");
+    } catch (err) { if (r?.id) filesFn({ action: "delete", file_id: r.id }); toast(err.message, true); btn.disabled = false; btn.textContent = "Send to the dojo"; }
+  });
+  main.querySelectorAll("[data-hwreply]").forEach(f => f.onsubmit = guard(async e => {
+    e.preventDefault(); const body = f.body.value.trim(); if (!body) return;
+    await q(sb.rpc("guardian_comment", { p_file: f.dataset.hwreply, p_body: body }));
+    pushStaff(k.school.id, "homework", `Reply from ${k.first_name}'s family`, body.slice(0, 120), "#/homework");
+    toast("Sent"); refresh("progress");
+  }));
+}
+// Training › Homework (staff): watch, comment, mark as checked.
+async function viewHomework() {
+  const v = loading();
+  const [files, studs, me] = await Promise.all([
+    q(sb.from("files").select("*").eq("kind", "student").eq("category", "Homework").order("created_at", { ascending: false }).limit(300)),
+    studentsLite(true), staffName()]);
+  const list = files.filter(f => !f.path || f.uploaded);
+  const comments = list.length ? await q(sb.from("file_comments").select("*").in("file_id", list.map(f => f.id)).order("created_at")) : [];
+  const S = new Map(studs.map(s => [s.id, s]));
+  let show = "todo";
+  const draw = () => {
+    const rows = list.filter(f => show === "all" || (show === "todo" ? !f.reviewed_at : !!f.reviewed_at));
+    v.innerHTML = `${trainNav("homework")}${desc("Videos parents send from their members page (Progress › Video homework). Watch, leave a comment, and mark them as checked.")}
+      <div class="seg" role="group" aria-label="Show">${[["todo", `To check (${list.filter(f => !f.reviewed_at).length})`], ["done", "Checked"], ["all", "All"]].map(([k, l]) => `<button type="button" data-show="${k}" class="${show === k ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div class="hw-list">${rows.map(f => { const s = S.get(f.student_id);
+        return `<section class="card hw"><h3>${esc(s ? fullName(s) : "Student")} <span class="muted">· ${esc(f.title)}</span></h3>
+          <p class="note" style="margin-top:0">${fmtDate(String(f.created_at).slice(0, 10))}${f.belt ? ` · for ${esc(f.belt)}` : ""}</p>
+          <div class="actions"><button type="button" class="btn small" data-watch="${f.id}">▶ Watch</button>
+            ${f.reviewed_at ? `<span class="tag ok">✓ Checked${f.reviewed_by ? " by " + esc(f.reviewed_by) : ""}</span><button type="button" class="linkbtn" data-unrev="${f.id}">Undo</button>` : `<button type="button" class="btn ghost small" data-rev="${f.id}">Mark as checked</button>`}</div>
+          ${comments.filter(c => c.file_id === f.id).map(c => `<div class="hw-c ${c.from_staff ? "staff" : ""}"><b>${esc(c.author_name || "")}</b> ${esc(c.body)}<small>${fmtDate(String(c.created_at).slice(0, 10))}</small></div>`).join("")}
+          <form class="bar" data-hwc="${f.id}"><input name="body" maxlength="2000" placeholder="Comment for the family, e.g. Great stances! Watch your guard hand." aria-label="Comment" style="margin-top:0"><button class="btn small" type="submit">Send</button></form></section>`; }).join("")
+        || `<p class="muted">${show === "todo" ? "All caught up. Nothing to check." : "No videos yet."}</p>`}</div>`;
+  };
+  v.onclick = guard(async e => {
+    const sh = e.target.closest("[data-show]"); if (sh) { show = sh.dataset.show; return draw(); }
+    const w = e.target.closest("[data-watch]"); if (w) return openFile(list.find(f => f.id === w.dataset.watch));
+    const r = e.target.closest("[data-rev]"), u = e.target.closest("[data-unrev]");
+    if (r || u) { const f = list.find(x => x.id === (r || u).dataset[r ? "rev" : "unrev"]);
+      const patch = r ? { reviewed_at: new Date().toISOString(), reviewed_by: me } : { reviewed_at: null, reviewed_by: null };
+      await q(sb.from("files").update(patch).eq("id", f.id)); Object.assign(f, patch);
+      if (r) pushParents([f.student_id], "homework", "Homework checked ✓", `${f.title} was checked by ${me}`, "#/p/progress");
+      draw(); }
+  });
+  v.addEventListener("submit", guard(async e => {
+    const fm = e.target.closest("[data-hwc]"); if (!fm) return; e.preventDefault();
+    const body = fm.body.value.trim(); if (!body) return;
+    const f = list.find(x => x.id === fm.dataset.hwc);
+    const row = await q(sb.from("file_comments").insert({ school_id: ctx.school.id, file_id: f.id, body, from_staff: true, author_name: me }).select("*").single());
+    comments.push(row);
+    pushParents([f.student_id], "homework", `${me} commented on ${f.title}`, body.slice(0, 120), "#/p/progress");
+    toast("Comment sent"); draw();
+  }));
+  draw();
+}
+
+// ---------- dojo shop ----------
+async function viewShop() {
+  const v = loading();
+  const items = await q(sb.from("products").select("*").eq("active", true).order("name"));
+  const stockText = p => !p.track_stock ? "" : p.sizes.length ? p.sizes.map(s => `${s}: ${(p.stock || {})[s] ?? 0}`).join(" · ") : `${(p.stock || {})[""] ?? 0} in stock`;
+  const low = p => p.track_stock && (p.sizes.length ? p.sizes : [""]).some(s => Number((p.stock || {})[s] ?? 0) <= 1);
+  v.innerHTML = `<a class="link" href="#/payments" style="margin-top:0">‹ Payments</a><h2>Shop</h2>
+    ${desc("Uniforms, gear and merchandise. Selling an item adds it to the student's (or family's) invoices, and takes it off your stock.")}
+    <div class="actions" style="margin-bottom:12px"><button type="button" class="btn" id="sh-add">+ Add an item</button>${items.length ? `<button type="button" class="btn ghost" id="sh-sell">Sell an item</button>` : ""}</div>
+    <div class="list">${items.map(p => `<div class="row shop-row"><span><strong>${esc(p.name)}</strong> <b>${money(p.price)}</b>${low(p) ? ` <span class="tag warn">Low stock</span>` : ""}
+        <span class="sub">${p.sizes.length ? "Sizes " + esc(p.sizes.join(", ")) : "One size"}${p.track_stock ? " · " + esc(stockText(p)) : ""}</span></span>
+        <span class="actions" style="margin:0"><button type="button" class="btn small" data-sell="${p.id}">Sell</button><button type="button" class="btn ghost small" data-edit="${p.id}">Edit</button></span></div>`).join("")
+      || `<p class="muted">Nothing yet. Add your first item, e.g. a gi or a club T-shirt.</p>`}</div>`;
+  v.onclick = e => {
+    if (e.target.closest("#sh-add")) return productSheet(null);
+    if (e.target.closest("#sh-sell")) return sellSheet(items);
+    const s = e.target.closest("[data-sell]"); if (s) return sellSheet(items, { product: s.dataset.sell });
+    const ed = e.target.closest("[data-edit]"); if (ed) return productSheet(items.find(p => p.id === ed.dataset.edit));
+  };
+}
+function productSheet(p) {
+  const isNew = !p;
+  p = p || { name: "", price: "", sizes: [], stock: {}, track_stock: false };
+  const f = sheet(isNew ? "Add an item" : `Edit ${p.name}`, `<label>Name<input name="name" required maxlength="80" value="${esc(p.name)}" placeholder="e.g. Kids gi"></label>
+    <label>Price<input name="price" type="number" min="0" step="0.01" required value="${esc(p.price)}"></label>
+    <label>Sizes (optional, separated by commas)<input name="sizes" maxlength="300" value="${esc((p.sizes || []).join(", "))}" placeholder="e.g. 000, 00, 0, 1, 2, 3, 4"></label>
+    <label class="inline-check"><input type="checkbox" name="track" ${p.track_stock ? "checked" : ""}>Keep count of stock</label>
+    <div class="stock-box"></div>
+    ${isNew ? "" : `<div class="actions"><button type="button" class="btn danger small" data-rm>Remove item</button></div>`}`, async f => {
+    const sizes = f.sizes.value.split(",").map(s => s.trim()).filter(Boolean).slice(0, 30);
+    const stock = Object.fromEntries((sizes.length ? sizes : [""]).map(s => [s, Math.max(0, Number(f.querySelector(`[data-stock="${CSS.escape(s)}"]`)?.value) || 0)]));
+    const rec = { name: f.name.value.trim(), price: Number(f.price.value), sizes, track_stock: f.track.checked, stock };
+    if (isNew) await q(sb.from("products").insert(rec)); else await q(sb.from("products").update(rec).eq("id", p.id));
+    toast(isNew ? "Item added" : "Item saved"); route();
+  }, isNew ? "Add item" : "Save");
+  const box = f.querySelector(".stock-box");
+  const drawStock = () => {
+    const sizes = f.sizes.value.split(",").map(s => s.trim()).filter(Boolean);
+    const cur = Object.fromEntries([...box.querySelectorAll("[data-stock]")].map(i => [i.dataset.stock, i.value]));
+    box.hidden = !f.track.checked;
+    box.innerHTML = `<p class="flabel">How many in stock</p><div class="stock-grid">${(sizes.length ? sizes : [""]).map(s => `<label>${s ? esc(s) : "In stock"}<input type="number" min="0" data-stock="${esc(s)}" value="${esc(cur[s] ?? (p.stock || {})[s] ?? 0)}"></label>`).join("")}</div>`;
+  };
+  f.sizes.addEventListener("input", drawStock); f.track.addEventListener("change", drawStock); drawStock();
+  f.querySelector("[data-rm]")?.addEventListener("click", guard(async () => {
+    if (!confirm("Remove this item from the shop? Invoices already made are kept.")) return;
+    await q(sb.from("products").update({ active: false }).eq("id", p.id)); f.closest(".sheet-wrap").remove(); toast("Item removed"); route();
+  }));
+}
+async function sellSheet(items, { product = "", student = "" } = {}) {
+  if (!items) items = await q(sb.from("products").select("*").eq("active", true).order("name"));
+  if (!items.length) { toast("Add items to your shop first (Payments › Shop)", true); location.hash = "#/shop"; return; }
+  const studs = await studentsLite();
+  const f = sheet("Sell an item", `<label>Item<select name="p">${items.map(p => opt(p.id, `${p.name} (${money(p.price)})`, product || items[0].id)).join("")}</select></label>
+    <div class="grid2"><label class="sz">Size<select name="size"></select></label><label>How many<input type="number" name="qty" min="1" max="50" value="1"></label></div>
+    <label>Student<select name="s" required>${studs.map(s => opt(s.id, fullName(s), student)).join("")}</select></label>
+    <label>Due<input type="date" name="due" value="${addDays(todayIso(), 7)}"></label>
+    <label class="inline-check"><input type="checkbox" name="email" checked>Email the invoice now</label>
+    <p class="note" data-total></p>`, async f => {
+    const p = items.find(x => x.id === f.p.value), s = studs.find(x => x.id === f.s.value);
+    const id = await q(sb.rpc("sell_product", { p_product: p.id, p_size: f.size.value || null, p_qty: Number(f.qty.value) || 1, p_student: s.id, p_family: s.family_id || null, p_due: f.due.value || null }));
+    if (f.email.checked) reportSend(await emailInvoices([id])); else toast("Sold. The invoice is under Payments.");
+    if (location.hash.startsWith("#/shop")) route();
+  }, "Sell");
+  const sync = () => { const p = items.find(x => x.id === f.p.value);
+    f.querySelector(".sz").hidden = !p.sizes.length;
+    f.size.innerHTML = p.sizes.map(s => opt(s, p.track_stock ? `${s} (${(p.stock || {})[s] ?? 0} left)` : s, f.size.value)).join("");
+    f.querySelector("[data-total]").textContent = `Total ${money(p.price * (Number(f.qty.value) || 1))}`; };
+  f.p.onchange = sync; f.qty.oninput = sync; sync();
+}
+
+// ---------- settings: locations, instructors, trial follow-ups, online payments ----------
+const TRIAL_TEXT1 = "Hi {first},\n\nThanks for coming to try a class at {school}! We hope {who} enjoyed it.\n\nIf you have any questions about classes, times or prices, just reply to this email.\n\n{school}";
+const TRIAL_TEXT2 = "Hi {first},\n\nWe'd love to have {who} keep training with us at {school}. You can join online in a couple of minutes:\n{signup}\n\nAny questions, just reply to this email.\n\n{school}";
+function settings14(grp, sub, school) {
+  const t = school.trial_followup || {};
+  return [
+    grp("payonline", "💳", "Online payments", "Parents pay by card or direct debit, and autopay", `<div id="payonline-box"><p class="muted">Loading…</p></div>`),
+    grp("trials", "📨", "Free trial follow-ups", "Automatic emails after someone tries a class", sub("f-trials", "", `
+      ${desc("The day after a free trial, we email a thank-you. A few days later, a \"ready to join?\" email with your sign-up link. Both stop once you mark the enquiry Joined or Lost.")}
+      <label class="inline-check"><input type="checkbox" name="on" ${t.on ? "checked" : ""}>Send follow-up emails after free trials</label>
+      <label>Days between the two emails<input type="number" name="days" min="1" max="30" value="${esc(t.days ?? 3)}"></label>
+      <label>First email: subject<input name="subject1" maxlength="150" value="${esc(t.subject1 || "")}" placeholder="Thanks for trying {school}!"></label>
+      <label>First email<textarea name="text1" rows="6" placeholder="${esc(TRIAL_TEXT1)}">${esc(t.text1 || "")}</textarea></label>
+      <label>Second email: subject<input name="subject2" maxlength="150" value="${esc(t.subject2 || "")}" placeholder="Ready to join {school}?"></label>
+      <label>Second email<textarea name="text2" rows="6" placeholder="${esc(TRIAL_TEXT2)}">${esc(t.text2 || "")}</textarea></label>
+      <p class="note">Leave a box empty to use the wording shown in grey. You can use {first} (their first name), {who} (the child's name, or "you"), {school} and {signup} (your sign-up link).</p>`)),
+    grp("locations", "📍", "Locations", "More than one hall or dojo", `<div id="loc-box"><p class="muted">Loading…</p></div>`),
+    grp("instructors", "🧑‍🏫", "Instructors and pay", "Who teaches each class, and their rate", `<div id="ins-box"><p class="muted">Loading…</p></div>`)];
+}
+async function bindSettings14({ track, schoolSave }) {
+  track(document.getElementById("f-trials"), "Free trial follow-ups", schoolSave(f => ({ trial_followup: { on: f.on.checked, days: Math.max(1, Math.min(30, Number(f.days.value) || 3)),
+    subject1: f.subject1.value.trim(), text1: f.text1.value.trim(), subject2: f.subject2.value.trim(), text2: f.text2.value.trim() } })));
+  const pg = document.getElementById("set-payonline");
+  if (pg) { const go = () => bindPayOnline(document.getElementById("payonline-box")); if (pg.open) go(); else pg.addEventListener("toggle", () => { if (pg.open) go(); }, { once: true }); }
+  await loadClassExtras();
+  // A simple list editor for locations and instructors.
+  const editor = (boxId, table, intro, fields, label) => {
+    const box = document.getElementById(boxId); if (!box) return;
+    const draw = () => {
+      const rows = table === "locations" ? kc14.locs : kc14.ins;
+      box.innerHTML = `${desc(intro)}<div class="list">${rows.map(r => `<form class="ed-row" data-id="${r.id}">${fields(r)}<span class="actions" style="margin:0"><button class="btn ghost small" type="submit">Save</button><button type="button" class="btn ghost small" data-rm>Remove</button></span></form>`).join("")
+        || `<p class="muted">None yet.</p>`}</div>${table === "locations" && locUse?.location_limit && rows.length >= locUse.location_limit
+          ? `<p class="note">Your ${esc(planOf(locUse.plan)?.name || "")} plan covers ${locUse.location_limit} location${locUse.location_limit === 1 ? "" : "s"}. <a href="#/settings/subscription">See plans</a> to add more.</p>`
+          : `<form class="ed-row" data-new>${fields({})}<button class="btn small" type="submit">${label}</button></form>`}`;
+    };
+    const rec = f => table === "locations" ? { name: f.name.value.trim(), address: nullIfEmpty(f.address.value.trim()) }
+      : { name: f.name.value.trim(), rate: f.rate.value === "" ? null : Number(f.rate.value), rate_type: f.rate_type.value };
+    box.addEventListener("submit", guard(async e => {
+      e.preventDefault(); const f = e.target; if (!f.reportValidity()) return;
+      if (f.dataset.new !== undefined) await q(sb.from(table).insert(rec(f))); else await q(sb.from(table).update(rec(f)).eq("id", f.dataset.id));
+      toast("Saved"); await loadClassExtras(); draw();
+    }));
+    box.addEventListener("click", guard(async e => {
+      const rm = e.target.closest("[data-rm]"); if (!rm) return;
+      if (!confirm("Remove this? Classes using it keep working.")) return;
+      await q(sb.from(table).update({ active: false }).eq("id", rm.closest("[data-id]").dataset.id)); await loadClassExtras(); draw();
+    }));
+    draw();
+  };
+  const locUse = await loadUsage();
+  editor("loc-box", "locations", "Teach in more than one place? Add each one, then choose the location on each class. Parents can filter the timetable by location.",
+    r => `<input name="name" required maxlength="80" value="${esc(r.name || "")}" placeholder="e.g. Coffs Harbour PCYC" aria-label="Location name"><input name="address" maxlength="200" value="${esc(r.address || "")}" placeholder="Address (optional)" aria-label="Address">`, "Add location");
+  editor("ins-box", "instructors", "Add your instructors and what you pay them, then choose who teaches each class (Training › Classes). Change it for one date when someone covers. Reports › Instructor hours adds it all up.",
+    r => `<input name="name" required maxlength="80" value="${esc(r.name || "")}" placeholder="e.g. Sensei John Smith" aria-label="Instructor name"><input name="rate" type="number" min="0" step="0.01" value="${esc(r.rate ?? "")}" placeholder="Rate $ (optional)" aria-label="Rate">
+      <select name="rate_type" aria-label="Paid">${opt("class", "per class", r.rate_type || "class")}${opt("hour", "per hour", r.rate_type)}</select>`, "Add instructor");
+}
+
+// ---------- reports: instructor hours, trial conversion ----------
+async function instructorHoursCard(box) {
+  if (!box) return;
+  const m0 = todayIso().slice(0, 8) + "01";
+  box.innerHTML = `<h2>Instructor hours and pay</h2>${desc("Worked out from the classes that had attendance, and who taught them (including covers).")}
+    <form class="grid2" id="ih-f"><label>From<input type="date" name="from" value="${m0}"></label><label>To<input type="date" name="to" value="${todayIso()}"></label></form>
+    <div class="actions"><button type="button" class="btn small" id="ih-go">Show</button><button type="button" class="btn ghost small" id="ih-csv">Download spreadsheet</button></div><div id="ih-out"></div>`;
+  const f = box.querySelector("#ih-f"); let rows = [];
+  const run = guard(async () => {
+    rows = await q(sb.rpc("instructor_report", { p_from: f.from.value, p_to: f.to.value }));
+    box.querySelector("#ih-out").innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>Instructor</th><th>Classes</th><th>Hours</th><th>Pay</th></tr></thead><tbody>${rows.map(r =>
+      `<tr><td>${esc(r.name)}${r.rate != null ? `<small class="muted"> ${money(r.rate)} per ${r.rate_type === "hour" ? "hour" : "class"}</small>` : ""}</td><td>${r.classes}</td><td>${fmtHours(r.minutes)}</td><td>${r.pay != null ? money(r.pay) : "–"}</td></tr>`).join("")}</tbody></table>
+      ${rows.some(r => !r.instructor_id) ? `<p class="note">"No instructor set": choose an instructor on those classes (Training › Classes).</p>` : ""}` : `<p class="muted">No classes with attendance in those dates.</p>`;
+  });
+  box.querySelector("#ih-go").onclick = run;
+  box.querySelector("#ih-csv").onclick = guard(async () => { if (!rows.length) await run();
+    download(`Instructor hours ${f.from.value} to ${f.to.value}.csv`, ["Instructor", "Date", "Class", "Minutes", "Cover", "Rate", "Paid per"],
+      rows.flatMap(r => (r.sessions || []).map(s => ({ Instructor: r.name, Date: s.date, Class: s.class, Minutes: s.minutes, Cover: s.cover ? "Yes" : "", Rate: r.rate ?? "", "Paid per": r.rate_type || "" })))); });
+  run();
+}
+function trialFunnelHtml(leads) {
+  const since = addDays(todayIso(), -365), L = leads.filter(l => String(l.created_at).slice(0, 10) >= since);
+  if (!L.length) return "";
+  const trialled = L.filter(l => ["trialled", "joined"].includes(l.status) || (l.trial_date && l.trial_date < todayIso() && l.status !== "new")).length;
+  const booked = L.filter(l => l.trial_date || ["booked", "trialled", "joined"].includes(l.status)).length, joined = L.filter(l => l.status === "joined");
+  const days = joined.filter(l => l.joined_at).map(l => (new Date(l.joined_at) - new Date(l.created_at)) / 864e5);
+  const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "–";
+  const steps = [["Enquiries", L.length], ["Trial booked", booked], ["Came to a trial", trialled], ["Joined", joined.length]];
+  const src = [...L.reduce((m, l) => { const k = l.source || "Not recorded", x = m.get(k) || { n: 0, j: 0 }; x.n++; if (l.status === "joined") x.j++; return m.set(k, x); }, new Map())].sort((a, b) => b[1].n - a[1].n);
+  return `<details class="card funnel"><summary><b>Trial to member</b> · last 12 months: ${pct(joined.length, L.length)} joined</summary>
+    <div class="fun">${steps.map(([l, n], i) => `<div class="fun-step"><span class="fun-bar" style="width:${Math.max(4, Math.round(n / L.length * 100))}%"></span><span>${esc(l)} <b>${n}</b>${i ? ` <small class="muted">${pct(n, steps[i - 1][1])} of the step before</small>` : ""}</span></div>`).join("")}</div>
+    ${days.length ? `<p class="stat">On average people join <b>${Math.round(days.reduce((a, b) => a + b, 0) / days.length)}</b> days after first getting in touch.</p>` : ""}
+    <p class="flabel">Where they came from</p>${src.map(([k, x]) => `<div class="hist"><span>${esc(k)}</span><span>${x.n} enquir${x.n === 1 ? "y" : "ies"} · ${x.j} joined (${pct(x.j, x.n)})</span></div>`).join("")}
+    <p class="note">${ctx.school.trial_followup?.on ? "✓ Follow-up emails are on." : `Turn on automatic follow-up emails in <a href="#/settings/trials">Settings › Free trial follow-ups</a>.`}</p></details>`;
+}
+
+// Buttons on the student page.
+document.addEventListener("click", e => {
+  const a = e.target.closest("[data-awards14]"), b = e.target.closest("[data-sell14]");
+  if (a) guard(async () => { const s = await q(sb.from("students").select("id,first_name,last_name").eq("id", a.dataset.awards14).maybeSingle()); if (s) await awardListSheet(s); })();
+  if (b) guard(() => sellSheet(null, { student: b.dataset.sell14 }))();
+});
 
 /* ---------- public pages (no login) ---------- */
 async function publicPage(schoolId, build) {

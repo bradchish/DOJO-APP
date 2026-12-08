@@ -5,10 +5,9 @@
 //
 // Secrets (Supabase > Edge Functions > Secrets):
 //   STRIPE_SECRET_KEY      your platform's Stripe key (sk_live_... / sk_test_...)
-//   STRIPE_PRICE_STARTER   monthly price of the Starter plan (price_...)
-//   STRIPE_PRICE_CLUB      monthly price of the Club plan
-//   STRIPE_PRICE_ACADEMY   monthly price of the Academy plan
-//   (STRIPE_PRICE_ID, the old single price, still works and counts as Academy: no limit)
+// Plans, limits and Stripe price IDs live in the database: Table Editor › subscription_plans.
+//   (The older secrets STRIPE_PRICE_STARTER / _CLUB / _ACADEMY still work for monthly prices if a plan's stripe_month is empty.)
+// Discount codes (e.g. FOUNDER) are made in Stripe › Product catalogue › Coupons. Codes only work on yearly plans.
 // SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are provided automatically.
 
 import Stripe from "npm:stripe@17.7.0";
@@ -22,14 +21,14 @@ const cors = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-// Plan -> Stripe price, and the student limit of each (null = no limit). Keep in step with upgrade.sql and app.js.
-const PRICES: Record<string, string | undefined> = {
+type Plan = { id: string; name: string; students: number | null; locations: number | null; price_month: string | null; price_year: string | null;
+  stripe_month: string | null; stripe_year: string | null; active: boolean };
+const ENV_MONTH: Record<string, string | undefined> = {
   starter: Deno.env.get("STRIPE_PRICE_STARTER"), club: Deno.env.get("STRIPE_PRICE_CLUB"), academy: Deno.env.get("STRIPE_PRICE_ACADEMY") || Deno.env.get("STRIPE_PRICE_ID"),
 };
-const LIMITS: Record<string, number | null> = { starter: 50, club: 150, academy: null };
-const NAMES: Record<string, string> = { starter: "Starter", club: "Club", academy: "Academy" };
-// What each plan should cost a month, in cents (keep in step with PLANS in app.js). Checked against Stripe so a wrong price ID can't charge the wrong amount.
-const CENTS: Record<string, number> = { starter: 2900, club: 4900, academy: 7900 };
+const priceOf = (p: Plan, interval: string) => (interval === "year" ? p.stripe_year : p.stripe_month || ENV_MONTH[p.id]) || null;
+// "$49" -> 4900, "$490.00" -> 49000
+const centsOf = (t: string | null) => { const m = String(t ?? "").replace(/,/g, "").match(/\d+(\.\d{1,2})?/); return m ? Math.round(Number(m[0]) * 100) : null; };
 
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
@@ -61,44 +60,73 @@ Deno.serve(async (req) => {
     const back = safeReturn(body.return_url);
     if (!back) return reply({ error: "Bad return address" }, 400);
 
-    // Is the chosen plan big enough for the dojo's active students?
-    const plan = String(body.plan || "");
+    const { data: plans, error: pErr } = await admin.from("subscription_plans").select("*").order("sort");
+    if (pErr) throw pErr;
+    const plan = String(body.plan || ""), interval = body.interval === "year" ? "year" : "month";
+    const P = (plans as Plan[]).find(x => x.id === plan);
+    const priceId = P ? priceOf(P, interval) : null;
+    const per = interval === "year" ? "a year" : "a month";
+    // Is the chosen plan set up properly, and big enough for the dojo?
     const fits = async () => {
-      if (!(plan in PRICES) || !PRICES[plan]) return "That plan isn't available yet. Please contact support.";
-      if (Object.entries(PRICES).some(([k, v]) => k !== plan && v && v === PRICES[plan]))
-        return `Two plans share the same Stripe price, so ${NAMES[plan]} can't be charged correctly yet. Please contact support.`;
-      const price = await stripe.prices.retrieve(PRICES[plan]!);
-      if (price.unit_amount !== CENTS[plan] || price.recurring?.interval !== "month")
-        return `The Stripe price for ${NAMES[plan]} is $${((price.unit_amount || 0) / 100).toFixed(2)}${price.recurring ? " a " + price.recurring.interval : ""}, but ${NAMES[plan]} should be $${(CENTS[plan] / 100).toFixed(2)} a month. Please contact support.`;
-      const { data: used, error } = await admin.rpc("kc_student_count", { p_school: school.id });
+      if (!P || !priceId) return interval === "year" ? "Yearly billing isn't available for that plan yet. Please choose monthly, or contact support." : "That plan isn't available yet. Please contact support.";
+      const others = (plans as Plan[]).flatMap(x => (["month", "year"] as const).map(i => ({ k: x.id + i, id: priceOf(x, i) }))).filter(x => x.id && x.k !== plan + interval);
+      if (others.some(x => x.id === priceId)) return `Two plans share the same Stripe price, so ${P.name} can't be charged correctly yet. Please contact support.`;
+      const price = await stripe.prices.retrieve(priceId);
+      const want = centsOf(interval === "year" ? P.price_year : P.price_month);
+      if (price.recurring?.interval !== interval || price.currency !== "aud" || (want !== null && price.unit_amount !== want))
+        return `The Stripe price for ${P.name} is $${((price.unit_amount || 0) / 100).toFixed(2)} ${String(price.currency).toUpperCase()}${price.recurring ? " a " + price.recurring.interval : ""}, but it should be ${interval === "year" ? P.price_year : P.price_month} AUD ${per}. Please contact support.`;
+      const [{ data: used, error }, { count: locs }] = await Promise.all([
+        admin.rpc("kc_student_count", { p_school: school.id }),
+        admin.from("locations").select("id", { count: "exact", head: true }).eq("school_id", school.id).eq("active", true)]);
       if (error) throw error;
-      const limit = LIMITS[plan];
-      return limit !== null && used > limit
-        ? `You have ${used} active students and ${NAMES[plan]} covers ${limit}. Choose a bigger plan, or archive students who have left first.` : null;
+      if (P.students !== null && used > P.students)
+        return `You have ${used} active students and ${P.name} covers ${P.students}. Choose a bigger plan, or archive students who have left first.`;
+      if (P.locations !== null && (locs ?? 0) > P.locations)
+        return `You have ${locs} locations and ${P.name} covers ${P.locations}. Choose a bigger plan, or remove a location in Settings › Locations first.`;
+      return null;
     };
 
     if (body.action === "change") {
       const problem = await fits(); if (problem) return reply({ error: problem }, 400);
       if (!school.stripe_subscription || !["active", "past_due"].includes(school.subscription_status))
         return reply({ error: "No active subscription to change. Choose a plan to subscribe." }, 400);
+      if (!P!.active && school.plan !== plan) return reply({ error: "That plan isn't offered any more." }, 400);
       const sub = await stripe.subscriptions.retrieve(school.stripe_subscription);
       const item = sub.items.data[0];
-      if (item.price.id !== PRICES[plan])
-        await stripe.subscriptions.update(sub.id, { items: [{ id: item.id, price: PRICES[plan] }], proration_behavior: "create_prorations", metadata: { school_id: school.id, plan } });
-      await admin.from("schools").update({ plan }).eq("id", school.id);
-      return reply({ ok: true, plan });
+      // deno-lint-ignore no-explicit-any
+      const discounted = ((sub as any).discounts?.length ?? 0) > 0 || !!(sub as any).discount;
+      // A founding-member discount is for yearly plans only: moving to monthly ends it for good.
+      if (discounted && interval === "month" && !body.drop_discount)
+        return reply({ error: "Your founding member price only applies to yearly plans.", needs_confirm: "drop_discount" }, 409);
+      if (item.price.id !== priceId)
+        await stripe.subscriptions.update(sub.id, { items: [{ id: item.id, price: priceId! }], proration_behavior: "create_prorations",
+          ...(discounted && interval === "month" ? { discounts: [] } : {}), metadata: { school_id: school.id, plan, interval } });
+      await admin.from("schools").update({ plan, billing_interval: interval, ...(discounted && interval === "month" ? { price_locked: false } : {}) }).eq("id", school.id);
+      return reply({ ok: true, plan, interval });
     }
 
     if (body.action === "checkout") {
       const problem = await fits(); if (problem) return reply({ error: problem }, 400);
+      if (!P!.active) return reply({ error: "That plan isn't offered any more." }, 400);
+      // Discount codes (like FOUNDER) only on yearly plans. A code typed in the app is checked here;
+      // otherwise yearly checkouts show Stripe's own "Add promotion code" box.
+      const code = String(body.code || "").trim();
+      let discounts: { promotion_code: string }[] | undefined;
+      if (code) {
+        if (interval !== "year") return reply({ error: "Discount codes only work on yearly plans. Switch to yearly to use it." }, 400);
+        const found = await stripe.promotionCodes.list({ code, active: true, limit: 1 });
+        const pc = found.data[0];
+        if (!pc) return reply({ error: `The code ${code.toUpperCase()} isn't valid, or has been used up.` }, 400);
+        discounts = [{ promotion_code: pc.id }];
+      }
       const session = await stripe.checkout.sessions.create({
         mode: "subscription",
-        line_items: [{ price: PRICES[plan]!, quantity: 1 }],
+        line_items: [{ price: priceId!, quantity: 1 }],
         client_reference_id: school.id,
-        metadata: { school_id: school.id, plan },
+        metadata: { school_id: school.id, plan, interval },
         ...(school.stripe_customer ? { customer: school.stripe_customer } : { customer_email: user.email }),
-        subscription_data: { metadata: { school_id: school.id, plan } },
-        allow_promotion_codes: true,
+        subscription_data: { metadata: { school_id: school.id, plan, interval } },
+        ...(discounts ? { discounts } : interval === "year" ? { allow_promotion_codes: true } : {}),
         success_url: back.split("#")[0] + "#/settings/subscribed",
         cancel_url: back,
       });

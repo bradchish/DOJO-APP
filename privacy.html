@@ -14,7 +14,7 @@
 <body>
 <main class="doc">
 <h1>Privacy policy</h1>
-<p class="muted">KyuConnect is operated by Bradley Chisholm, ABN 74 121 652 987. Last updated 8 December 2026.</p>
+<p class="muted">KyuConnect is operated by Bradley Chisholm, ABN 74 121 652 987. Last updated 9 December 2026.</p>
 
 <p>This policy explains how KyuConnect handles personal information, in line with the Australian Privacy Principles in the <i>Privacy Act 1988</i> (Cth). In this policy "we", "us" and "our" mean Bradley Chisholm, trading as KyuConnect. You can contact us at <a href="mailto:kyusupport@gmail.com">kyusupport@gmail.com</a>.</p>
 
@@ -34,7 +34,10 @@
   <li>names, dates of birth, addresses, email addresses and phone numbers</li>
   <li>parent or guardian details, and emergency contacts</li>
   <li>belt rank, grading history, class attendance and training time</li>
-  <li>invoices and payment records (amounts and dates, not card details)</li>
+  <li>invoices and payment records (amounts and dates, not card details). If a parent pays online or turns on automatic payments, Stripe stores the card or bank account; KyuConnect keeps only a short label (for example "Visa •••• 4242") and Stripe's reference numbers</li>
+  <li>class bookings and waitlist places, and which classes the dojo cancelled</li>
+  <li>homework videos a parent sends to the dojo, and the comments instructors and parents leave on them</li>
+  <li>items bought from the dojo's shop (through the dojo's invoices), and the dojo's instructors and their pay rates</li>
   <li>answers to forms, which may include <b>health information</b> such as medical conditions, injuries and medications, and consent choices such as permission to use photos</li>
   <li>signatures and signed waivers or declarations</li>
   <li>a student profile that the dojo or a parent can fill in: a photo, a preferred name, and a note for instructors, which may include <b>health information</b> such as allergies or medical conditions. Instructors see it when checking students in</li>
@@ -43,7 +46,8 @@
   <li>enquiries and free trial bookings</li>
   <li>files the dojo or a parent uploads, such as syllabus sheets, training videos, photos shared in announcements, and documents on a member's record (for example a signed paper form or a medical letter)</li>
   <li>messages between parents and the dojo, and posts in the dojo chat if the dojo turns it on</li>
-  <li>parents' choices about which emails they receive, and whether they agreed to their details being stored</li>
+  <li>parents' choices about which emails and phone notifications they receive, and whether they agreed to their details being stored</li>
+  <li>if you turn on phone notifications: a technical address for your device's notification service (from Google, Apple or your browser maker), so we can send them. Turning them off deletes it</li>
 </ul>
 <p><b>When you use KyuConnect:</b> the email address or mobile number you sign in with, and basic technical information needed to run the service securely, such as sign-in times and error logs. The app saves a few preferences (such as your last sign-in method) on your own device. We don't use advertising or tracking cookies.</p>
 
@@ -70,7 +74,8 @@
 <ul>
   <li><b>Supabase</b>: database and sign-in. KyuConnect's data is stored in Supabase's Australian region (Sydney).</li>
   <li><b>Netlify</b>: hosts the KyuConnect website and app.</li>
-  <li><b>Stripe</b>: processes dojos' subscription payments.</li>
+  <li><b>Stripe</b>: processes dojos' subscription payments, and members' online payments to a dojo. A dojo that takes online payments has its own Stripe account, and Stripe's privacy policy applies to the payment details you give Stripe.</li>
+  <li><b>Push notification services</b> (Google, Apple, Mozilla or Microsoft, depending on your device): deliver phone notifications you turn on. They receive the notification text, not your other details.</li>
   <li><b>Resend</b>: sends emails such as sign-in codes.</li>
   <li><b>Our text message (SMS) provider</b>: sends sign-in codes to mobile phones.</li>
 </ul>

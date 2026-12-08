@@ -1854,3 +1854,556 @@ grant execute on function public.delete_my_account(text) to authenticated;
 
 alter table public.schools alter column schema_version set default 12;
 update public.schools set schema_version = 12 where schema_version < 12;
+
+-- Version 13: one-off and short-run classes, a class timetable for parents, social media links -----------------------
+
+-- 13a. Classes can run every week (no dates), once (starts_on = ends_on), or a set number of weeks.
+alter table public.classes
+  add column if not exists starts_on date,
+  add column if not exists ends_on date,
+  add column if not exists repeats int,
+  add column if not exists instructor text,
+  add column if not exists audience text,
+  add column if not exists notes text;
+do $$ begin
+  alter table public.classes add constraint classes_dates_chk check (ends_on is null or starts_on is null or ends_on >= starts_on);
+exception when duplicate_object then null; end $$;
+
+-- The class on now (for QR and parent check-in) now skips classes outside their dates.
+create or replace function public.kc_class_now(p_school uuid) returns public.classes
+language sql stable security definer set search_path = public as $$
+  select c.* from public.classes c, (select public.kc_local_now(p_school) as t) n
+  where c.school_id = p_school and c.active and c.weekday = extract(dow from n.t)::int
+    and (c.starts_on is null or n.t::date >= c.starts_on) and (c.ends_on is null or n.t::date <= c.ends_on)
+    and n.t::time >= c.start_time - interval '45 minutes'
+    and n.t::time <= coalesce(c.end_time, c.start_time + interval '90 minutes') + interval '15 minutes'
+  order by abs(extract(epoch from (n.t::time - c.start_time))) limit 1
+$$;
+
+-- 13b. Timetable for parents: the classes of every dojo they belong to.
+create or replace function public.guardian_timetable() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('school_id', sc.id, 'school', sc.name, 'classes', coalesce((
+      select jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'weekday', c.weekday, 'start_time', c.start_time, 'end_time', c.end_time,
+        'starts_on', c.starts_on, 'ends_on', c.ends_on, 'repeats', c.repeats, 'instructor', c.instructor, 'audience', c.audience, 'notes', c.notes)
+        order by c.weekday, c.start_time)
+      from public.classes c where c.school_id = sc.id and c.active and (c.ends_on is null or c.ends_on >= current_date - 7)), '[]'::jsonb))), '[]'::jsonb)
+  from public.schools sc where sc.id in (select g.school_id from public.guardians g where public.is_me(g))
+$$;
+revoke all on function public.guardian_timetable() from public, anon;
+grant execute on function public.guardian_timetable() to authenticated;
+
+-- 13c. The dojo's social media links and hashtags, for "Post to socials".
+alter table public.schools add column if not exists socials jsonb not null default '{}'::jsonb;
+grant update (socials) on public.schools to authenticated;
+
+alter table public.schools alter column schema_version set default 13;
+update public.schools set schema_version = 13 where schema_version < 13;
+
+-- Version 14: phone notifications, online payments and autopay, bookings, cancelling classes, trial follow-ups,
+--             video homework, the dojo shop, locations, instructor pay ---------------------------------------------
+
+-- 14a. Phone (push) notifications: one row per phone or browser that said yes.
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  endpoint text not null unique check (endpoint like 'https://%'),
+  p256dh text not null, auth text not null,
+  user_agent text, created_at timestamptz not null default now(), last_ok timestamptz);
+alter table public.push_subscriptions enable row level security;
+drop policy if exists "own devices" on public.push_subscriptions;
+create policy "own devices" on public.push_subscriptions for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+grant select, insert, update, delete on public.push_subscriptions to authenticated;
+-- Who to send a notification to (used only by the server). Parents of these students (or every parent of the dojo),
+-- skipping anyone who turned that kind of notification off.
+create or replace function public.kc_push_parents(p_school uuid, p_students uuid[], p_kind text)
+returns table (user_id uuid, endpoint text, p256dh text, auth text)
+language sql stable security definer set search_path = public, auth as $$
+  select distinct ps.user_id, ps.endpoint, ps.p256dh, ps.auth
+  from public.guardians g
+  join auth.users u on (u.email_confirmed_at is not null and lower(u.email) = g.email)
+                    or (g.phone is not null and u.phone_confirmed_at is not null and regexp_replace(coalesce(u.phone, ''), '[^0-9]', '', 'g') = g.phone)
+  join public.push_subscriptions ps on ps.user_id = u.id
+  left join public.parent_profiles pp on pp.user_id = u.id
+  where g.school_id = p_school
+    and (p_students is null or g.student_id = any(p_students)
+         or (g.family_id is not null and g.family_id in (select s.family_id from public.students s where s.id = any(p_students))))
+    and coalesce(pp.notify->'push'->>p_kind, 'true') <> 'false' and coalesce(pp.notify->>'push_on', 'true') <> 'false'
+$$;
+create or replace function public.kc_push_staff(p_school uuid, p_kind text)
+returns table (user_id uuid, endpoint text, p256dh text, auth text)
+language sql stable security definer set search_path = public as $$
+  select ps.user_id, ps.endpoint, ps.p256dh, ps.auth from public.staff st join public.push_subscriptions ps on ps.user_id = st.user_id
+  left join public.parent_profiles pp on pp.user_id = st.user_id
+  where st.school_id = p_school and coalesce(pp.notify->'push'->>p_kind, 'true') <> 'false' and coalesce(pp.notify->>'push_on', 'true') <> 'false'
+$$;
+revoke all on function public.kc_push_parents(uuid, uuid[], text) from public, anon, authenticated;
+revoke all on function public.kc_push_staff(uuid, text) from public, anon, authenticated;
+
+-- 14b. Online payments (Stripe Connect): the dojo's own Stripe account gets the money.
+alter table public.schools
+  add column if not exists stripe_account text,
+  add column if not exists stripe_ready boolean not null default false,
+  add column if not exists online_pay boolean not null default false,
+  add column if not exists trial_followup jsonb not null default '{}'::jsonb;
+grant update (online_pay, trial_followup) on public.schools to authenticated;
+alter table public.invoices
+  add column if not exists pay_intent text,
+  add column if not exists paid_via text,
+  add column if not exists autopay_tried_at timestamptz,
+  add column if not exists autopay_error text;
+alter table public.families
+  add column if not exists pay_customer text, add column if not exists pay_method text, add column if not exists pay_method_label text,
+  add column if not exists autopay_on boolean not null default false;
+alter table public.students
+  add column if not exists pay_customer text, add column if not exists pay_method text, add column if not exists pay_method_label text,
+  add column if not exists autopay_on boolean not null default false;
+-- An invoice, if the signed-in person may pay it: staff of the dojo, or a parent of the family or student.
+create or replace function public.pay_invoice_info(p_invoice uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', i.id, 'number', i.number, 'description', i.description, 'amount', i.amount, 'paid_on', i.paid_on,
+    'school_id', i.school_id, 'school', sc.name, 'stripe_account', sc.stripe_account, 'ready', sc.stripe_ready and sc.online_pay,
+    'family_id', i.family_id, 'student_id', i.student_id,
+    'payer_email', coalesce(f.payer_email, s.email), 'payer_name', coalesce(f.payer_name, s.first_name || ' ' || coalesce(s.last_name, '')),
+    'customer', coalesce(f.pay_customer, s.pay_customer))
+  from public.invoices i join public.schools sc on sc.id = i.school_id
+  left join public.families f on f.id = i.family_id left join public.students s on s.id = i.student_id
+  where i.id = p_invoice and not i.draft and (i.school_id = public.my_school()
+    or (i.family_id is not null and exists (select 1 from public.guardians g where public.is_me(g) and g.family_id = i.family_id))
+    or (i.student_id is not null and public.kc_parent_of_student(i.student_id)))
+$$;
+-- Which payer (family or student) a parent may set autopay for.
+create or replace function public.pay_payer_info(p_family uuid, p_student uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('school_id', sc.id, 'school', sc.name, 'stripe_account', sc.stripe_account, 'ready', sc.stripe_ready and sc.online_pay,
+    'family_id', f.id, 'student_id', s.id, 'email', coalesce(f.payer_email, s.email), 'name', coalesce(f.payer_name, s.first_name || ' ' || coalesce(s.last_name, '')),
+    'customer', coalesce(f.pay_customer, s.pay_customer))
+  from public.schools sc left join public.families f on f.id = p_family and f.school_id = sc.id left join public.students s on s.id = p_student and s.school_id = sc.id
+  where (f.id is not null or s.id is not null) and sc.id = coalesce(f.school_id, s.school_id) and (sc.id = public.my_school()
+    or (f.id is not null and exists (select 1 from public.guardians g where public.is_me(g) and g.family_id = f.id))
+    or (s.id is not null and public.kc_parent_of_student(s.id)))
+$$;
+-- A parent turns autopay off (turning it on happens after they save a card or bank account with Stripe).
+create or replace function public.guardian_autopay_off(p_family uuid, p_student uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if public.pay_payer_info(p_family, p_student) is null then raise exception 'Not found'; end if;
+  if p_family is not null then update public.families set autopay_on = false where id = p_family; end if;
+  if p_student is not null then update public.students set autopay_on = false where id = p_student; end if;
+end $$;
+revoke all on function public.pay_invoice_info(uuid) from public, anon;
+revoke all on function public.pay_payer_info(uuid, uuid) from public, anon;
+revoke all on function public.guardian_autopay_off(uuid, uuid) from public, anon;
+grant execute on function public.pay_invoice_info(uuid) to authenticated;
+grant execute on function public.pay_payer_info(uuid, uuid) to authenticated;
+grant execute on function public.guardian_autopay_off(uuid, uuid) to authenticated;
+
+-- 14c. Locations, instructors (with pay rates) and class settings for bookings.
+create table if not exists public.locations (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  name text not null check (length(name) between 1 and 80), address text check (length(address) <= 200),
+  active boolean not null default true, created_at timestamptz not null default now());
+create table if not exists public.instructors (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  name text not null check (length(name) between 1 and 80),
+  rate numeric(10,2), rate_type text not null default 'class' check (rate_type in ('class', 'hour')),
+  active boolean not null default true, created_at timestamptz not null default now());
+alter table public.classes
+  add column if not exists location_id uuid references public.locations(id) on delete set null,
+  add column if not exists instructor_id uuid references public.instructors(id) on delete set null,
+  add column if not exists capacity int check (capacity is null or capacity between 1 and 1000),
+  add column if not exists booking boolean not null default false;
+-- Someone covering a class on one date.
+create table if not exists public.class_covers (
+  class_id uuid not null references public.classes(id) on delete cascade,
+  class_date date not null,
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  instructor_id uuid not null references public.instructors(id) on delete cascade,
+  primary key (class_id, class_date));
+-- A class that isn't running on one date.
+create table if not exists public.class_cancellations (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  class_id uuid not null references public.classes(id) on delete cascade,
+  class_date date not null, reason text check (length(reason) <= 300),
+  created_at timestamptz not null default now(), created_by uuid default auth.uid(),
+  unique (class_id, class_date));
+-- A place in a class that needs booking (or on its waitlist).
+create table if not exists public.class_bookings (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  class_id uuid not null references public.classes(id) on delete cascade,
+  class_date date not null,
+  student_id uuid not null references public.students(id) on delete cascade,
+  status text not null default 'booked' check (status in ('booked', 'waitlist', 'cancelled')),
+  created_at timestamptz not null default now(), promoted_at timestamptz, booked_by uuid default auth.uid(),
+  unique (class_id, class_date, student_id));
+create index if not exists class_bookings_class on public.class_bookings (class_id, class_date, status, created_at);
+do $$ declare t text; begin
+  foreach t in array array['locations', 'instructors', 'class_covers', 'class_cancellations', 'class_bookings'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists "school read" on public.%I', t);
+    execute format('drop policy if exists "school write" on public.%I', t);
+    execute format('create policy "school read" on public.%I for select to authenticated using (school_id = public.my_school())', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+  end loop;
+end $$;
+-- Owners manage locations and instructors (pay rates); any staff can cancel classes, cover them and manage bookings.
+create policy "school write" on public.locations for all to authenticated using (school_id = public.my_school() and public.is_owner()) with check (school_id = public.my_school() and public.is_owner());
+create policy "school write" on public.instructors for all to authenticated using (school_id = public.my_school() and public.is_owner()) with check (school_id = public.my_school() and public.is_owner());
+create policy "school write" on public.class_covers for all to authenticated using (school_id = public.my_school()) with check (school_id = public.my_school());
+create policy "school write" on public.class_cancellations for all to authenticated using (school_id = public.my_school()) with check (school_id = public.my_school());
+create policy "school write" on public.class_bookings for all to authenticated using (school_id = public.my_school()) with check (school_id = public.my_school());
+
+-- Does the class run on that date (its day, its dates, not cancelled)?
+create or replace function public.kc_class_runs(c public.classes, d date) returns boolean
+language sql stable set search_path = public as $$
+  select c.active and c.weekday = extract(dow from d)::int and (c.starts_on is null or d >= c.starts_on) and (c.ends_on is null or d <= c.ends_on)
+    and not exists (select 1 from public.class_cancellations x where x.class_id = c.id and x.class_date = d)
+$$;
+-- The class on now now also skips cancelled ones.
+create or replace function public.kc_class_now(p_school uuid) returns public.classes
+language sql stable security definer set search_path = public as $$
+  select c.* from public.classes c, (select public.kc_local_now(p_school) as t) n
+  where c.school_id = p_school and public.kc_class_runs(c, n.t::date)
+    and n.t::time >= c.start_time - interval '45 minutes'
+    and n.t::time <= coalesce(c.end_time, c.start_time + interval '90 minutes') + interval '15 minutes'
+  order by abs(extract(epoch from (n.t::time - c.start_time))) limit 1
+$$;
+
+-- Book (or join the waitlist), and cancel a booking (the first on the waitlist moves up).
+create or replace function public.kc_book(p_student uuid, p_class uuid, p_date date, p_staff boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c public.classes; v_booked int; v_status text; v_pos int;
+begin
+  select * into c from public.classes where id = p_class;
+  if c.id is null or not exists (select 1 from public.students s where s.id = p_student and s.school_id = c.school_id and s.active) then raise exception 'Class not found'; end if;
+  if p_staff then if c.school_id <> public.my_school() then raise exception 'Class not found'; end if;
+  elsif not public.kc_parent_of_student(p_student) then raise exception 'Class not found'; end if;
+  if not public.kc_class_runs(c, p_date) then raise exception 'That class isn''t running on that day'; end if;
+  if p_date < (public.kc_local_now(c.school_id))::date then raise exception 'That class has already happened'; end if;
+  perform pg_advisory_xact_lock(hashtext(p_class::text || p_date::text));
+  if exists (select 1 from public.class_bookings where class_id = p_class and class_date = p_date and student_id = p_student and status <> 'cancelled') then
+    select status into v_status from public.class_bookings where class_id = p_class and class_date = p_date and student_id = p_student;
+  else
+    select count(*) into v_booked from public.class_bookings where class_id = p_class and class_date = p_date and status = 'booked';
+    v_status := case when c.capacity is null or v_booked < c.capacity then 'booked' else 'waitlist' end;
+    insert into public.class_bookings (school_id, class_id, class_date, student_id, status)
+    values (c.school_id, p_class, p_date, p_student, v_status)
+    on conflict (class_id, class_date, student_id) do update set status = excluded.status, created_at = now(), promoted_at = null;
+  end if;
+  select count(*) + 1 into v_pos from public.class_bookings b where b.class_id = p_class and b.class_date = p_date and b.status = 'waitlist'
+    and b.created_at < (select created_at from public.class_bookings where class_id = p_class and class_date = p_date and student_id = p_student);
+  return jsonb_build_object('status', v_status, 'position', case when v_status = 'waitlist' then v_pos end);
+end $$;
+create or replace function public.kc_unbook(p_student uuid, p_class uuid, p_date date, p_staff boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c public.classes; v_was text; v_next uuid;
+begin
+  select * into c from public.classes where id = p_class;
+  if c.id is null then raise exception 'Class not found'; end if;
+  if p_staff then if c.school_id <> public.my_school() then raise exception 'Class not found'; end if;
+  elsif not public.kc_parent_of_student(p_student) then raise exception 'Class not found'; end if;
+  perform pg_advisory_xact_lock(hashtext(p_class::text || p_date::text));
+  select status into v_was from public.class_bookings where class_id = p_class and class_date = p_date and student_id = p_student;
+  update public.class_bookings set status = 'cancelled' where class_id = p_class and class_date = p_date and student_id = p_student and status <> 'cancelled';
+  -- A place opened up: the first on the waitlist gets it.
+  if (c.capacity is null or (select count(*) from public.class_bookings where class_id = p_class and class_date = p_date and status = 'booked') < c.capacity) then
+    select student_id into v_next from public.class_bookings where class_id = p_class and class_date = p_date and status = 'waitlist' order by created_at limit 1;
+    if v_next is not null then update public.class_bookings set status = 'booked', promoted_at = now() where class_id = p_class and class_date = p_date and student_id = v_next; end if;
+  end if;
+  return jsonb_build_object('promoted', v_next);
+end $$;
+create or replace function public.guardian_book(p_student uuid, p_class uuid, p_date date) returns jsonb
+language sql security definer set search_path = public as $$ select public.kc_book(p_student, p_class, p_date, false) $$;
+create or replace function public.guardian_unbook(p_student uuid, p_class uuid, p_date date) returns jsonb
+language sql security definer set search_path = public as $$ select public.kc_unbook(p_student, p_class, p_date, false) $$;
+create or replace function public.staff_book(p_student uuid, p_class uuid, p_date date) returns jsonb
+language sql security definer set search_path = public as $$ select public.kc_book(p_student, p_class, p_date, true) $$;
+create or replace function public.staff_unbook(p_student uuid, p_class uuid, p_date date) returns jsonb
+language sql security definer set search_path = public as $$ select public.kc_unbook(p_student, p_class, p_date, true) $$;
+revoke all on function public.kc_book(uuid, uuid, date, boolean) from public, anon, authenticated;
+revoke all on function public.kc_unbook(uuid, uuid, date, boolean) from public, anon, authenticated;
+revoke all on function public.guardian_book(uuid, uuid, date) from public, anon;
+revoke all on function public.guardian_unbook(uuid, uuid, date) from public, anon;
+revoke all on function public.staff_book(uuid, uuid, date) from public, anon;
+revoke all on function public.staff_unbook(uuid, uuid, date) from public, anon;
+grant execute on function public.guardian_book(uuid, uuid, date) to authenticated;
+grant execute on function public.guardian_unbook(uuid, uuid, date) to authenticated;
+grant execute on function public.staff_book(uuid, uuid, date) to authenticated;
+grant execute on function public.staff_unbook(uuid, uuid, date) to authenticated;
+
+-- Parents' timetable: classes, locations, cancellations, how full each booked class is, and their children's bookings.
+create or replace function public.guardian_timetable() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('school_id', sc.id, 'school', sc.name,
+    'classes', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'weekday', c.weekday, 'start_time', c.start_time, 'end_time', c.end_time,
+        'starts_on', c.starts_on, 'ends_on', c.ends_on, 'repeats', c.repeats, 'instructor', coalesce(i.name, c.instructor), 'audience', c.audience, 'notes', c.notes,
+        'location_id', c.location_id, 'capacity', c.capacity, 'booking', c.booking) order by c.weekday, c.start_time)
+      from public.classes c left join public.instructors i on i.id = c.instructor_id
+      where c.school_id = sc.id and c.active and (c.ends_on is null or c.ends_on >= current_date - 7)), '[]'::jsonb),
+    'locations', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name, 'address', l.address)) from public.locations l where l.school_id = sc.id and l.active), '[]'::jsonb),
+    'cancellations', coalesce((select jsonb_agg(jsonb_build_object('class_id', x.class_id, 'class_date', x.class_date, 'reason', x.reason))
+      from public.class_cancellations x where x.school_id = sc.id and x.class_date >= current_date - 7), '[]'::jsonb),
+    'counts', coalesce((select jsonb_agg(jsonb_build_object('class_id', b.class_id, 'class_date', b.class_date, 'booked', b.n, 'waitlist', b.w)) from (
+      select class_id, class_date, count(*) filter (where status = 'booked') n, count(*) filter (where status = 'waitlist') w
+      from public.class_bookings where school_id = sc.id and class_date >= current_date group by class_id, class_date) b), '[]'::jsonb),
+    'mine', coalesce((select jsonb_agg(jsonb_build_object('class_id', b.class_id, 'class_date', b.class_date, 'student_id', b.student_id, 'status', b.status,
+        'position', case when b.status = 'waitlist' then (select count(*) + 1 from public.class_bookings w where w.class_id = b.class_id and w.class_date = b.class_date and w.status = 'waitlist' and w.created_at < b.created_at) end))
+      from public.class_bookings b where b.school_id = sc.id and b.class_date >= current_date and b.status <> 'cancelled' and public.kc_parent_of_student(b.student_id)), '[]'::jsonb),
+    'kids', coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'first_name', s.first_name)) from public.students s
+      where s.school_id = sc.id and s.active and public.kc_parent_of_student(s.id)), '[]'::jsonb))), '[]'::jsonb)
+  from public.schools sc where sc.id in (select g.school_id from public.guardians g where public.is_me(g))
+$$;
+
+-- 14d. Trial follow-ups: when each email went.
+alter table public.leads
+  add column if not exists followup1_at timestamptz,
+  add column if not exists followup2_at timestamptz,
+  add column if not exists joined_at timestamptz;
+create or replace function public.kc_lead_joined() returns trigger language plpgsql as $$
+begin
+  if new.status = 'joined' and coalesce(old.status, '') <> 'joined' then new.joined_at := coalesce(new.joined_at, now()); end if;
+  return new;
+end $$;
+drop trigger if exists kc_lead_joined on public.leads;
+create trigger kc_lead_joined before insert or update of status on public.leads for each row execute function public.kc_lead_joined();
+
+-- 14e. Video homework: parents upload a practice video; instructors watch, comment and tick it off.
+alter table public.files add column if not exists reviewed_at timestamptz, add column if not exists reviewed_by text;
+create table if not exists public.file_comments (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null references public.schools(id) on delete cascade,
+  file_id uuid not null references public.files(id) on delete cascade,
+  body text not null check (length(body) between 1 and 2000),
+  from_staff boolean not null default false, author_name text, created_by uuid default auth.uid(),
+  created_at timestamptz not null default now());
+alter table public.file_comments enable row level security;
+drop policy if exists "school access" on public.file_comments;
+create policy "school access" on public.file_comments for all to authenticated using (school_id = public.my_school()) with check (school_id = public.my_school() and from_staff);
+grant select, insert, update, delete on public.file_comments to authenticated;
+create or replace function public.guardian_add_file(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_student uuid := (p->>'student_id')::uuid; v_school uuid; v_id uuid := gen_random_uuid();
+  v_hw boolean := coalesce((p->>'homework')::boolean, false);
+  v_name text := regexp_replace(left(coalesce(p->>'name', 'file'), 80), '[^A-Za-z0-9._-]+', '_', 'g');
+begin
+  if not public.kc_parent_of_student(v_student) then raise exception 'Student not found'; end if;
+  select school_id into v_school from public.students where id = v_student;
+  if not public.school_active(v_school) then raise exception 'Uploads are paused for this dojo'; end if;
+  if coalesce((p->>'size')::bigint, 0) > (52428800 + (v_hw::int) * 157286400) then
+    raise exception 'That file is too big (% MB at most)', 50 + (v_hw::int) * 150; end if;
+  if v_hw and coalesce(p->>'mime', '') not like 'video/%' then raise exception 'Please choose a video'; end if;
+  if (select count(*) from public.files where by_parent and uploaded_by = auth.uid() and created_at > now() - interval '1 day') >= 20 then
+    raise exception 'Too many uploads today. Please try again tomorrow.'; end if;
+  insert into public.files (id, school_id, kind, title, category, belt, student_id, path, mime, size, parents, uploaded_by, by_parent)
+  values (v_id, v_school, 'student', left(coalesce(nullif(trim(p->>'title'), ''), v_name), 150), case when v_hw then 'Homework' else 'Documents' end,
+          case when v_hw then left(p->>'belt', 40) end, v_student, v_school || '/' || v_id || '/' || v_name, left(p->>'mime', 100), (p->>'size')::bigint, true, auth.uid(), true);
+  return jsonb_build_object('id', v_id, 'path', v_school || '/' || v_id || '/' || v_name);
+end $$;
+-- Comments on a homework video, for its family; and a parent replying.
+create or replace function public.guardian_comments() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'file_id', c.file_id, 'body', c.body, 'from_staff', c.from_staff, 'author_name', c.author_name, 'created_at', c.created_at) order by c.created_at), '[]'::jsonb)
+  from public.file_comments c join public.files f on f.id = c.file_id where f.kind = 'student' and public.kc_parent_of_student(f.student_id)
+$$;
+create or replace function public.guardian_comment(p_file uuid, p_body text) returns void
+language plpgsql security definer set search_path = public as $$
+declare f public.files;
+begin
+  select * into f from public.files where id = p_file;
+  if f.id is null or f.kind <> 'student' or not public.kc_parent_of_student(f.student_id) then raise exception 'Not found'; end if;
+  insert into public.file_comments (school_id, file_id, body, from_staff, author_name)
+  values (f.school_id, p_file, left(trim(p_body), 2000), false, coalesce((select display_name from public.parent_profiles where user_id = auth.uid()), 'Parent'));
+end $$;
+revoke all on function public.guardian_comments() from public, anon;
+revoke all on function public.guardian_comment(uuid, text) from public, anon;
+grant execute on function public.guardian_comments() to authenticated;
+grant execute on function public.guardian_comment(uuid, text) to authenticated;
+-- guardian_files now also says whether homework has been checked.
+create or replace function public.guardian_files() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'kind', f.kind, 'title', f.title, 'description', f.description,
+      'category', f.category, 'belt', f.belt, 'student_id', f.student_id, 'announcement_id', f.announcement_id,
+      'mime', f.mime, 'size', f.size, 'url', f.url, 'has_file', f.path is not null, 'by_parent', f.by_parent, 'reviewed_at', f.reviewed_at, 'reviewed_by', f.reviewed_by,
+      'mine', f.uploaded_by = auth.uid(), 'school_id', f.school_id, 'created_at', f.created_at) order by f.created_at desc), '[]'::jsonb)
+  from public.files f
+  where (f.path is null or f.uploaded) and f.id in (select public.kc_readable_files(array(
+    select x.id from public.files x where x.school_id in (select g.school_id from public.guardians g where public.is_me(g)))))
+$$;
+
+-- 14f. The dojo shop: uniforms, belts and gear, sold by adding them to an invoice.
+create table if not exists public.products (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  name text not null check (length(name) between 1 and 80),
+  price numeric(10,2) not null check (price >= 0),
+  sizes text[] not null default '{}',
+  stock jsonb not null default '{}'::jsonb,         -- size (or "") -> how many in stock; empty = don't track
+  track_stock boolean not null default false,
+  active boolean not null default true, created_at timestamptz not null default now());
+alter table public.products enable row level security;
+drop policy if exists "school read" on public.products;
+drop policy if exists "owner write" on public.products;
+create policy "school read" on public.products for select to authenticated using (school_id = public.my_school());
+create policy "owner write" on public.products for all to authenticated using (school_id = public.my_school() and public.is_owner()) with check (school_id = public.my_school() and public.is_owner());
+grant select, insert, update, delete on public.products to authenticated;
+create or replace function public.sell_product(p_product uuid, p_size text, p_qty int, p_student uuid, p_family uuid, p_due date) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare pr public.products; v_left int; v_inv uuid; v_key text := coalesce(p_size, '');
+begin
+  if not public.is_owner() or not public.school_active() then raise exception 'Only the dojo owner can sell items'; end if;
+  select * into pr from public.products where id = p_product and school_id = public.my_school() and active for update;
+  if pr.id is null then raise exception 'Item not found'; end if;
+  if p_qty is null or p_qty < 1 or p_qty > 50 then raise exception 'Choose how many (1 to 50)'; end if;
+  if array_length(pr.sizes, 1) > 0 and not (v_key = any(pr.sizes)) then raise exception 'Choose a size'; end if;
+  if pr.track_stock then
+    v_left := coalesce((pr.stock->>v_key)::int, 0);
+    if v_left < p_qty then raise exception 'Only % left in that size', v_left; end if;
+    update public.products set stock = jsonb_set(stock, array[v_key], to_jsonb(v_left - p_qty)) where id = pr.id;
+  end if;
+  insert into public.invoices (school_id, student_id, family_id, description, amount, due_on)
+  values (pr.school_id, case when p_family is null then p_student end, p_family,
+          left(pr.name || case when v_key <> '' then ' (size ' || v_key || ')' else '' end || case when p_qty > 1 then ' × ' || p_qty else '' end
+               || coalesce(' – ' || (select first_name from public.students where id = p_student), ''), 200),
+          pr.price * p_qty, coalesce(p_due, current_date + 7))
+  returning id into v_inv;
+  return v_inv;
+end $$;
+revoke all on function public.sell_product(uuid, text, int, uuid, uuid, date) from public, anon;
+grant execute on function public.sell_product(uuid, text, int, uuid, uuid, date) to authenticated;
+
+-- 14g. Instructor hours and pay: every class that had attendance counts as taught, by its instructor (or whoever covered it).
+create or replace function public.instructor_report(p_from date, p_to date) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_school uuid := public.my_school();
+begin
+  if v_school is null or not public.is_owner() then raise exception 'Only the dojo owner can see pay'; end if;
+  return coalesce((select jsonb_agg(r order by r->>'name') from (
+    select jsonb_build_object('instructor_id', i.id, 'name', coalesce(i.name, 'No instructor set'), 'rate', i.rate, 'rate_type', i.rate_type,
+      'classes', count(*), 'minutes', sum(t.minutes),
+      'pay', case when i.rate is null then null when i.rate_type = 'hour' then round(i.rate * sum(t.minutes) / 60.0, 2) else round(i.rate * count(*), 2) end,
+      'sessions', jsonb_agg(jsonb_build_object('date', t.class_date, 'class', t.name, 'minutes', t.minutes, 'cover', t.cover) order by t.class_date)) as r
+    from (select distinct a.class_id, a.class_date, c.name, coalesce(cv.instructor_id, c.instructor_id) as instructor_id, cv.instructor_id is not null as cover,
+            coalesce(extract(epoch from (c.end_time - c.start_time)) / 60, 60)::int as minutes
+          from public.attendance a join public.classes c on c.id = a.class_id
+          left join public.class_covers cv on cv.class_id = a.class_id and cv.class_date = a.class_date
+          where a.school_id = v_school and a.class_date between p_from and p_to) t
+    left join public.instructors i on i.id = t.instructor_id
+    group by i.id, i.name, i.rate, i.rate_type) x), '[]'::jsonb);
+end $$;
+revoke all on function public.instructor_report(date, date) from public, anon;
+grant execute on function public.instructor_report(date, date) to authenticated;
+
+-- 14h. Members page: online payment, autopay, bookings and homework comments for each family.
+create or replace function public.guardian_overview_v14() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v jsonb := public.guardian_overview_v11(); k jsonb; kids jsonb := '[]'::jsonb; s record;
+begin
+  for k in select * from jsonb_array_elements(coalesce(v->'students', '[]'::jsonb)) loop
+    select st.autopay_on, st.pay_method_label, f.autopay_on as fam_autopay, f.pay_method_label as fam_label, sc.online_pay and sc.stripe_ready as pay_ready
+      into s from public.students st join public.schools sc on sc.id = st.school_id left join public.families f on f.id = st.family_id where st.id = (k->>'id')::uuid;
+    kids := kids || jsonb_build_array(k || jsonb_build_object(
+      'school', coalesce(k->'school', '{}'::jsonb) || jsonb_build_object('pay_ready', coalesce(s.pay_ready, false)),
+      'autopay_on', case when k->>'family_id' is not null then s.fam_autopay else s.autopay_on end,
+      'pay_method_label', case when k->>'family_id' is not null then s.fam_label else s.pay_method_label end));
+  end loop;
+  return v || jsonb_build_object('students', kids, 'comments', public.guardian_comments());
+end $$;
+revoke all on function public.guardian_overview_v14() from public, anon;
+grant execute on function public.guardian_overview_v14() to authenticated;
+
+-- One parent's devices (by their email), e.g. for a message reply.
+create or replace function public.kc_push_email(p_school uuid, p_email text, p_kind text)
+returns table (user_id uuid, endpoint text, p256dh text, auth text)
+language sql stable security definer set search_path = public, auth as $$
+  select ps.user_id, ps.endpoint, ps.p256dh, ps.auth from auth.users u join public.push_subscriptions ps on ps.user_id = u.id
+  left join public.parent_profiles pp on pp.user_id = u.id
+  where lower(u.email) = lower(trim(p_email)) and u.email_confirmed_at is not null
+    and exists (select 1 from public.guardians g where g.school_id = p_school and g.email = lower(trim(p_email)))
+    and coalesce(pp.notify->'push'->>p_kind, 'true') <> 'false' and coalesce(pp.notify->>'push_on', 'true') <> 'false'
+$$;
+revoke all on function public.kc_push_email(uuid, text, text) from public, anon, authenticated;
+
+alter table public.schools alter column schema_version set default 14;
+update public.schools set schema_version = 14 where schema_version < 14;
+
+-- ===================================================================
+-- Version 15: subscription plans in one table (students and locations),
+-- yearly billing, and founding-member discounts.
+-- Change limits, prices shown and Stripe price IDs in Table Editor › subscription_plans.
+-- ===================================================================
+create table if not exists public.subscription_plans (
+  id text primary key check (id ~ '^[a-z0-9_]{2,30}$'),
+  name text not null,
+  students int check (students is null or students > 0),        -- empty = unlimited
+  locations int check (locations is null or locations > 0),     -- empty = unlimited
+  price_month text,                                              -- shown on the plan cards, e.g. $49 (also checked against Stripe)
+  price_year text,                                               -- e.g. $490 (empty = no yearly option)
+  stripe_month text,                                             -- Stripe price ID (price_...) for monthly
+  stripe_year text,                                              -- Stripe price ID for yearly
+  sort int not null default 0,
+  active boolean not null default true,                          -- false = hidden from new sign-ups (current dojos keep it)
+  updated_at timestamptz not null default now());
+alter table public.subscription_plans enable row level security;
+drop policy if exists sub_plans_read on public.subscription_plans;
+create policy sub_plans_read on public.subscription_plans for select using (true);
+revoke all on public.subscription_plans from anon, authenticated;
+grant select on public.subscription_plans to anon, authenticated;
+insert into public.subscription_plans (id, name, students, locations, price_month, price_year, sort) values
+  ('starter', 'Starter', 50, 1, '$29', '$290', 1),
+  ('club', 'Club', 150, 2, '$49', '$490', 2),
+  ('academy', 'Academy', null, null, '$79', '$790', 3)
+on conflict (id) do nothing;
+
+alter table public.schools add column if not exists billing_interval text not null default 'month' check (billing_interval in ('month', 'year'));
+alter table public.schools add column if not exists price_locked boolean not null default false;   -- has a founding-member (or other) discount
+alter table public.schools drop constraint if exists schools_plan_check;
+
+-- Limits now come from the plans table.
+create or replace function public.kc_plan_limit(p_plan text) returns int
+language sql stable security definer set search_path = public as $$
+  select students from public.subscription_plans where id = p_plan
+$$;
+create or replace function public.kc_location_limit(p_school uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select case when sc.comped or sc.subscription_status = 'trialing' then null else (select p.locations from public.subscription_plans p where p.id = sc.plan) end
+  from public.schools sc where sc.id = p_school
+$$;
+revoke all on function public.kc_location_limit(uuid) from public, anon, authenticated;
+grant execute on function public.kc_location_limit(uuid) to service_role;
+
+create or replace function public.plan_usage() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('plan', sc.plan, 'used', public.kc_student_count(sc.id), 'limit', public.kc_school_limit(sc.id),
+    'locations', (select count(*)::int from public.locations l where l.school_id = sc.id and l.active),
+    'location_limit', public.kc_location_limit(sc.id), 'interval', sc.billing_interval, 'price_locked', sc.price_locked,
+    'limits', (select coalesce(jsonb_object_agg(p.id, p.students), '{}'::jsonb) from public.subscription_plans p))
+  from public.schools sc where sc.id = public.my_school()
+$$;
+revoke all on function public.plan_usage() from public, anon;
+grant execute on function public.plan_usage() to authenticated;
+
+-- Staff can't add (or bring back) a location past the plan's limit.
+create or replace function public.kc_check_location_limit() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_limit int; v_used int; v_plan text;
+begin
+  if not new.active or (tg_op = 'UPDATE' and old.active) then return new; end if;
+  if coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '') <> 'authenticated' then return new; end if;
+  v_limit := public.kc_location_limit(new.school_id);
+  if v_limit is null then return new; end if;
+  select count(*) into v_used from public.locations where school_id = new.school_id and active and id <> new.id;
+  if v_used >= v_limit then
+    select coalesce(p.name, initcap(sc.plan)) into v_plan from public.schools sc left join public.subscription_plans p on p.id = sc.plan where sc.id = new.school_id;
+    raise exception 'PLAN_LIMIT: Your % plan covers % location%. Move up a plan in Settings › Subscription to add more.', v_plan, v_limit, case when v_limit = 1 then '' else 's' end;
+  end if;
+  return new;
+end $$;
+drop trigger if exists locations_plan_limit on public.locations;
+create trigger locations_plan_limit before insert or update of active on public.locations for each row execute function public.kc_check_location_limit();
+
+alter table public.schools alter column schema_version set default 15;
+update public.schools set schema_version = 15 where schema_version < 15;

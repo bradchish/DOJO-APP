@@ -654,3 +654,81 @@ header.top>strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space
 .tpl-prev{display:flex;flex-direction:column;gap:4px;max-height:240px;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
 .tpl-r{display:flex;align-items:center;gap:10px;font-size:14px}
 .stars .fchip span{color:#f2c230;letter-spacing:1px}
+/* ---- v13: timetable, class sheet, posting ---- */
+.tt-nav{display:flex;align-items:center;gap:10px;margin:12px 0}
+.tt-nav .btn{min-width:44px}
+.tt-range{font-weight:700}
+.tt{display:grid;grid-template-columns:1fr;gap:10px}
+@media (min-width:900px){ .tt{grid-template-columns:repeat(7,minmax(0,1fr));align-items:start} .tt-day.tt-empty{opacity:.6} }
+.tt-day{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 12px}
+.tt-day.today{border-color:var(--ok)}
+.tt-day h3{margin:0 0 8px;font-size:15px}
+@media (max-width:899px){ .tt-day.tt-empty{padding:8px 12px} .tt-day.tt-empty h3{margin:0;display:inline} .tt-day.tt-empty .tt-none{display:inline;margin-left:8px} }
+.tt-none{margin:0;font-size:14px}
+.tt-cls{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;padding:10px;margin:0 0 6px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+button.tt-cls{cursor:pointer}
+.tt-cls.special{border-left:4px solid #338ced}
+.tt-time{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.tt-sub{font-size:13px;color:var(--muted)}
+.tt-note{font-style:italic}
+.tt-card{margin-bottom:10px}
+.cls{text-align:left}
+.post-img img{display:block;width:100%;max-width:320px;border-radius:10px;margin:8px 0;border:1px solid var(--line)}
+.post-btns{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.post-btns .btn{width:100%}
+.warn-note{color:#f5b546}
+.inv-top>span{display:flex;gap:6px;flex-wrap:wrap}
+
+/* ---- build 14: bookings, cancellations, locations, notifications, awards, homework, shop ---- */
+.tt-cls.cancelled{opacity:.75}
+.tt-cls.cancelled strong{text-decoration:line-through}
+.tt-book{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center}
+.tt-mine{font-size:13px;display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+.loc-seg{margin:0 0 12px;flex-wrap:wrap}
+.brow{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.ci-meta{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 10px}
+.pushbox{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.push-state{margin:4px 0 8px}
+button.badge{font:inherit;color:inherit;cursor:pointer}
+button.badge:hover{border-color:var(--accent)}
+.award-img{width:100%;height:auto;border-radius:8px;background:#fff;display:block}
+.award-pop{text-align:center;padding:8px 0}
+.award-ico{font-size:72px;margin:0;line-height:1.1}
+.award-big{font-size:20px;margin:8px 0 0}
+.k-award span{font-size:40px;vertical-align:middle}
+.print-only{display:none}
+@media print{
+  body.printing > *:not(.print-only){display:none !important}
+  body.printing .print-only{display:block !important}
+  body.printing .print-only img{width:100%;height:auto;display:block}
+}
+.hw{margin-top:12px}
+.hw-st{margin:6px 0}
+.hw-c{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;font-size:14px;overflow-wrap:anywhere}
+.hw-c.staff{border-color:var(--accent-d)}
+.hw-c small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.hw-list .card h3{margin:0 0 4px;overflow-wrap:anywhere}
+.hw-reply,.hw-list .bar{margin-top:8px}
+.shop-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.stock-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px}
+.ed-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.ed-row input,.ed-row select{margin-top:0;flex:1 1 140px;min-width:0}
+.funnel summary{cursor:pointer}
+.fun{display:grid;gap:8px;margin:12px 0}
+.fun-step{position:relative;padding:6px 10px;border-radius:8px;overflow:hidden;background:var(--bg)}
+.fun-bar{position:absolute;left:0;top:0;bottom:0;background:var(--accent);opacity:.25}
+.fun-step > span:last-child{position:relative}
+#instructor-hours .tbl small{display:block;white-space:normal}
+#instructor-hours{overflow-x:auto}
+
+/* ---- build 15: monthly / yearly plans ---- */
+.plan-seg{margin:0 0 12px}
+.plan-seg small{font-size:11px;opacity:.85;margin-left:4px}
+.plan-card .tag.new{align-self:flex-start}
+.code-box{display:block;margin-top:12px;max-width:320px}
+
+/* ---- build 16: choose several students for certificates ---- */
+.cp-who{display:block;width:100%;text-align:left;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pick-list{max-height:50vh;overflow:auto}
+.pick-row{display:flex;gap:10px;align-items:center;cursor:pointer}
+.pick-row input{width:auto;margin:0}

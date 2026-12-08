@@ -64,18 +64,21 @@ Every plan advertises free setup. When a dojo emails kyusupport@gmail.com asking
 6. Ask them to **remove kyusupport@gmail.com** in Settings › Staff logins, and **delete the file** they sent you within 7 days (that's what the privacy policy promises).
 
 ## 2. Stripe (dojos paying you)
-KyuConnect has three plans, priced by **active students** (archived and on-hold students don't count). Every plan has every feature and unlimited staff logins. Free trials and free (comped) dojos have no limit.
+KyuConnect has three plans, priced by **active students** and **locations** (archived and on-hold students don't count). Every plan has every feature and unlimited staff logins. Free trials and free (comped) dojos have no limits. Each plan can be paid monthly or yearly (yearly = 2 months free).
 
-| Plan | Students | Price |
-|---|---|---|
-| Starter | up to 50 | $29 a month |
-| Club | up to 150 | $49 a month |
-| Academy | unlimited | $79 a month |
+| Plan | Students | Locations | Monthly | Yearly |
+|---|---|---|---|---|
+| Starter | up to 50 | 1 | $29 | $290 |
+| Club | up to 150 | 2 | $49 | $490 |
+| Academy | unlimited | unlimited | $79 | $790 |
 
-To change a limit, change it in three places: `kc_plan_limit` in `upgrade.sql` (run it again), `LIMITS` in `billing.ts`, and `PLANS` in `app.js`. To change only the prices shown, edit `PLANS` in `app.js` (and the prices in Stripe).
+**All of this lives in one place: Supabase › Table Editor › `subscription_plans`.** Change a limit, the price shown or a Stripe price ID there and it takes effect straight away (no code, no redeploy). Leave `students` or `locations` empty for unlimited. Set `active` to false to stop offering a plan (dojos already on it keep it). Lowering a limit never deletes anything: a dojo over the new limit just can't add more until it's under again.
 
-1. **Stripe › Product catalogue**: add three products, **KyuConnect Starter**, **KyuConnect Club** and **KyuConnect Academy**, each with a **recurring monthly price** of $29, $49 and $79 (AUD). Copy each price ID (`price_...`).
-2. **Settings › Billing › Customer portal**: turn it on, and allow customers to update payment methods, view invoices and cancel. (Dojos switch plans inside KyuConnect, so you don't need to turn on plan switching in the portal.)
+Changing a price: in Stripe, add a new price to the product (you can't edit a price), then put the new `price_...` ID and the new price text in the table. New subscribers pay the new price; existing ones stay on their old price.
+
+1. **Stripe › Product catalogue**: add three products, **KyuConnect Starter**, **KyuConnect Club** and **KyuConnect Academy**. Give each **two recurring prices in AUD**: monthly ($29, $49, $79) and yearly ($290, $490, $790). Copy each price ID (`price_...`) into `subscription_plans`: monthly ones in `stripe_month`, yearly ones in `stripe_year`. The billing function refuses a checkout if a Stripe price doesn't match the table (amount, AUD, monthly or yearly), so a wrong ID can't charge the wrong amount.
+1b. **Founding member code (FOUNDER):** Stripe › Product catalogue › **Coupons** › Create coupon: e.g. 20% off, **Duration: Forever**, name "Founding member". Then on that coupon, **Add promotion code**: code `FOUNDER`, and tick "Limit the number of times this code can be redeemed" (e.g. 20). The app only accepts codes on yearly plans. "Forever" means the discount stays for as long as they stay subscribed; if they switch to monthly the app warns them and removes it, and if they cancel it's gone.
+2. **Settings › Billing › Customer portal**: turn it on, and allow customers to update payment methods, view invoices and cancel. Keep **plan switching OFF** in the portal: dojos switch plans inside KyuConnect, which checks their student and location limits and protects founding member prices.
 3. **Supabase › Edge Functions** › Deploy a new function › Via editor:
    - `billing`: paste `billing.ts`. Leave **Verify JWT ON**.
    - `billing-webhook`: paste `billing-webhook.ts`. Turn **Verify JWT OFF**.
@@ -86,8 +89,7 @@ To change a limit, change it in three places: `kc_plan_limit` in `upgrade.sql` (
    - Copy the signing secret.
 5. **Supabase › Edge Functions › Secrets**: add
    - `STRIPE_SECRET_KEY`
-   - `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_CLUB`, `STRIPE_PRICE_ACADEMY`: the three price IDs
-     (each starts with `price_`, not `prod_`; monthly at $29, $49 and $79. The billing function refuses a checkout if a price doesn't match, so a wrong ID can't charge the wrong amount.)
+   - (The older `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_CLUB`, `STRIPE_PRICE_ACADEMY` secrets still work for monthly prices if `stripe_month` is empty in the table, but the table is the place to keep them now.)
    - `STRIPE_BILLING_WEBHOOK_SECRET`
    - (Your old `STRIPE_PRICE_ID` can stay. Anyone already subscribed on it counts as Academy, with no limit.)
 
@@ -140,6 +142,24 @@ The app goes on Google Play as a "Trusted Web Activity": a small Android app tha
 7. **Closed test**: add at least 12 testers (an email list or a Google Group), send them the opt-in link, and keep them opted in for 14 days. Then Dashboard › **Apply for production**. Google usually replies within about a week.
 8. **No buying inside the app.** Never add prices, "Subscribe" buttons or links to your pricing page inside the Android app. Dojos subscribe on your website. The app hides these when opened from the Play Store build (that's what `?app=android` does). Parents paying their dojo for classes is fine: that's a real-world service.
 
+## 1f. Version 14: phone notifications, online payments, bookings and more
+Do these once, for the whole app.
+
+**Database:** run all of upgrade.sql again (SQL Editor › New query › paste › Run). It's safe to re-run.
+
+**New and changed functions** (Edge Functions › Deploy, or `supabase functions deploy <name>`):
+- `push` (new) and `pay` (new): leave "Verify JWT" ON.
+- `pay-webhook` (new): turn "Verify JWT" OFF (Stripe calls it, not a signed-in user).
+- `daily-billing` (changed): redeploy. It now also charges automatic payments, sends free trial follow-ups and phone notifications for invoices. The schedule doesn't change.
+
+**Phone notification keys:** sign in to the app, go to `https://app.kyuconnect.com.au/#/push-keys`, and add the two values to Supabase › Edge Functions › Secrets as `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Make them once only: new keys switch off every device that already turned notifications on.
+
+**Stripe Connect (dojos taking payments from parents):**
+1. Stripe Dashboard › Connect › Get started. Choose platform type "Platform or marketplace", and Express accounts. Fill in the platform profile (Australia).
+2. Developers › Webhooks › Add endpoint: `https://<project>.supabase.co/functions/v1/pay-webhook`, "Listen to: Events on Connected accounts", events `account.updated`, `checkout.session.completed`, `payment_intent.succeeded`, `payment_intent.payment_failed`. Copy its signing secret into Supabase Secrets as `STRIPE_CONNECT_WEBHOOK_SECRET`. (This is a second webhook: keep the billing one as it is.)
+3. Optional: `PLATFORM_FEE_PERCENT` (0 to 10) takes that percentage of each parent payment for KyuConnect. Leave it unset to take nothing.
+4. `STRIPE_SECRET_KEY` is the same secret you already have. It stays in Supabase Secrets only.
+5. Test in Stripe test mode first: Settings › Online payments › Connect with Stripe, use Stripe's test details, then pay an invoice from a parent login with card 4242 4242 4242 4242.
+
 ## What's not built yet
-- **Member autopay per dojo** (Stripe Connect). Invoices and manual payment tracking work now.
 - **iPhone App Store.** Apple doesn't accept web apps as-is; that needs a native wrapper. Meanwhile, iPhone users can use Safari › Share › Add to Home Screen.
