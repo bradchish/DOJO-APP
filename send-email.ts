@@ -123,6 +123,8 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     // ---- a new message in the app: tell the other side by email (parents can trigger this too) ----
     if (body.notify_message) return await notifyMessage(user, String(body.notify_message));
+    // ---- feedback about the app (from a dojo or a parent): emailed to KyuConnect support ----
+    if (body.feedback_id) return await sendFeedback(user, String(body.feedback_id));
 
     const { data: staff, error: sErr } = await admin.from("staff").select("role, schools(*)").eq("user_id", user.id).maybeSingle();
     if (sErr) return reply({ error: "Database error: " + sErr.message }, 500);
@@ -194,6 +196,26 @@ Deno.serve(async (req) => {
 
 // Emails the other side about a new private message: the parent when the dojo replies, or the dojo
 // when a parent writes. At most one email per conversation every 30 minutes, so a chat isn't a flood.
+async function sendFeedback(user: Row, id: string) {
+  if (!UUID.test(id)) return reply({ error: "Unknown feedback" }, 400);
+  const { data: fb } = await admin.from("app_feedback").select("*").eq("id", id).eq("user_id", user.id).maybeSingle();
+  if (!fb) return reply({ error: "Feedback not found" }, 404);
+  if (fb.emailed_at) return reply({ ok: true });
+  const to = Deno.env.get("FEEDBACK_EMAIL") || "kyusupport@gmail.com";
+  const kinds: Record<string, string> = { idea: "Idea", problem: "Something's not working", praise: "Praise", other: "Other" };
+  const text = [`${kinds[fb.kind] || fb.kind}${fb.rating ? ` · rated ${fb.rating}/5` : ""}`, "", fb.message, "", "----",
+    `From: ${fb.email || "unknown"} (${fb.role || "?"})`, `Dojo: ${fb.school_name || "-"}`, `Page: ${fb.page || "-"}`, `Device: ${fb.device || "-"}`,
+    `Sent: ${fb.created_at}`].join("\n");
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST", headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from: `KyuConnect feedback <${FROM_EMAIL}>`, to: [to], subject: `KyuConnect feedback: ${kinds[fb.kind] || fb.kind}${fb.school_name ? " – " + fb.school_name : ""}`.slice(0, 150),
+      text, ...(fb.email ? { reply_to: fb.email } : {}) }),
+  });
+  if (!res.ok) { console.error("Resend error", res.status, await res.text()); return reply({ ok: false }); }
+  await admin.from("app_feedback").update({ emailed_at: new Date().toISOString() }).eq("id", fb.id);
+  return reply({ ok: true });
+}
+
 async function notifyMessage(user: Row, id: string) {
   if (!UUID.test(id)) return reply({ error: "Unknown message" }, 400);
   const { data: m } = await admin.from("messages").select("*, threads(*), schools(*)").eq("id", id).maybeSingle();

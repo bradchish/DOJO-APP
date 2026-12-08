@@ -21,7 +21,17 @@ const fmtDate = d => d ? new Date(String(d).slice(0,10) + "T00:00:00").toLocaleD
 const daysAgo = d => Math.floor((new Date(todayIso() + "T00:00:00") - new Date(String(d).slice(0,10) + "T00:00:00")) / 864e5);
 const fullName = s => (s.first_name + " " + (s.last_name || "")).trim();
 const beltText = (s, sc = s?.school || ctx?.school) => (s.belt ? rankLabel(s.belt, s, sc) : "No belt") + (s.stripes ? ` (${s.stripes} stripe${s.stripes > 1 ? "s" : ""})` : "");
-const loading = () => { view().innerHTML = `<p class="muted">Loading…</p>`; return view(); };
+// "Loading…", and after a couple of seconds (or straight away on the first visit) a note that the first time can be slow.
+let firstLoad = true;
+try { firstLoad = !sessionStorage.getItem("kc-warm"); sessionStorage.setItem("kc-warm", "1"); } catch { /* ignore */ }
+const slowNote = "The first time you open a page it can take a few seconds while everything loads. Thanks for waiting.";
+const loading = () => {
+  view().innerHTML = `<div class="loading" role="status"><span class="spinner" aria-hidden="true"></span><span>Loading…</span><p class="note slow-note" ${firstLoad ? "" : "hidden"}>${slowNote}</p></div>`;
+  const el = view().querySelector(".slow-note");
+  setTimeout(() => { if (el && el.isConnected) el.hidden = false; }, 2500);
+  firstLoad = false;
+  return view();
+};
 const opt = (value, label, sel) => `<option value="${esc(value)}" ${String(value) === String(sel ?? "") ? "selected" : ""}>${esc(label)}</option>`;
 const SUPPORT = cfg.SUPPORT_EMAIL || "kyusupport@gmail.com";
 const isOwner = () => !!ctx && ctx.role !== "instructor";
@@ -152,10 +162,18 @@ async function q(promise) {
   if (error) { if (!String(error.message).includes("PLAN_LIMIT")) toast(error.message, true); throw error; }
   return data;
 }
-const guard = fn => async (...a) => { try { await fn(...a); } catch (e) {
+// Runs a handler, shows errors as a message, and if it takes a moment the button that was pressed says "Loading…".
+const guard = fn => async (...a) => {
+  const ev = a[0] instanceof Event ? a[0] : null;
+  const btn = ev && (ev.submitter || (ev.type === "click" ? ev.target?.closest?.("button, a.btn") : null) || (ev.type === "submit" ? ev.target?.querySelector?.("[type=submit]") : null));
+  let busy = null, slow = null;
+  if (btn && !btn.dataset.busy) busy = setTimeout(() => { if (!btn.isConnected) return; btn.dataset.busy = btn.innerHTML; btn.classList.add("is-busy"); btn.setAttribute("aria-busy", "true");
+    btn.innerHTML = `<span class="spinner sm" aria-hidden="true"></span>Loading…`; slow = setTimeout(() => { if (btn.isConnected && btn.dataset.busy) btn.title = slowNote; }, 3000); }, 300);
+  try { await fn(...a); } catch (e) {
   console.error(e); const m = e && e.message ? e.message : String(e);
   if (m.includes("PLAN_LIMIT")) return planLimitSheet(m.replace(/^.*PLAN_LIMIT:\s*/, ""));
-  if (!(e && e.message && document.querySelector(".toast.bad"))) toast("Error: " + m, true); } };
+  if (!(e && e.message && document.querySelector(".toast.bad"))) toast("Error: " + m, true); }
+  finally { clearTimeout(busy); clearTimeout(slow); if (btn && btn.dataset.busy != null && btn.isConnected) { btn.innerHTML = btn.dataset.busy; delete btn.dataset.busy; btn.classList.remove("is-busy"); btn.removeAttribute("aria-busy"); btn.removeAttribute("title"); } } };
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast("Copied"); }
   catch { prompt("Copy this:", text); }
@@ -817,7 +835,7 @@ async function route() {
       if (page === "join") return viewWelcome("join");
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent, page === "p" ? id : page === "here" ? "home" : null, extra) : viewWelcome();
     }
-    if ((ctx.school.schema_version || 0) < 11) return viewNeedUpgrade();
+    if ((ctx.school.schema_version || 0) < 12) return viewNeedUpgrade();
     if (page === "members") return viewParent(null, id);
     if (!schoolActive(ctx.school)) return viewPaywall();
     if (page === "form-preview") return viewFillForm(null, id);
@@ -829,15 +847,15 @@ async function route() {
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
       forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments",
-      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings" }[page] || page;
-    shell(area);
+      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings", alerts: "home", setup: "home" }[page] || page;
+    shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ home: viewHome, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
        bill: viewBill, library: () => viewLibrary(id), inbox: () => viewInbox(id), import: viewImport,
-       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign }[page] || viewHome)();
+       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide }[page] || viewHome)();
   } catch (e) {
     console.error(e);
     const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
@@ -853,7 +871,7 @@ function shell(active) {
   const banner = left == null ? "" : `<div class="trialbar">Free trial: <b>${left} day${left === 1 ? "" : "s"} left</b>${IN_ANDROID_APP ? "" : ` · <a href="#/settings">Subscribe</a>`}</div>`;
   const pastDue = ctx.school.subscription_status === "past_due" && !ctx.school.comped
     ? `<div class="trialbar warn">Your last subscription payment didn't go through.${IN_ANDROID_APP ? "" : ` <a href="#/settings">Update billing</a>`}</div>` : "";
-  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong></header>${banner}${pastDue}
+  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong>${bellHtml("#/alerts")}</header>${banner}${pastDue}
     <main id="view"></main>
     <nav class="tabs t${tabs.length}" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
 }
@@ -1040,64 +1058,82 @@ function viewPaywall() {
 // The ranks live as JSON in a hidden textarea, so the Settings unsaved-changes check sees every edit.
 function rankStateOf(sc) {
   const r = sc?.ranks || {};
-  const adults = (r.adults?.length ? r.adults : (sc?.belts || []).map(n => ({ n }))).map(x => ({ ...normRank(x), o: normRank(x).n }));
-  return { kids_on: !!r.kids_on, kids_until: Number(r.kids_until) || 14, tip: r.tip || "#ffffff", adults,
-    kids: (r.kids || []).map(x => ({ ...normRank(x), o: normRank(x).n })) };
+  const prep = list => list.map(x => { const n = normRank(x); return { ...n, o: n.n }; });
+  return { kids_on: !!r.kids_on, kids_until: Number(r.kids_until) || 14, style: r.style || "",
+    adults: prep(r.adults?.length ? r.adults : (sc?.belts || []).map(n => ({ n }))), kids: prep(r.kids || []) };
 }
 const rankEditorHtml = sc => `<textarea name="ranks_json" hidden>${esc(JSON.stringify(rankStateOf(sc)))}</textarea><div class="rk" id="rk"></div>`;
 function bindRankEditor(form) {
   const ta = form.ranks_json, box = form.querySelector("#rk");
-  let st = JSON.parse(ta.value), tab = "adults", openI = -1;
+  let st = JSON.parse(ta.value), tab = "adults", openI = -1, selecting = false;
+  const picked = new Set();
   const list = () => st[tab];
-  const write = () => { ta.value = JSON.stringify(st); if (typeof settingsSaveBar === "function") settingsSaveBar(); };
-  const rowHtml = (r, i, n) => `<details class="rk-row" data-i="${i}" ${i === openI ? "open" : ""}><summary><span class="rk-sw">${beltSvg(r, 0, st.tip, 54)}</span><span class="rk-t"><b>${esc(r.n || "New grade")}</b><small>${esc(r.l || "")}</small></span></summary>
+  // Belt names that follow the colours are worked out again after every change (stripes may follow the next belt).
+  const relabel = () => ["adults", "kids"].forEach(k => { const res = resolveRanks(st[k]); st[k].forEach((r, i) => { if (r.la) r.l = autoBeltName(res[i]); }); });
+  const write = () => { relabel(); ta.value = JSON.stringify(st); if (typeof settingsSaveBar === "function") settingsSaveBar(); };
+  const shown = () => resolveRanks(list());
+  const rowHtml = (r, i, n, view) => `<details class="rk-row ${picked.has(i) ? "picked" : ""}" data-i="${i}" ${i === openI && !selecting ? "open" : ""}>
+    <summary>${selecting ? `<input type="checkbox" class="rk-pick" data-pick="${i}" ${picked.has(i) ? "checked" : ""} aria-label="Select ${esc(r.n || "grade")}">` : ""}<span class="rk-sw">${beltSvg(view, 0, null, 54)}</span><span class="rk-t"><b>${esc(r.n || "New grade")}</b><small>${esc(r.l || "")}</small></span></summary>
     <div class="rk-body">
       <div class="grid2"><label>Grade name<input data-f="n" maxlength="40" value="${esc(r.n)}" placeholder="e.g. 10th Kyu"></label>
-        <label>Belt name (what students see)<input data-f="l" maxlength="60" value="${esc(r.l)}" placeholder="e.g. Orange & white"></label></div>
+        <label>Belt name ${r.la ? `<span class="tag">Matches the colours</span>` : `<button type="button" class="linkbtn" data-auto>Match the colours</button>`}<input data-f="l" maxlength="60" value="${esc(r.l)}" placeholder="e.g. Orange & white"></label></div>
       <div class="rk-cols"><label>Colour<input type="color" data-f="c1" value="${esc(r.c1)}"></label>
         <label>Second colour<span class="rk-two"><input type="checkbox" data-f="has2" ${r.c2 ? "checked" : ""} aria-label="Use a second colour"><input type="color" data-f="c2" value="${esc(r.c2 || "#ffffff")}" ${r.c2 ? "" : "disabled"} aria-label="Second colour"></span></label>
         <label>Two colours as<select data-f="p" ${r.c2 ? "" : "disabled"}>${opt("half", "Half and half", r.p)}${opt("centre", "Stripe down the middle", r.p)}</select></label></div>
       <div class="rk-cols"><label>Stripes on this belt<select data-f="sn">${[0, 1, 2, 3, 4].map(k => opt(String(k), k ? String(k) : "None", String(r.sn))).join("")}</select></label>
-        <label>Stripe colour<input type="color" data-f="sc" value="${esc(r.sc)}" ${r.sn ? "" : "disabled"}></label></div>
+        <label>Stripe colour<select data-f="sm" ${r.sn ? "" : "disabled"}>${opt("next", "Same as the next belt", r.sm)}${opt("one", "One colour", r.sm)}</select></label>
+        <label class="${r.sm === "one" && r.sn ? "" : "rk-hide"}">Colour<input type="color" data-f="sc" value="${esc(r.sc)}"></label></div>
       <div class="actions"><button type="button" class="btn ghost small" data-mv="-1" ${i ? "" : "disabled"}>Move up</button><button type="button" class="btn ghost small" data-mv="1" ${i < n - 1 ? "" : "disabled"}>Move down</button>
         <button type="button" class="btn ghost small" data-dup>Copy</button><button type="button" class="btn danger small" data-del>Remove</button></div>
     </div></details>`;
   function draw() {
     if (!st.kids_on) tab = "adults";
+    const L = list(), V = shown();
     box.innerHTML = `
       <label class="inline-check"><input type="checkbox" data-k="kids_on" ${st.kids_on ? "checked" : ""}>Use separate kids ranks</label>
       ${st.kids_on ? `<label class="rk-age">Students move to the adult ranks at age<input type="number" data-k="kids_until" min="4" max="21" value="${st.kids_until}"></label>` : ""}
-      <label class="rk-age">Colour of stripes awarded between gradings<input type="color" data-k="tip" value="${esc(st.tip)}"></label>
       ${st.kids_on ? `<div class="seg rk-tabs" role="group" aria-label="Which ranks">${[["adults", "Adult ranks"], ["kids", "Kids ranks"]].map(([k, l]) => `<button type="button" data-tab="${k}" class="${tab === k ? "on" : ""}">${l} <b>${st[k].length}</b></button>`).join("")}</div>` : ""}
-      <p class="note">${tab === "kids" ? `Kids ranks, lowest first. Children use these until they turn ${st.kids_until}.` : "Lowest first. Tap a grade to change its name, colours and stripes."}</p>
-      <div class="rk-list">${list().map((r, i) => rowHtml(r, i, list().length)).join("") || `<p class="muted">No grades yet.</p>`}</div>
-      <div class="actions"><button type="button" class="btn ghost small" data-add>+ Add a grade</button>
-        ${tab === "adults" ? `<button type="button" class="btn ghost small" data-tpl>Use the kyu template</button>` : `<button type="button" class="btn ghost small" data-kidtpl>Make kids levels from the adult ranks</button>`}</div>`;
+      <div class="rk-head"><p class="note">${tab === "kids" ? `Kids ranks, lowest first. Children use these until they turn ${st.kids_until}.` : "Lowest first. Tap a grade to change its name, colours and stripes."}</p>
+        ${L.length ? `<button type="button" class="btn ghost small" data-sel>${selecting ? "Done" : "Select"}</button>` : ""}</div>
+      ${selecting ? `<div class="rk-bulk"><button type="button" class="linkbtn" data-all>${picked.size === L.length ? "Unselect all" : "Select all"}</button><span><b>${picked.size}</b> selected</span>
+        <button type="button" class="btn ghost small" data-bulk="edit" ${picked.size ? "" : "disabled"}>Change</button><button type="button" class="btn danger small" data-bulk="del" ${picked.size ? "" : "disabled"}>Remove</button></div>` : ""}
+      <div class="rk-list">${L.map((r, i) => rowHtml(r, i, L.length, V[i])).join("") || `<p class="muted">No grades yet. Start from a template, or add them one by one.</p>`}</div>
+      <div class="actions"><button type="button" class="btn ghost small" data-add>+ Add a grade</button><button type="button" class="btn ghost small" data-tpl>Start from a template</button>
+        ${tab === "kids" ? `<button type="button" class="btn ghost small" data-kidtpl>Make kids levels from the adult ranks</button>` : ""}</div>`;
   }
-  const refreshRow = (det, r) => { det.querySelector(".rk-sw").innerHTML = beltSvg(r, 0, st.tip, 54); det.querySelector(".rk-t b").textContent = r.n || "New grade"; det.querySelector(".rk-t small").textContent = r.l || ""; };
+  const refreshRows = () => { const V = shown(); box.querySelectorAll(".rk-row").forEach(d => { const i = Number(d.dataset.i), r = list()[i];
+    d.querySelector(".rk-sw").innerHTML = beltSvg(V[i], 0, null, 54); d.querySelector(".rk-t b").textContent = r.n || "New grade"; d.querySelector(".rk-t small").textContent = r.l || "";
+    const li = d.querySelector("[data-f=l]"); if (li && r.la && document.activeElement !== li) li.value = r.l; }); };
   const onEdit = e => {
     const k = e.target.dataset.k;
     if (k) {
       if (k === "kids_on") { st.kids_on = e.target.checked; if (st.kids_on && !st.kids.length) { st.kids = kidsFrom(st.adults).map(r => ({ ...r, o: "" })); toast("Kids levels made from your adult ranks. Change them as you like."); } write(); draw(); return; }
       if (k === "kids_until") st.kids_until = Math.max(4, Math.min(21, Number(e.target.value) || 14));
-      if (k === "tip") { st.tip = e.target.value; box.querySelectorAll(".rk-row").forEach(d => refreshRow(d, list()[Number(d.dataset.i)])); }
       write(); return;
     }
+    if (e.target.dataset.pick) { const i = Number(e.target.dataset.pick); e.target.checked ? picked.add(i) : picked.delete(i); draw(); return; }
     const f = e.target.dataset.f, det = e.target.closest(".rk-row"); if (!f || !det) return;
     const r = list()[Number(det.dataset.i)];
     if (f === "has2") { r.c2 = e.target.checked ? det.querySelector("[data-f=c2]").value : ""; det.querySelector("[data-f=c2]").disabled = det.querySelector("[data-f=p]").disabled = !e.target.checked; }
-    else if (f === "sn") { r.sn = Number(e.target.value) || 0; det.querySelector("[data-f=sc]").disabled = !r.sn; }
+    else if (f === "sn" || f === "sm") { r[f] = f === "sn" ? Number(e.target.value) || 0 : e.target.value; write(); draw(); return; }
+    else if (f === "l") { r.l = e.target.value; r.la = false; }
     else r[f] = e.target.value;
-    refreshRow(det, r); write();
+    write(); refreshRows();
   };
   box.addEventListener("input", onEdit); box.addEventListener("change", onEdit);
   box.addEventListener("toggle", e => { if (e.target.matches?.(".rk-row") && e.target.open) openI = Number(e.target.dataset.i); }, true);
   box.addEventListener("click", e => {
+    if (e.target.closest(".rk-pick")) { e.stopPropagation(); return; }
     const b = e.target.closest("button"); if (!b) return;
     const det = b.closest(".rk-row"), i = det ? Number(det.dataset.i) : -1, L = list();
-    if (b.dataset.tab) { tab = b.dataset.tab; openI = -1; draw(); return; }
-    if (b.hasAttribute("data-add")) { L.push({ ...RANK_BLANK, c1: L.length ? L[L.length - 1].c1 : "#f4f4f4", o: "" }); openI = L.length - 1; }
-    else if (b.hasAttribute("data-tpl")) { if (L.length && !confirm("Replace your adult ranks with the kyu template? Students keep their current grade names until you change them.")) return; st.adults = KYU_TEMPLATE.map(r => ({ ...r, o: (L.find(x => x.n === r.n) || {}).o || "" })); openI = -1; }
+    if (b.dataset.tab) { tab = b.dataset.tab; openI = -1; picked.clear(); draw(); return; }
+    if (b.hasAttribute("data-sel")) { selecting = !selecting; picked.clear(); openI = -1; draw(); return; }
+    if (b.hasAttribute("data-all")) { if (picked.size === L.length) picked.clear(); else L.forEach((_, k) => picked.add(k)); draw(); return; }
+    if (b.hasAttribute("data-tpl")) { templateSheet(); return; }
+    if (b.dataset.bulk === "edit") { bulkSheet(); return; }
+    if (b.dataset.bulk === "del") { if (!confirm(`Remove ${picked.size} grade${picked.size > 1 ? "s" : ""}? Students on them keep their grade as written until you change their belt.`)) return; st[tab] = L.filter((_, k) => !picked.has(k)); picked.clear(); selecting = false; }
+    else if (b.hasAttribute("data-auto")) { L[i].la = true; }
+    else if (b.hasAttribute("data-add")) { L.push({ ...RANK_BLANK, c1: L.length ? L[L.length - 1].c1 : "#f4f4f4", o: "" }); openI = L.length - 1; }
     else if (b.hasAttribute("data-kidtpl")) { if (L.length && !confirm("Replace your kids ranks with two levels for each adult grade?")) return; st.kids = kidsFrom(st.adults).map(r => ({ ...r, o: (L.find(x => x.n === r.n) || {}).o || "" })); openI = -1; }
     else if (b.dataset.mv) { const j = i + Number(b.dataset.mv); if (j < 0 || j >= L.length) return; [L[i], L[j]] = [L[j], L[i]]; openI = j; }
     else if (b.hasAttribute("data-dup")) { L.splice(i + 1, 0, { ...L[i], n: L[i].n + " (copy)", o: "" }); openI = i + 1; }
@@ -1105,8 +1141,46 @@ function bindRankEditor(form) {
     else return;
     write(); draw();
   });
-  form.addEventListener("reset", () => setTimeout(() => { st = JSON.parse(ta.value); openI = -1; draw(); }, 0));
-  // After saving: what's saved becomes each grade's "original" name (renames below compare against it).
+  // Change several grades at once: colours and stripes.
+  function bulkSheet() {
+    const f = sheet(`Change ${picked.size} grade${picked.size > 1 ? "s" : ""}`, `
+      <p class="note">Only the parts you tick are changed.</p>
+      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_c1">Colour</label><input type="color" name="c1" value="#f08a24"></div>
+      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_c2">Second colour</label><select name="c2mode">${opt("none", "None")}${opt("half", "Half and half")}${opt("centre", "Stripe down the middle")}</select><input type="color" name="c2" value="#ffffff"></div>
+      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_sn">Stripes</label><select name="sn">${[0, 1, 2, 3, 4].map(k => opt(String(k), k ? String(k) : "None")).join("")}</select>
+        <select name="sm">${opt("next", "Same as the next belt")}${opt("one", "One colour")}</select><input type="color" name="sc" value="#111111"></div>
+      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_auto">Belt names match the colours</label></div>`, f => {
+      const L = list();
+      [...picked].forEach(i => { const r = L[i]; if (!r) return;
+        if (f.do_c1.checked) r.c1 = f.c1.value;
+        if (f.do_c2.checked) { if (f.c2mode.value === "none") r.c2 = ""; else { r.c2 = f.c2.value; r.p = f.c2mode.value; } }
+        if (f.do_sn.checked) { r.sn = Number(f.sn.value) || 0; r.sm = f.sm.value; r.sc = f.sc.value; }
+        if (f.do_auto.checked) r.la = true; });
+      write(); draw(); toast("Grades changed");
+    }, "Change grades");
+    ["c1", "c2mode", "c2", "sn", "sm", "sc"].forEach(k => f[k].addEventListener("input", () => { const map = { c1: "do_c1", c2mode: "do_c2", c2: "do_c2", sn: "do_sn", sm: "do_sn", sc: "do_sn" }; f[map[k]].checked = true; }));
+  }
+  // Build grades for a martial art, with your own number of grades and black belts.
+  function templateSheet() {
+    const f = sheet("Start from a template", `
+      <label>Martial art or style<select name="style">${Object.entries(STYLES).map(([k, s]) => opt(k, s.label, st.style || "karate")).join("")}</select></label>
+      <div class="grid2"><label>Coloured grades<input type="number" name="grades" min="1" max="30"></label><label>Black belt (dan) grades<input type="number" name="dans" min="0" max="10"></label></div>
+      <div class="grid2"><label>Grades are called<select name="word">${["Kyu", "Gup", "Level", "Grade", "Khan", "Sash"].map(w => opt(w, w)).join("")}${opt("", "Belt colours (White, Blue…)")}</select></label>
+        <label class="inline-check" style="align-self:end"><input type="checkbox" name="beginner" checked>Start with a white beginner belt</label></div>
+      <p class="flabel">Preview</p><div class="tpl-prev" aria-live="polite"></div>
+      <p class="note">This replaces your ${tab === "kids" ? "kids" : "adult"} ranks. You can change any name, colour or stripe afterwards.</p>`, f => {
+      if (list().length && !confirm(`Replace your ${tab === "kids" ? "kids" : "adult"} ranks? Students keep their current grade names until you change them.`)) return false;
+      const L = list(), made = buildTemplate(read(f)).map(r => ({ ...r, o: (L.find(x => x.n === r.n) || {}).o || "" }));
+      st[tab] = made; if (tab === "adults") st.style = f.style.value; openI = -1; write(); draw();
+    }, "Use these grades");
+    const read = f => ({ style: f.style.value, grades: f.grades.value, dans: f.dans.value, word: f.word.value, beginner: f.beginner.checked });
+    const preview = () => { const g = buildTemplate(read(f)); f.querySelector(".tpl-prev").innerHTML = g.map(r => `<span class="tpl-r">${beltSvg(r, 0, null, 34)}<span>${esc(r.n)}</span></span>`).join(""); };
+    const fillDefaults = () => { const S = STYLES[f.style.value]; f.grades.value = S.grades; f.dans.value = S.dans; f.word.value = S.word; f.beginner.checked = !S.noBeginner; preview(); };
+    f.style.onchange = fillDefaults; ["grades", "dans", "word", "beginner"].forEach(k => f[k].addEventListener("input", preview)); f.word.onchange = preview; f.beginner.onchange = preview;
+    fillDefaults();
+  }
+  form.addEventListener("reset", () => setTimeout(() => { st = JSON.parse(ta.value); openI = -1; selecting = false; picked.clear(); draw(); }, 0));
+  // After saving: what's saved becomes each grade's "original" name (renames compare against it).
   form.__ranksSaved = () => { ["adults", "kids"].forEach(k => st[k].forEach(r => { r.o = r.n; })); ta.value = JSON.stringify(st); };
   draw();
 }
@@ -1121,7 +1195,7 @@ async function saveRanks(f) {
     const names = L.map(r => r.n.trim().toLowerCase());
     if (new Set(names).size !== names.length) throw new Error(`Two ${word} grades have the same name`);
   }
-  const ranks = { kids_on: !!st.kids_on, kids_until: st.kids_until, tip: st.tip, adults: st.adults.map(normRank), kids: st.kids.map(normRank) };
+  const ranks = { kids_on: !!st.kids_on, kids_until: st.kids_until, style: st.style || "", adults: st.adults.map(normRank), kids: st.kids.map(normRank) };
   const renames = [...st.adults, ...(st.kids_on ? st.kids : [])].filter(r => r.o && r.o !== r.n.trim()).map(r => [r.o, r.n.trim()]);
   for (const [from, to] of renames) {
     await q(sb.from("students").update({ belt: to }).eq("belt", from));
@@ -1227,18 +1301,36 @@ const beltColour = b => (BELT_COLOURS.find(([r]) => r.test(b || "")) || [null, "
 const beltSwatch = (b, stripes = 0) => `<span class="belt-sw" style="--belt:${beltColour(b)}" aria-hidden="true">${stripes ? `<i>${"▮".repeat(Math.min(stripes, 6))}</i>` : ""}</span>`;
 
 /* ---------- rank systems: kids and adults, each grade with its own name, colours and stripes ---------- */
-// schools.ranks = { kids_on, kids_until, tip, adults: [rank], kids: [rank] }
-// rank = { n: grade name (e.g. "10th Kyu"), l: belt name (e.g. "Orange & white"), c1, c2 (second colour or ""),
-//          p: "half" | "centre" (how two colours sit), sn: stripes that are part of the belt, sc: their colour }
-const RANK_BLANK = { n: "", l: "", c1: "#f4f4f4", c2: "", p: "half", sn: 0, sc: "#111111" };
-const normRank = x => ({ n: String(x?.n ?? "").trim().slice(0, 40), l: String(x?.l ?? "").trim().slice(0, 60), c1: x?.c1 || beltColour(x?.n),
-  c2: x?.c2 || "", p: x?.p === "centre" ? "centre" : "half", sn: Math.max(0, Math.min(4, Number(x?.sn) || 0)), sc: x?.sc || "#111111" });
+// schools.ranks = { kids_on, kids_until, style, adults: [rank], kids: [rank] }
+// rank = { n: grade name (e.g. "10th Kyu"), l: belt name (e.g. "Orange & white"), la: belt name follows the colours,
+//          c1, c2 (second colour or ""), p: "half" | "centre", sn: stripes on the belt, sm: "one" (one colour) | "next" (the next belt's colour), sc }
+const RANK_BLANK = { n: "", l: "", la: true, c1: "#f4f4f4", c2: "", p: "half", sn: 0, sm: "one", sc: "#111111" };
+const normRank = x => ({ n: String(x?.n ?? "").trim().slice(0, 40), l: String(x?.l ?? "").trim().slice(0, 60), la: x?.la === undefined ? !x?.l : x.la !== false,
+  c1: x?.c1 || beltColour(x?.n), c2: x?.c2 || "", p: x?.p === "centre" ? "centre" : "half", sn: Math.max(0, Math.min(4, Number(x?.sn) || 0)),
+  sm: x?.sm === "next" ? "next" : "one", sc: x?.sc || "#111111" });
+// Stripes "the same as the next belt" take that belt's main colour.
+const resolveRanks = list => list.map((r, i) => r.sm === "next" ? { ...r, sc: (list[i + 1] || r).c1 } : r);
 function rankSet(sc = ctx?.school) {
   const r = sc?.ranks || {};
   let adults = (r.adults || []).filter(x => x && x.n).map(normRank);
   if (!adults.length) adults = (sc?.belts || []).map(n => normRank({ n }));
   const kids = r.kids_on ? (r.kids || []).filter(x => x && x.n).map(normRank) : [];
-  return { adults, kids: kids.length ? kids : null, until: kids.length ? (Number(r.kids_until) || 14) : null, tip: r.tip || "#ffffff" };
+  return { adults: resolveRanks(adults), kids: kids.length ? resolveRanks(kids) : null, until: kids.length ? (Number(r.kids_until) || 14) : null };
+}
+// Colour names, for belt names that follow the colours chosen.
+const COLOUR_NAMES = [["White", "#f4f4f4"], ["Yellow", "#f2c230"], ["Gold", "#d4a017"], ["Orange", "#f08a24"], ["Red", "#d63c3c"], ["Pink", "#e86aa6"],
+  ["Purple", "#7d4cc9"], ["Blue", "#2f6fd6"], ["Light blue", "#7fb8f0"], ["Navy", "#1d2f6b"], ["Green", "#2e9e5b"], ["Light green", "#8ccf5a"],
+  ["Brown", "#7a4a26"], ["Grey", "#9aa0a6"], ["Black", "#111111"], ["Silver", "#c0c4c8"], ["Maroon", "#7a1f2b"]];
+const rgbOf = h => { const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(h || ""); return m ? m.slice(1).map(x => parseInt(x, 16)) : [128, 128, 128]; };
+function colourName(hex) {
+  const [r, g, b] = rgbOf(hex);
+  return COLOUR_NAMES.reduce((best, [n, h]) => { const [R, G, B] = rgbOf(h), d = (r - R) ** 2 * 2 + (g - G) ** 2 * 4 + (b - B) ** 2 * 3; return d < best[1] ? [n, d] : best; }, ["", Infinity])[0];
+}
+// "Orange & white with 2 black stripes", worked out from the colours (stripe colour already resolved).
+function autoBeltName(r) {
+  const a = colourName(r.c1), b = r.c2 ? colourName(r.c2) : "";
+  const body = !b || b === a ? a : r.p === "centre" ? `${a} with ${b.toLowerCase()} centre` : `${a} & ${b.toLowerCase()}`;
+  return body + (r.sn ? ` with ${r.sn > 1 ? r.sn + " " : ""}${colourName(r.sc).toLowerCase()} stripe${r.sn > 1 ? "s" : ""}` : "");
 }
 // Which ranks a student uses: their own choice, or kids until the changeover age.
 function sysOf(s, sc = ctx?.school) {
@@ -1262,11 +1354,12 @@ function nextRank(s, sc = ctx?.school) {
   if (i >= 0) return i < list.length - 1 ? list[i + 1] : null;
   return s?.belt ? null : list[0] || null;
 }
-const rankLabel = (belt, s, sc) => { const r = rankOf(belt, s, sc); return r ? r.n + (r.l ? " · " + r.l : "") : "No belt"; };
-const lum = hex => { const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex || ""); if (!m) return 0.5;
-  const [r, g, b] = m.slice(1).map(x => parseInt(x, 16) / 255); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const rankLabel = (belt, s, sc) => { const r = rankOf(belt, s, sc); return r ? r.n + (r.l && r.l.toLowerCase() !== r.n.toLowerCase() ? " · " + r.l : "") : "No belt"; };
+const lum = hex => { const [r, g, b] = rgbOf(hex).map(x => x / 255); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+// Stripes earned between gradings: white on dark belts, black on light ones.
+const earnedColour = r => lum(r.c1) > 0.55 ? "#111111" : "#ffffff";
 // A small belt drawing: its colours, the stripes that are part of the grade, then stripes earned since the last grading.
-function beltSvg(rank, earned = 0, tip = "#ffffff", w = 46) {
+function beltSvg(rank, earned = 0, _unused, w = 46) {
   if (!rank) return `<span class="belt-svg belt-none" aria-hidden="true"></span>`;
   const h = Math.round(w * 0.3), c1 = rank.c1, c2 = rank.c2;
   const body = !c2 ? `<rect width="${w}" height="${h}" fill="${esc(c1)}"/>`
@@ -1275,21 +1368,45 @@ function beltSvg(rank, earned = 0, tip = "#ffffff", w = 46) {
   const bars = [];
   let x = w - 5;
   for (let i = 0; i < (rank.sn || 0); i++, x -= 4.5) bars.push(`<rect x="${x}" width="2.6" height="${h}" fill="${esc(rank.sc)}"/>`);
-  const t = Math.abs(lum(tip) - lum(c1)) < 0.25 ? (lum(c1) > 0.5 ? "#111111" : "#ffffff") : tip;
-  for (let i = 0; i < Math.min(earned || 0, 6); i++, x -= 4.5) bars.push(`<rect x="${x}" width="2.6" height="${h}" fill="${esc(t)}"/>`);
+  const t = earnedColour(rank);
+  for (let i = 0; i < Math.min(earned || 0, 6); i++, x -= 4.5) bars.push(`<rect x="${x}" width="2.6" height="${h}" fill="${t}"/>`);
   return `<svg class="belt-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><g>${body}${bars.join("")}</g><rect x=".5" y=".5" width="${w - 1}" height="${h - 1}" rx="2" fill="none" stroke="rgba(127,127,127,.55)"/></svg>`;
 }
-const beltOf = (s, sc = ctx?.school) => beltSvg(rankOf(s?.belt, s, sc), s?.stripes || 0, rankSet(sc).tip);
-// A starting point: kyu grades with Kyokushin-style colours. Every name and colour can be changed.
-const KYU_TEMPLATE = [["Beginner", "White", "#f4f4f4"], ["10th Kyu", "Orange", "#f08a24"], ["9th Kyu", "Orange with blue stripe", "#f08a24", 1, "#2f6fd6"],
-  ["8th Kyu", "Blue", "#2f6fd6"], ["7th Kyu", "Blue with yellow stripe", "#2f6fd6", 1, "#f2c230"], ["6th Kyu", "Yellow", "#f2c230"],
-  ["5th Kyu", "Yellow with green stripe", "#f2c230", 1, "#2e9e5b"], ["4th Kyu", "Green", "#2e9e5b"], ["3rd Kyu", "Green with brown stripe", "#2e9e5b", 1, "#7a4a26"],
-  ["2nd Kyu", "Brown", "#7a4a26"], ["1st Kyu", "Brown with black stripe", "#7a4a26", 1, "#111111"], ["1st Dan", "Black", "#111111", 1, "#d4a017"]]
-  .map(([n, l, c1, sn = 0, sc = "#111111"]) => normRank({ n, l, c1, sn, sc }));
+const beltOf = (s, sc = ctx?.school) => beltSvg(rankOf(s?.belt, s, sc), s?.stripes || 0);
+
+/* ---------- grading templates for different martial arts ---------- */
+const BC = { white: "#f4f4f4", yellow: "#f2c230", orange: "#f08a24", red: "#d63c3c", blue: "#2f6fd6", green: "#2e9e5b", purple: "#7d4cc9", brown: "#7a4a26", black: "#111111", grey: "#9aa0a6", gold: "#d4a017" };
+// word: what a grade is called; down: counts down to 1 (kyu/gup) or up from 1 (levels); colours: lowest to highest.
+const STYLES = {
+  karate: { label: "Karate (kyu grades)", word: "Kyu", down: true, grades: 10, dans: 1, colours: ["orange", "blue", "yellow", "green", "brown"], danStripes: "gold" },
+  judo: { label: "Judo (kyu grades)", word: "Kyu", down: true, grades: 5, dans: 1, colours: ["yellow", "orange", "green", "blue", "brown"] },
+  taekwondo: { label: "Taekwondo (gup grades)", word: "Gup", down: true, grades: 10, dans: 1, colours: ["white", "yellow", "green", "blue", "red"] },
+  bjj: { label: "Brazilian jiu-jitsu (adult belts)", word: "", grades: 4, dans: 1, colours: ["white", "blue", "purple", "brown"], names: true, noBeginner: true },
+  aikido: { label: "Aikido (kyu grades)", word: "Kyu", down: true, grades: 6, dans: 1, colours: ["yellow", "orange", "green", "blue", "brown"] },
+  kungfu: { label: "Kung fu (sash levels)", word: "Level", down: false, grades: 8, dans: 1, colours: ["yellow", "orange", "green", "blue", "purple", "brown", "red"] },
+  muaythai: { label: "Muay Thai (khan / prajied)", word: "Khan", down: false, grades: 10, dans: 0, colours: ["white", "yellow", "green", "blue", "red", "brown", "black"] },
+  custom: { label: "Other (numbered levels)", word: "Level", down: false, grades: 8, dans: 1, colours: ["yellow", "orange", "green", "blue", "purple", "brown"] }
+};
+const ordinal2 = n => n + (["th", "st", "nd", "rd"][(n % 100 - 20) % 10] || ["th", "st", "nd", "rd"][n % 100] || "th");
+// Build a list of grades: optional white beginner belt, N coloured grades, then black belt (dan) grades.
+function buildTemplate({ style = "karate", grades, dans, word, beginner = true }) {
+  const S = STYLES[style] || STYLES.custom, N = Math.max(1, Math.min(30, Number(grades) || S.grades)), D = Math.max(0, Math.min(10, Number(dans ?? S.dans) || 0));
+  const w = word ?? S.word, out = [];
+  if (beginner && !S.noBeginner) out.push({ ...RANK_BLANK, n: w ? `Beginner` : "White", c1: BC.white });
+  const cols = S.colours.map(k => BC[k]);
+  for (let i = 0; i < N; i++) {
+    const ci = Math.floor(i * cols.length / N), same = i > 0 && Math.floor((i - 1) * cols.length / N) === ci;
+    const n = S.names && !w ? colourName(cols[ci]) + (same ? " (stripe)" : "") : w ? (S.down ? `${ordinal2(N - i)} ${w}` : `${w} ${i + 1}`) : `Grade ${i + 1}`;
+    out.push({ ...RANK_BLANK, n, c1: cols[ci], sn: same ? 1 : 0, sm: "next" });
+  }
+  for (let d = 1; d <= D; d++) out.push({ ...RANK_BLANK, n: S.names && !w ? (d === 1 ? "Black" : `Black (${ordinal2(d)} degree)`) : `${ordinal2(d)} Dan`, c1: BC.black, sn: S.danStripes ? Math.min(d, 4) : 0, sm: "one", sc: BC[S.danStripes || "gold"] });
+  const res = resolveRanks(out.map(normRank));
+  return res.map(r => ({ ...r, la: true, l: autoBeltName(r) }));
+}
 // Kids version: two levels per grade, half white and half the grade's colour, level 2 with a black stripe.
-const kidsFrom = adults => adults.filter(r => !/dan/i.test(r.n)).flatMap(r => r.c1.toLowerCase() === "#f4f4f4" ? [normRank({ ...r })] : [
-  normRank({ n: r.n, l: `White & ${(r.l || "").split(" with ")[0].toLowerCase() || "colour"}`, c1: "#f4f4f4", c2: r.c1, p: "half", sn: 0 }),
-  normRank({ n: `${r.n} (level 2)`, l: `White & ${(r.l || "").split(" with ")[0].toLowerCase() || "colour"}, black stripe`, c1: "#f4f4f4", c2: r.c1, p: "half", sn: 1, sc: "#111111" })]);
+const kidsFrom = adults => adults.filter(r => !/dan|black/i.test(r.n + " " + colourName(r.c1))).flatMap(r => lum(r.c1) > 0.85 ? [normRank({ ...r })] : [
+  normRank({ n: r.n, la: true, c1: BC.white, c2: r.c1, p: "half", sn: 0 }),
+  normRank({ n: `${r.n} (level 2)`, la: true, c1: BC.white, c2: r.c1, p: "half", sn: 1, sm: "one", sc: BC.black })]).map(r => ({ ...r, l: autoBeltName(r) }));
 
 /* ---------- student profile pictures ---------- */
 function avatar(s, prof, size = 40) {
@@ -1389,14 +1506,14 @@ async function viewParent(data, tab, extra) {
     data = await q(Promise.resolve(r)); pState.files = null;
   }
   pState.data = data;
-  if (!PTABS.some(t => t[0] === tab)) tab = "home";
+  if (!PTABS.some(t => t[0] === tab) && !["alerts", "guide"].includes(tab)) tab = "home";
   const kids = data.students || [], prof = data.profile || {};
   const schools = [...new Map(kids.map(k => [k.school.id, k.school])).values()];
   const schoolName = schools.map(x => x.name).join(" & ") || APP;
   if (!pState.kid || !kids.some(k => k.id === pState.kid)) pState.kid = kids[0]?.id || null;
   const base = isStaff ? "#/members/" : "#/p/";
   root.innerHTML = `<div class="pshell">
-    <header class="top ptop"><strong>${esc(schoolName)}</strong>${isStaff ? `<a class="btn ghost small" href="#/settings">Back to ${esc(ctx.school.name)}</a>` : ""}</header>
+    <header class="top ptop"><strong>${esc(schoolName)}</strong>${isStaff ? `<a class="btn ghost small" href="#/settings">Back to ${esc(ctx.school.name)}</a>` : ""}${bellHtml(base + "alerts")}</header>
     ${isStaff ? `<p class="note preview-note">Preview of the members page for <b>${esc(ctx.email)}</b>. Add your own email under Parent access on a family to see a child here.</p>` : ""}
     <main class="members" id="pmain"></main>
     <nav class="tabs ptabs t5" aria-label="Members">${PTABS.map(([k, l, ic]) => `<a href="${base}${k}" class="${k === tab ? "on" : ""}" ${k === tab ? 'aria-current="page"' : ""}>
@@ -1407,7 +1524,8 @@ async function viewParent(data, tab, extra) {
     return;
   }
   const refresh = async (t = tab, x) => { const fresh = await q(sb.rpc("guardian_overview_v11")); if (ctx.parent) ctx.parent = fresh; viewParent(fresh, t, x); };
-  await ({ home: pHome, progress: pProgress, library: pLibrary, messages: pMessages, me: pMe }[tab])(main, data, { refresh, base, extra, kids, schools, prof, isStaff });
+  { const seen = alertsSeen(); setBell(parentAlerts(data, kids).filter(x => x.at > seen).length); }
+  await ({ home: pHome, progress: pProgress, library: pLibrary, messages: pMessages, me: pMe, alerts: pAlerts, guide: pGuide }[tab])(main, data, { refresh, base, extra, kids, schools, prof, isStaff });
   window.scrollTo(0, 0);
 }
 
@@ -1419,6 +1537,7 @@ async function pHome(main, data, { refresh, base, kids, prof, isStaff }) {
   main.innerHTML = `
     <section class="hello"><h1>${hi}${prof.display_name ? ", " + esc(prof.display_name) : ""} 👋</h1>
       <p class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</p></section>
+    ${(() => { try { return localStorage.getItem("kc-pguide-seen") ? "" : `<a class="card guide-card" href="${base}guide"><strong>👋 New here?</strong><span class="sub">See how the app works and where everything is</span></a>`; } catch { return ""; } })()}
     ${!isStaff && !prof.consent_at && !prof.consent_declined_at ? `<section class="card notice consent-card"><h2>Your privacy</h2>
       <p>${esc(schools0(data))} keeps your family's details (contact details, attendance, gradings, forms and payments) in ${esc(APP)} to run classes and memberships. Only the dojo can see them, and you can ask for them to be removed at any time.${cfg.PRIVACY_URL ? ` <a href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</p>
       <div class="actions"><button class="btn" id="cons-yes">I agree</button><button class="btn ghost" id="cons-no">I'd rather not</button></div></section>` : ""}
@@ -1568,7 +1687,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
     ${kids.length ? `<section class="card"><h2>${kids.length > 1 ? "Your children's profiles" : `${esc(kids[0].first_name)}'s profile`}</h2>
       <p class="note" style="margin-top:0">Shown to instructors when your child checks in.</p>
       ${kids.map(k => { const p = k.profile || {}; return `<form class="kidprof" data-prof="${k.id}"><div class="prof-top">${avatar(k, p, 64)}<div><strong>${esc(fullName(k))}</strong><p class="muted kid-belt">${beltOf(k, k.school)} ${esc(beltText(k))}</p></div></div>
-        <div class="grid2"><label>Preferred name<input name="preferred_name" maxlength="40" value="${esc(p.preferred_name)}" placeholder="e.g. Alex"></label>
+        <div class="grid2"><label>Preferred name<input name="preferred_name" maxlength="40" value="${esc(p.preferred_name)}" placeholder="e.g. Johnny"></label>
           <label>Photo<input type="file" name="photo" accept="image/*"></label></div>
         <label>Anything instructors should know (allergies, medical, anything else)<input name="instructor_note" maxlength="300" value="${esc(p.instructor_note)}" placeholder="e.g. Asthma: inhaler in bag"></label>
         <div class="actions">${isStaff ? `<span class="note">Parents save this from their own login.</span>` : `<button class="btn small" type="submit">Save profile</button>${p.photo ? `<button class="btn ghost small" type="button" data-nophoto="${k.id}">Remove photo</button>` : ""}`}</div></form>`; }).join("")}</section>` : ""}
@@ -1594,11 +1713,12 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
           <div class="grid2"><label>Emergency contact<input data-kid="${k.id}" name="emergency_name" value="${esc(k.emergency_name)}" maxlength="100"></label>
           <label>Emergency phone<input type="tel" data-kid="${k.id}" name="emergency_phone" value="${esc(k.emergency_phone)}" maxlength="40"></label></div></fieldset>`).join("")}
         <button class="btn" type="submit">Save details</button></form></section>` : ""}
-    ${isStaff ? "" : `<section class="card"><h2>Notifications</h2><p class="note" style="margin-top:0">Which emails you'd like. Everything also shows here in the app. Invoices and payment reminders are always emailed.</p>
+    ${isStaff ? "" : `<section class="card" id="notifications"><h2>Notifications</h2><p class="note" style="margin-top:0">Which emails you'd like, and what shows under the 🔔 at the top. Invoices and payment reminders are always emailed.</p>
       <form id="notify"><label>Your name (shown with your messages)<input name="display_name" maxlength="60" value="${esc(prof.display_name)}"></label>
         <div class="checks"><label><input type="checkbox" name="announcements" ${on("announcements") ? "checked" : ""}>📣 Announcements from the dojo</label>
         <label><input type="checkbox" name="messages" ${on("messages") ? "checked" : ""}>💬 Replies to my messages</label>
         <label><input type="checkbox" name="progress" ${on("progress") ? "checked" : ""}>🥋 Gradings, milestones and birthday wishes</label></div>
+        <p class="flabel">Show in the app (🔔)</p><div class="checks">${PARENT_ALERTS.map(([k, l]) => `<label><input type="checkbox" name="app_${k}" ${alertOn(n, k) ? "checked" : ""}>${esc(l)}</label>`).join("")}</div>
         <button class="btn small" type="submit">Save</button></form></section>
     <section class="card"><h2>Privacy</h2>
       <p>${prof.consent_at ? `✓ You agreed on ${fmtDate(prof.consent_at)} to ${esc(schools0(data))} storing your family's details in ${esc(APP)}.`
@@ -1606,9 +1726,14 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
         : `Please let us know whether you agree to the dojo storing your family's details in ${esc(APP)}.`}</p>
       <div class="actions">${prof.consent_at ? `<a class="btn ghost small" href="${esc(mailHref(replyTo || SUPPORT, `Please remove our details from ${APP}`, "Hi,\r\n\r\nPlease remove our family's details from KyuConnect and keep paper records instead.\r\n\r\nThanks"))}" id="withdraw">Withdraw and ask for removal</a>`
         : `<button class="btn small" id="cons-yes">I agree</button>`}${cfg.PRIVACY_URL ? `<a class="btn ghost small" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div></section>`}
-    <div class="actions" style="margin:8px 0 30px">${replyTo ? `<a class="btn ghost" href="${esc(mailHref(replyTo, `Question for ${schools0(data)}`, ""))}">Email the dojo</a>` : ""}${isStaff ? "" : `<button class="btn ghost" id="out">Sign out</button>`}</div>`;
+    <section class="card"><h2>Help</h2><div class="actions"><a class="btn ghost small" href="${isStaff ? "#/members/guide" : "#/p/guide"}">How to use the app</a><button type="button" class="btn ghost small" id="p-fb">Send feedback about the app</button>
+      ${replyTo ? `<a class="btn ghost small" href="${esc(mailHref(replyTo, `Question for ${schools0(data)}`, ""))}">Email the dojo</a>` : ""}</div></section>
+    ${isStaff ? "" : `<div class="actions" style="margin:8px 0 30px"><button class="btn ghost" id="out">Sign out</button><button class="btn danger" id="p-del">Delete my account</button></div>`}`;
   bindParentCommon(main, files, refresh);
   const out = document.getElementById("out"); if (out) out.onclick = () => sb.auth.signOut();
+  document.getElementById("p-fb").onclick = () => feedbackSheet();
+  const pdel = document.getElementById("p-del"); if (pdel) pdel.onclick = guard(() => deleteAccountSheet());
+  if (location.hash.endsWith("#notifications")) document.getElementById("notifications")?.scrollIntoView();
   // Child profiles: photo, preferred name and a note for instructors.
   const saveProf = async (f, photo) => {
     const k = kids.find(x => x.id === f.dataset.prof);
@@ -1631,7 +1756,8 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
   const nf = document.getElementById("notify");
   if (nf) nf.onsubmit = guard(async e => {
     e.preventDefault();
-    await saveProfile({ display_name: nullIfEmpty(nf.display_name.value), notify: { announcements: nf.announcements.checked, messages: nf.messages.checked, progress: nf.progress.checked } });
+    await saveProfile({ display_name: nullIfEmpty(nf.display_name.value), notify: { announcements: nf.announcements.checked, messages: nf.messages.checked, progress: nf.progress.checked,
+      app: Object.fromEntries(PARENT_ALERTS.map(([k]) => [k, nf["app_" + k].checked])) } });
     toast("Saved"); refresh("me");
   });
   const cy = document.getElementById("cons-yes");
@@ -1709,6 +1835,21 @@ const FIELD_TYPES = [
 const fid = () => "f" + Math.random().toString(36).slice(2, 9);
 const formLink = token => `${appUrl()}#/form/${token}`;
 
+// Short ready-made forms: a feedback survey and "are you coming to training?".
+function feedbackTemplate() {
+  const f = (type, label, extra = {}) => ({ id: fid(), type, label, required: false, ...extra });
+  return { title: "Feedback survey", intro: "We'd love to hear how training is going. It takes about a minute.",
+    fields: [f("choice", "How happy are you with training overall?", { required: true, options: ["Very happy", "Happy", "Okay", "Not happy"] }),
+      f("choice", "How do you find the class times?", { options: ["They suit us", "We'd like more options", "They're hard for us to make"] }),
+      f("textarea", "What do you enjoy most?"), f("textarea", "What could we do better?"),
+      f("yesno", "Would you recommend us to a friend?"), f("textarea", "Anything else you'd like to tell us?")] };
+}
+function rsvpTemplate() {
+  const f = (type, label, extra = {}) => ({ id: fid(), type, label, required: false, ...extra });
+  return { title: "Coming to training?", intro: "Let us know if you're coming, so we can plan the session (for example a grading, a camp or a holiday class).",
+    fields: [f("choice", "Are you coming?", { required: true, options: ["Yes", "No", "Not sure yet"] }),
+      f("choice", "Which session?", { options: ["Kids class", "Adults class", "Both"] }), f("textarea", "Anything we should know?")] };
+}
 // A general membership application, modelled on a typical martial arts membership form.
 function membershipTemplate() {
   const f = (type, label, extra = {}) => ({ id: fid(), type, label, required: false, ...extra });
@@ -1870,8 +2011,8 @@ async function viewForms() {
   ]);
   const waiting = reqs.filter(r => !r.completed_at);
   v.innerHTML = `${subnav("forms")}
-    <p class="stat">Build forms (like your membership application), send them to parents, and they fill them in and sign on their phone.</p>
-    <div class="actions" style="margin-bottom:14px"><button class="btn" id="new-tpl">+ Membership form (from template)</button><button class="btn ghost" id="new-blank">+ Blank form</button></div>
+    <p class="stat">Build forms and send them to parents to fill in (and sign) on their phone: membership applications, <b>feedback surveys</b>, <b>"Are you coming to training?"</b> replies for gradings, camps or holiday classes, permission slips and more.</p>
+    <div class="actions" style="margin-bottom:14px"><button class="btn" id="new-tpl">+ New form</button></div>
     <div class="list">${forms.map(fm => {
       const mine = reqs.filter(r => r.form_id === fm.id), done = mine.filter(r => r.completed_at).length;
       return `<a class="row" href="#/form-edit/${fm.id}"><span><strong>${esc(fm.title)}</strong><span class="sub">${mine.length ? `${done} of ${mine.length} filled in` : "Not sent yet"}</span></span><span aria-hidden="true">›</span></a>`;
@@ -1882,12 +2023,17 @@ async function viewForms() {
     <h3>Recently completed</h3>
     <div class="card">${reqs.filter(r => r.completed_at).slice(0, 30).map(r => `<div class="hist"><a href="#/response/${r.id}">${esc(r.students ? fullName(r.students) : "Student")} · ${esc(r.title)}</a><span class="muted">${fmtDate(r.completed_at)}</span></div>`).join("") || `<p class="muted">None yet.</p>`}</div>`;
   const create = guard(async tpl => {
-    const rec = tpl ? membershipTemplate() : { title: "New form", intro: "", fields: [{ id: fid(), type: "text", label: "Question", required: false }] };
+    const rec = tpl === "membership" ? membershipTemplate() : tpl === "feedback" ? feedbackTemplate() : tpl === "rsvp" ? rsvpTemplate()
+      : { title: "New form", intro: "", fields: [{ id: fid(), type: "text", label: "Question", required: false }] };
     const row = await q(sb.from("forms").insert(rec).select("id").single());
     location.hash = "#/form-edit/" + row.id;
   });
-  document.getElementById("new-tpl").onclick = () => create(true);
-  document.getElementById("new-blank").onclick = () => create(false);
+  document.getElementById("new-tpl").onclick = () => sheet("New form", `<div class="checks">
+      <label><input type="radio" name="tpl" value="membership" checked><span><b>Membership application</b><span class="sub muted">Details, medical questions, emergency contact, photo consent and signature</span></span></label>
+      <label><input type="radio" name="tpl" value="feedback"><span><b>Feedback survey</b><span class="sub muted">How training's going, what to improve, would they recommend you</span></span></label>
+      <label><input type="radio" name="tpl" value="rsvp"><span><b>Coming to training?</b><span class="sub muted">Yes / no replies for a grading, camp or holiday class</span></span></label>
+      <label><input type="radio" name="tpl" value="blank"><span><b>Blank form</b><span class="sub muted">Start from scratch</span></span></label></div>
+      <p class="note">You can change every question afterwards.</p>`, f => create(f.querySelector("[name=tpl]:checked").value), "Create form");
 }
 
 // Form editor: title, intro and a list of questions you can add, edit, reorder and remove.
@@ -2126,6 +2272,7 @@ async function viewHome() {
       <div class="kpis"><div><b>${thisM.active}</b><span>active</span></div><div><b>+${thisM.new}</b><span>new</span></div><div><b>${thisM.lost ? "−" + thisM.lost : "0"}</b><span>left</span></div><div><b>${money(rep.owing)}</b><span>owing</span></div></div>
       <a class="btn ghost small" href="#/reports" style="margin-top:12px">Full report</a></section>` : ""}
     <p class="note" style="text-align:center">Tap any ${helpBtn("home")} for help. <a href="${esc(mailHref(SUPPORT, `${APP} support – ${school}`, ""))}">Contact support</a></p>`;
+  setupCard(v).catch(() => {});
 
   const gc = document.getElementById("go-checkin");
   if (gc) gc.onclick = () => { ci.classId = next.id; ci.date = addDays(today, inDays); location.hash = "#/checkin"; };
@@ -2259,8 +2406,10 @@ async function viewCheckin() {
   ci.touched = false;
   const present = new Map(), regular = new Map();
   const total = new Map(students.map(s => [s.id, stats.get(s.id)?.total_classes || 0]));
-  let search = "", order = "regulars";
-  try { order = localStorage.getItem("ci-order") || "regulars"; } catch { /* storage unavailable */ }
+  let search = "";
+  const plansCI = await loadPlans().catch(() => []);
+  const CF = studentFilter({ key: "ci-filters", plans: plansCI, sortDefault: "regulars", more: false, onChange: () => draw(),
+    sorts: [["regulars", "Regulars of this class first"], ["az", "Name A–Z"]] });
 
   // "Today" summary: trials, birthdays, new sign-ups, overdue payments.
   const bdays = students.map(s => ({ s, d: birthdayIn(s.dob, 6) })).filter(x => x.d >= 0).sort((a, b) => a.d - b.d);
@@ -2275,18 +2424,20 @@ async function viewCheckin() {
     <div class="card controls">
       <label>Class<select id="ci-class">${sorted.map(c => `<option value="${c.id}" ${c.id===ci.classId?"selected":""}>${c.weekday===dow?"Today: ":""}${classWhen(c)} ${esc(c.name)}</option>`).join("")}</select></label>
       <label>Date<input type="date" id="ci-date" value="${ci.date}"></label></div>
-    <div class="bar"><input type="search" id="ci-q" placeholder="Search students" aria-label="Search students"><span class="pill" id="ci-count">0</span></div>
-    <p class="stat"><button type="button" class="linkbtn" id="ci-order"></button></p>
+    <div class="bar"><input type="search" id="ci-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost fbtn" id="ci-filt" aria-haspopup="dialog"></button><span class="pill" id="ci-count">0</span></div>
+    <p class="stat fsum" id="ci-fsum" hidden></p>
     <div class="list" id="ci-list"></div>
     <div class="actions" style="margin-top:14px"><a class="btn ghost small" href="#/student/new">+ New student</a><a class="btn ghost small" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`;
 
   const list = document.getElementById("ci-list");
   function draw() {
     const term = search.toLowerCase();
-    let rows = students.filter(s => (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(term));
-    if (order === "regulars") rows = [...rows].sort((a, b) => (regular.get(b.id) || 0) - (regular.get(a.id) || 0));
+    let rows = students.filter(s => (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(term)).filter(CF.match);
+    if (CF.sort === "regulars") rows = [...rows].sort((a, b) => (regular.get(b.id) || 0) - (regular.get(a.id) || 0));
+    document.getElementById("ci-filt").innerHTML = CF.label();
+    const fs = document.getElementById("ci-fsum"); fs.hidden = !CF.count();
+    if (CF.count()) fs.innerHTML = `${rows.length} match your filters · <button type="button" class="linkbtn" id="ci-clearf">Clear filters</button>`;
     document.getElementById("ci-count").textContent = `${present.size} in class`;
-    document.getElementById("ci-order").textContent = order === "regulars" ? "Showing regulars of this class first · Switch to A–Z" : "Showing A–Z · Switch to regulars first";
     if (!students.length) { list.innerHTML = `<div class="empty"><h2>No students yet</h2><p>Add your first student to start checking people in.</p><a class="btn" href="#/student/new">Add student</a></div>`; return; }
     list.innerHTML = rows.map(s => {
       const on = present.has(s.id), n = total.get(s.id) || 0;
@@ -2333,11 +2484,8 @@ async function viewCheckin() {
       else if (MILESTONES.includes(n)) toast(`🎉 That's ${st.first_name}'s ${ordinal(n)} class!`);
     }
   });
-  document.getElementById("ci-order").onclick = () => {
-    order = order === "regulars" ? "az" : "regulars";
-    try { localStorage.setItem("ci-order", order); } catch { /* storage unavailable */ }
-    draw();
-  };
+  document.getElementById("ci-filt").onclick = () => CF.open();
+  document.getElementById("ci-fsum").onclick = e => { if (e.target.closest("#ci-clearf")) CF.clear(); };
   document.getElementById("ci-class").onchange = guard(async e => {
     ci.classId = e.target.value;
     // Jump the date to the closest day this class runs, unless you've picked a date yourself.
@@ -2347,6 +2495,263 @@ async function viewCheckin() {
   document.getElementById("ci-date").onchange = guard(async e => { if (e.target.value) { ci.date = e.target.value; ci.touched = true; await loadAtt(); } });
   document.getElementById("ci-q").oninput = e => { search = e.target.value; draw(); };
   draw(); await loadAtt();
+}
+
+/* ---------- one Filters button: sort order plus kids/adults, age, belt, plan, family, joined, last seen ---------- */
+// opts: { key (storage name), plans, last (Map id -> last seen date), sorts: [[key, label]], sortDefault, onChange }
+function studentFilter({ key, plans = [], last = new Map(), sorts = [], sortDefault, onChange, more = true }) {
+  const R = rankSet(), kidsAge = R.until || 18;
+  const isKid = s => R.kids ? sysOf(s) === "kids" : (s.dob ? ageOn(s.dob) < 18 : false);
+  const FL0 = { sort: sortDefault, group: "", ageMin: "", ageMax: "", belts: [], plans: [], family: "", joined: "", seen: "", bday: false, contact: false };
+  let fl = { ...FL0 };
+  try { fl = { ...FL0, ...JSON.parse(localStorage.getItem(key) || "{}") }; } catch { /* ignore */ }
+  if (!sorts.some(([k]) => k === fl.sort)) fl.sort = sortDefault;
+  const store = () => { try { localStorage.setItem(key, JSON.stringify(fl)); } catch { /* ignore */ } };
+  const count = () => ["group", "family", "joined", "seen"].filter(k => fl[k]).length + (fl.ageMin !== "" || fl.ageMax !== "" ? 1 : 0)
+    + (fl.belts.length ? 1 : 0) + (fl.plans.length ? 1 : 0) + (fl.bday ? 1 : 0) + (fl.contact ? 1 : 0);
+  const match = s => {
+    const age = s.dob ? ageOn(s.dob) : null;
+    if (fl.group === "kids" && !isKid(s)) return false;
+    if (fl.group === "adults" && isKid(s)) return false;
+    if (fl.ageMin !== "" && (age == null || age < Number(fl.ageMin))) return false;
+    if (fl.ageMax !== "" && (age == null || age > Number(fl.ageMax))) return false;
+    if (fl.belts.length && !fl.belts.includes(s.belt || "")) return false;
+    if (fl.plans.length && !fl.plans.includes(s.plan_id || "none")) return false;
+    if (fl.family === "yes" && !s.family_id) return false;
+    if (fl.family === "no" && s.family_id) return false;
+    if (fl.joined && s.joined && daysAgo(s.joined) > Number(fl.joined)) return false;
+    if (fl.seen) { const d = last.get(s.id) ? daysAgo(last.get(s.id)) : 99999; if (fl.seen.startsWith("-") ? d > -Number(fl.seen) : d < Number(fl.seen)) return false; }
+    if (fl.bday && !(s.dob && Number(s.dob.slice(5, 7)) === new Date().getMonth() + 1)) return false;
+    if (fl.contact && (s.email || s.phone || s.families?.payer_email || s.families?.payer_phone)) return false;
+    return true;
+  };
+  const chips = (name, items, chosen, type = "checkbox") => `<div class="fchips">${items.map(([v, l, extra = ""]) => `<label class="fchip"><input type="${type}" name="${name}" value="${esc(v)}" ${(type === "radio" ? chosen === v : chosen.includes(v)) ? "checked" : ""}><span>${extra}${esc(l)}</span></label>`).join("")}</div>`;
+  function open() {
+    const beltItems = [...(R.kids || []), ...R.adults.filter(r => !(R.kids || []).some(k => k.n === r.n))].map(r => [r.n, r.n, beltSvg(r, 0, null, 30) + " "]);
+    const f = sheet("Sort and filter", `
+      ${sorts.length > 1 ? `<p class="flabel">Sort by</p>${chips("sort", sorts, fl.sort, "radio")}` : ""}
+      <p class="flabel">Kids or adults</p>${chips("group", [["", "Everyone"], ["kids", R.kids ? `Kids ranks (under ${kidsAge})` : "Kids (under 18)"], ["adults", R.kids ? "Adult ranks" : "Adults (18+)"]], fl.group, "radio")}
+      <p class="flabel">Age</p><div class="grid2"><label>From<input type="number" name="ageMin" min="0" max="99" value="${esc(fl.ageMin)}" placeholder="Any"></label><label>To<input type="number" name="ageMax" min="0" max="99" value="${esc(fl.ageMax)}" placeholder="Any"></label></div>
+      <p class="flabel">Belt</p>${chips("belts", beltItems, fl.belts)}
+      ${plans.length ? `<p class="flabel">Plan</p>${chips("plans", [...plans.map(p => [p.id, p.name]), ["none", "No plan"]], fl.plans)}` : ""}
+      ${more ? `<p class="flabel">Family</p>${chips("family", [["", "Any"], ["yes", "In a family"], ["no", "Not in a family"]], fl.family, "radio")}
+      <p class="flabel">Joined</p>${chips("joined", [["", "Any time"], ["30", "Last 30 days"], ["90", "Last 3 months"], ["365", "Last year"]], fl.joined, "radio")}
+      <p class="flabel">Last seen</p>${chips("seen", [["", "Any time"], ["-7", "This week"], ["-30", "Last 30 days"], ["30", "Not for 30+ days"], ["90", "Not for 90+ days"]], fl.seen, "radio")}
+      <p class="flabel">Other</p><div class="checks"><label><input type="checkbox" name="bday" ${fl.bday ? "checked" : ""}>Birthday this month</label><label><input type="checkbox" name="contact" ${fl.contact ? "checked" : ""}>Missing an email and phone</label></div>` : ""}
+      <button type="button" class="linkbtn" data-clearf style="margin-top:10px">Clear all filters</button>`, f => {
+      const val = n => f.querySelector(`[name=${n}]:checked`)?.value ?? "";
+      fl = { sort: val("sort") || fl.sort, group: val("group"), ageMin: f.ageMin.value, ageMax: f.ageMax.value, belts: [...f.querySelectorAll("[name=belts]:checked")].map(x => x.value),
+        plans: [...f.querySelectorAll("[name=plans]:checked")].map(x => x.value), family: more ? val("family") : "", joined: more ? val("joined") : "", seen: more ? val("seen") : "",
+        bday: !!f.bday?.checked, contact: !!f.contact?.checked };
+      store(); onChange();
+    }, "Show students");
+    f.querySelector("[data-clearf]").onclick = () => { clear(); f.closest(".sheet-wrap").remove(); };
+  }
+  const clear = () => { fl = { ...FL0, sort: fl.sort }; store(); onChange(); };
+  // The button label says what's on: "Filters", or "Sorted: A–Z · 2 filters".
+  const label = () => { const n = count(), so = sorts.find(([k]) => k === fl.sort), def = fl.sort === sortDefault;
+    return `<span aria-hidden="true">⚙</span> ${n ? `Filters <b class="fcount">${n}</b>` : "Sort & filter"}${!def && so ? `<span class="fsort"> · ${esc(so[1])}</span>` : ""}`; };
+  return { match, count, open, clear, label, get sort() { return fl.sort; } };
+}
+
+
+/* ---------- feedback about the app: goes to KyuConnect support ---------- */
+function feedbackSheet() {
+  const f = sheet("Send feedback", `
+    <p class="note" style="margin-top:0">This goes straight to the ${esc(APP)} team (not to your dojo). Thank you, it really helps.</p>
+    <p class="flabel">What's it about?</p>
+    <div class="fchips">${[["idea", "💡 An idea"], ["problem", "🐞 Something's not working"], ["praise", "🙌 Something I like"], ["other", "💬 Other"]].map(([k, l], i) => `<label class="fchip"><input type="radio" name="kind" value="${k}" ${i ? "" : "checked"}><span>${l}</span></label>`).join("")}</div>
+    <p class="flabel">How would you rate ${esc(APP)}? (optional)</p>
+    <div class="fchips stars">${[1, 2, 3, 4, 5].map(n => `<label class="fchip"><input type="radio" name="rating" value="${n}"><span>${"★".repeat(n)}</span></label>`).join("")}</div>
+    <label>Your feedback<textarea name="message" rows="5" maxlength="4000" required placeholder="Tell us what you think, or what went wrong and what you were doing at the time."></textarea></label>
+    <p class="note">We'll see your email address so we can reply, and which page you were on.</p>`, async f => {
+    const rating = f.querySelector("[name=rating]:checked")?.value;
+    const row = await q(sb.from("app_feedback").insert({ kind: f.querySelector("[name=kind]:checked").value, rating: rating ? Number(rating) : null,
+      message: f.message.value.trim(), page: location.hash.slice(0, 200), device: navigator.userAgent.slice(0, 300) }).select("id").single());
+    sb.functions.invoke("send-email", { body: { feedback_id: row.id } }).catch(() => { /* it's saved either way */ });
+    toast("Thanks! Your feedback has been sent.");
+  }, "Send feedback");
+  return f;
+}
+
+/* ---------- deleting your own account (required for Google Play) ---------- */
+async function deleteAccountSheet() {
+  let soleOwner = false;
+  if (ctx.school && isOwner()) { const team = await sb.rpc("staff_list").then(r => r.data || []); soleOwner = team.filter(t => t.role === "owner").length <= 1; }
+  const name = ctx.school?.name || "";
+  sheet("Delete my account", ctx.school ? (soleOwner
+    ? `<p><b>You're the only owner of ${esc(name)}.</b> Deleting your account also deletes the dojo and <b>everything in it</b>: students, families, attendance, gradings, invoices, forms, files and messages. This can't be undone.</p>
+       <p class="note">Download a backup first (Settings › Import, Xero and backups). If you pay for ${esc(APP)}, cancel your subscription first under Settings › Subscription.</p>
+       <label>Type <b>${esc(name)}</b> to confirm<input name="confirm" required autocomplete="off"></label>`
+    : `<p>Your login will be deleted and you'll lose access to ${esc(name)}. The dojo and its records stay, run by its other owner${isOwner() ? "s" : ""}.</p>`)
+    : `<p>Your login, your profile and your notification choices will be deleted. Your dojo keeps its own records about your children (like attendance and invoices). Ask the dojo if you'd like those removed too.</p>`,
+  async f => {
+    if (!confirm("Delete your account now? This can't be undone.")) return false;
+    await q(sb.rpc("delete_my_account", { p_confirm: f.confirm ? f.confirm.value : "" }));
+    toast("Your account has been deleted.");
+    setTimeout(() => sb.auth.signOut(), 800);
+  }, "Delete my account");
+}
+
+/* ---------- notifications: a list of what needs your attention, under the 🔔 ---------- */
+const STAFF_ALERTS = [["messages", "Messages from parents"], ["signups", "New online sign-ups"], ["forms", "Forms filled in"], ["trials", "Trial classes today"],
+  ["leads", "New enquiries"], ["birthdays", "Birthdays today"], ["allowance", "Students who've used their classes"], ["profiles", "Profile changes by parents"], ["overdue", "Overdue payments"]];
+const PARENT_ALERTS = [["messages", "Messages from the dojo"], ["classnow", "A class is on now (check in)"], ["forms", "Forms to fill in"], ["invoices", "Invoices due"],
+  ["announcements", "Announcements"], ["gradings", "Gradings and belts"], ["allowance", "Classes left on your plan"], ["birthdays", "Birthdays"]];
+let myNotifyCache = null;
+async function myNotify(force) {
+  if (myNotifyCache && !force) return myNotifyCache;
+  const { data } = await sb.from("parent_profiles").select("notify").eq("user_id", ctx.uid).maybeSingle();
+  return (myNotifyCache = data?.notify || {});
+}
+const alertOn = (n, k) => (n?.app || {})[k] !== false;
+const seenKey = () => "kc-alerts-seen-" + (ctx.uid || "");
+const alertsSeen = () => { try { return localStorage.getItem(seenKey()) || ""; } catch { return ""; } };
+const markAlertsSeen = () => { try { localStorage.setItem(seenKey(), new Date().toISOString()); } catch { /* ignore */ } };
+let staffAlertCache = null;
+async function staffAlerts(force) {
+  if (staffAlertCache && !force && Date.now() - staffAlertCache.t < 90000) return staffAlertCache.items;
+  const today = todayIso(), since = addDays(today, -14), n = await myNotify(), own = isOwner();
+  const ok = r => r.data || [];
+  const [studs, review, forms, threads, reads, trials, leads, overdue, allow, profs] = await Promise.all([
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,dob").eq("active", true).order("id")).catch(() => []),
+    sb.from("students").select("id,first_name,last_name,created_at").eq("needs_review", true).then(ok),
+    sb.from("form_requests").select("id,title,completed_at, students(first_name,last_name)").gte("completed_at", since).order("completed_at", { ascending: false }).limit(30).then(ok),
+    sb.from("threads").select("id,kind,title,person,last_at,last_body,last_from_staff").order("last_at", { ascending: false }).limit(50).then(ok),
+    sb.from("thread_reads").select("*").then(ok),
+    sb.from("leads").select("id,name,student_name").eq("trial_date", today).in("status", ["new", "booked"]).then(ok),
+    sb.from("leads").select("id,name,student_name,created_at").eq("status", "new").gte("created_at", since).then(ok),
+    own ? sb.from("invoices").select("id", { count: "exact", head: true }).is("paid_on", null).eq("draft", false).lt("due_on", today).then(r => r.count || 0) : 0,
+    loadAllowances(today),
+    sb.from("student_profiles").select("student_id,updated_at").eq("updated_by", "parent").gte("updated_at", since).then(ok)]);
+  const S = new Map(studs.map(s => [s.id, s])), nm = id => S.get(id) ? fullName(S.get(id)) : "A student", items = [];
+  const add = (k, icon, title, href, at) => { if (alertOn(n, k)) items.push({ k, icon, title, href, at }); };
+  threads.filter(t => unreadOf(t, reads)).forEach(t => add("messages", "💬", `${t.kind === "group" ? "Dojo chat" : esc(t.title || t.person)}: ${esc((t.last_body || "").slice(0, 80))}`, "#/inbox/" + t.id, t.last_at));
+  review.forEach(s => add("signups", "📝", `<b>${esc(fullName(s))}</b> signed up online. Check their details.`, "#/student/" + s.id, s.created_at));
+  forms.forEach(r => add("forms", "✅", `<b>${esc(r.students ? fullName(r.students) : "A student")}</b> filled in ${esc(r.title)}`, "#/response/" + r.id, r.completed_at));
+  trials.forEach(l => add("trials", "🥋", `Trial class today: <b>${esc(l.student_name || l.name)}</b>`, "#/lead/" + l.id, today + "T00:00:00"));
+  leads.forEach(l => add("leads", "📨", `New enquiry from <b>${esc(l.student_name || l.name)}</b>`, "#/lead/" + l.id, l.created_at));
+  studs.filter(s => isBirthday(s.dob, today)).forEach(s => add("birthdays", "🎂", `<b>${esc(fullName(s))}</b> has a birthday today${ageOn(s.dob) ? ` (${ageOn(s.dob)})` : ""}`, "#/student/" + s.id, today + "T00:00:00"));
+  Object.entries(allow).filter(([, a]) => !a.off && a.used >= a.limit).forEach(([id, a]) => add("allowance", "🎫", `<b>${esc(nm(id))}</b> has used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${esc(a.label)}`, "#/student/" + id, today + "T00:00:00"));
+  profs.forEach(p => add("profiles", "👤", `A parent updated <b>${esc(nm(p.student_id))}</b>'s profile`, "#/student/" + p.student_id, p.updated_at));
+  if (own && overdue) add("overdue", "💳", `<b>${overdue}</b> invoice${overdue === 1 ? " is" : "s are"} overdue`, "#/payments", today + "T00:00:00");
+  items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  staffAlertCache = { t: Date.now(), items };
+  return items;
+}
+function parentAlerts(data, kids) {
+  const n = data.profile?.notify || {}, today = todayIso(), items = [];
+  const add = (k, icon, title, href, at) => { if (alertOn(n, k)) items.push({ k, icon, title, href, at }); };
+  if (data.unread) add("messages", "💬", `You have <b>${data.unread}</b> new message${data.unread > 1 ? "s" : ""} from the dojo`, "#/p/messages", new Date().toISOString());
+  kids.forEach(k => {
+    if (k.class_now && !k.class_now.checked_in) add("classnow", "🥋", `<b>${esc(k.class_now.name)}</b> is on now. Check ${esc(k.first_name)} in`, "#/p/home", new Date().toISOString());
+    const a = k.allowance;
+    if (a && !a.off && a.used >= a.limit) add("allowance", "🎫", `${esc(k.first_name)} has used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${esc(a.label)}`, "#/p/progress", today + "T00:00:00");
+    else if (a && !a.off && a.limit - a.used === 1) add("allowance", "🎫", `${esc(k.first_name)} has 1 class left ${esc(a.label)}`, "#/p/progress", today + "T00:00:00");
+    (k.gradings || []).filter(g => g.graded_on >= addDays(today, -30)).slice(0, 2).forEach(g => add("gradings", "🎉", `${esc(k.first_name)} was awarded <b>${esc(rankLabel(g.belt, k, k.school))}</b>${g.stripes ? ` (${g.stripes} stripe${g.stripes > 1 ? "s" : ""})` : ""}`, "#/p/progress", g.graded_on + "T00:00:00"));
+    const g = gradingProgress(k, k.stats || {}, k.school, null);
+    if (g.ready && nextRank(k, k.school)) add("gradings", "⭐", `${esc(k.first_name)} is ready for their next grading`, "#/p/progress", today + "T00:00:00");
+    if (k.dob && isBirthday(k.dob, today)) add("birthdays", "🎂", `Happy birthday, ${esc(k.first_name)}!`, "#/p/home", today + "T00:00:00");
+  });
+  (data.forms || []).filter(x => !x.completed_at).forEach(x => add("forms", "📝", `Please fill in <b>${esc(x.title)}</b> for ${esc(x.student)}`, "#/form/" + x.token, new Date().toISOString()));
+  (data.invoices || []).filter(i => !i.paid_on).forEach(i => add("invoices", "💳", `${esc(i.description)}: <b>${money(i.amount)}</b> ${i.due_on < today ? "is overdue" : "due " + fmtDate(i.due_on)}`, "#/p/me", i.issued_on + "T00:00:00"));
+  (data.announcements || []).filter(x => x.created_at >= addDays(today, -21)).forEach(x => add("announcements", "📣", `<b>${esc(x.title)}</b>`, "#/p/home", x.created_at));
+  return items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+}
+const alertList = (items, seen) => items.length ? `<div class="alerts">${items.map(x => `<a class="alert ${x.at > seen ? "new" : ""}" href="${x.href}"><span class="alert-ic" aria-hidden="true">${x.icon}</span><span class="alert-t"><span>${x.title}</span><small>${x.at ? fmtDate(x.at.slice(0, 10)) : ""}</small></span>${x.at > seen ? `<span class="tag new">New</span>` : ""}</a>`).join("")}</div>`
+  : `<div class="empty"><h2>You're all caught up</h2><p>New messages, sign-ups, forms and more will show here.</p></div>`;
+const bellHtml = href => `<a class="bell" href="${href}" aria-label="Notifications"><span aria-hidden="true">🔔</span><b class="bell-n" hidden></b></a>`;
+function setBell(n) { document.querySelectorAll(".bell-n").forEach(b => { b.hidden = !n; b.textContent = n > 9 ? "9+" : String(n); }); document.querySelectorAll(".bell").forEach(b => b.setAttribute("aria-label", n ? `Notifications, ${n} new` : "Notifications")); }
+async function updateStaffBell() { try { const items = await staffAlerts(); const seen = alertsSeen(); setBell(items.filter(x => x.at > seen).length); } catch { /* not important */ } }
+async function viewAlerts() {
+  const v = loading();
+  const items = await staffAlerts(true), seen = alertsSeen();
+  v.innerHTML = `${head("h2", "Notifications", "", "What needs your attention, newest first.")}${alertList(items, seen)}
+    <p class="note" style="margin-top:14px"><a href="#/settings/notify">Choose which notifications show here</a></p>`;
+  markAlertsSeen(); setBell(0);
+}
+function pAlerts(main, data, { kids }) {
+  const items = parentAlerts(data, kids), seen = alertsSeen();
+  main.innerHTML = `<h1 class="ptitle">Notifications</h1>${alertList(items, seen)}
+    <p class="note" style="margin-top:14px"><a href="#/p/me#notifications">Choose which notifications you get</a></p>`;
+  markAlertsSeen(); setBell(0);
+}
+
+/* ---------- setup guide for dojo owners ---------- */
+async function setupSteps() {
+  const sc = ctx.school, cnt = (t, f = x => x) => f(sb.from(t).select("id", { count: "exact", head: true })).then(r => r.count || 0);
+  const [classes, plans, students, guardians, forms, anns, invites, certs, team] = await Promise.all([
+    cnt("classes", x => x.eq("active", true)), cnt("plans", x => x.eq("active", true)), cnt("students", x => x.eq("active", true)), cnt("guardians"),
+    cnt("forms", x => x.eq("active", true)), cnt("announcements"), cnt("staff_invites"),
+    sb.from("certificate_templates").select("school_id").maybeSingle().then(r => !!r.data), sb.rpc("staff_list").then(r => (r.data || []).length)]);
+  let manual = {};
+  try { manual = JSON.parse(localStorage.getItem("kc-setup-" + sc.id) || "{}"); } catch { /* ignore */ }
+  const pm = sc.payment_methods || {};
+  return [
+    ["classes", "Add your classes", "Days and times, so check-in knows what's on.", "#/classes", classes > 0],
+    ["ranks", "Set up your belts", "Your grades, colours and stripes, and kids ranks if you use them.", "#/settings/grading", !!sc.ranks],
+    ["plans", "Add membership plans", "Prices for each kind of membership, and how many classes each includes.", "#/settings/plans", plans > 0],
+    ["pay", "Choose how members pay", "Bank transfer, PayID, cash or a payment link. Shown on every invoice.", "#/settings/fees", Object.values(pm).some(v => v && (v.on || v === true))],
+    ["students", "Bring in your students", "Import them from your old app or a spreadsheet, or add them one by one. (Or ask us to do it for free.)", "#/import", students > 0],
+    ["parents", "Give parents access", "Add each family's email so parents can see progress, pay and message you.", "#/families", guardians > 0],
+    ["forms", "Set up your membership form", "Parents fill it in and sign on their phone.", "#/forms", forms > 0],
+    ["certs", "Design your grading certificate", "Use the standard design or upload your own.", "#/cert-design", certs],
+    ["staff", "Invite your instructors", "Each gets their own login. They can't see payments.", "#/settings/staff", team > 1 || invites > 0, true],
+    ["kiosk", "Try self check-in", "A tablet at the door, or the QR code poster.", "#/settings/checkin", !!manual.kiosk, true],
+    ["announce", "Post your first announcement", "Parents see it on their members page and can get it by email.", "#/home", anns > 0, true],
+    ["phone", "Add the app to your phone", "iPhone: Share › Add to Home Screen. Android: install from Google Play, or Chrome menu › Install app.", "", !!manual.phone, true]
+  ].map(([k, title, text, href, done, optional]) => ({ k, title, text, href, done: !!done || !!manual[k], optional: !!optional }));
+}
+async function viewSetupGuide() {
+  const v = loading();
+  if (!isOwner()) { v.innerHTML = `<div class="empty"><h2>The setup guide is for the dojo owner</h2></div>`; return; }
+  const steps = await setupSteps(), done = steps.filter(s => s.done).length;
+  v.innerHTML = `${head("h2", "Setup guide", "", `Get ${esc(ctx.school.name)} ready in about 30 minutes. Ticks appear by themselves as you go.`)}
+    <div class="card"><p class="stat" style="margin-top:0"><b>${done}</b> of ${steps.length} done</p><span class="meter" aria-hidden="true"><span style="width:${Math.round(done / steps.length * 100)}%"></span></span></div>
+    <ol class="setup-list">${steps.map((s, i) => `<li class="setup-step ${s.done ? "done" : ""}"><span class="setup-n" aria-hidden="true">${s.done ? "✓" : i + 1}</span>
+      <div><strong>${esc(s.title)}</strong>${s.optional ? ' <span class="tag off">Optional</span>' : ""}<p class="note">${esc(s.text)}</p>
+        <div class="actions">${s.href ? `<a class="btn small ${s.done ? "ghost" : ""}" href="${s.href}">${s.done ? "Open" : "Start"}</a>` : ""}${!s.done && ["kiosk", "phone"].includes(s.k) ? `<button type="button" class="btn ghost small" data-done="${s.k}">Mark as done</button>` : ""}</div></div></li>`).join("")}</ol>
+    <div class="card"><p style="margin-top:0"><strong>Rather we did it?</strong> Setup is free: send us your old app's export and we'll bring everything across.</p>
+      <div class="actions"><a class="btn ghost small" href="${esc(freeSetupMail())}">🎁 Ask for free setup</a><button type="button" class="btn ghost small" id="sg-fb">Send feedback</button></div></div>`;
+  v.onclick = e => {
+    const b = e.target.closest("[data-done]");
+    if (b) { let m = {}; try { m = JSON.parse(localStorage.getItem("kc-setup-" + ctx.school.id) || "{}"); m[b.dataset.done] = true; localStorage.setItem("kc-setup-" + ctx.school.id, JSON.stringify(m)); } catch { /* ignore */ } route(); }
+    if (e.target.closest("#sg-fb")) feedbackSheet();
+  };
+}
+// A card on Home until the setup guide is finished (or hidden).
+async function setupCard(v) {
+  if (!isOwner()) return;
+  try { if (localStorage.getItem("kc-setup-hide-" + ctx.school.id)) return; } catch { /* ignore */ }
+  const steps = await setupSteps(), need = steps.filter(s => !s.optional), done = need.filter(s => s.done).length;
+  if (done === need.length || !v.isConnected) return;
+  const next = need.find(s => !s.done), el = document.createElement("div");
+  el.className = "card setup-card";
+  el.innerHTML = `<div class="hrow-wrap"><strong>🚀 Setup guide: ${done} of ${need.length} done</strong><button type="button" class="linkbtn" data-hide>Hide</button></div>
+    <span class="meter" aria-hidden="true"><span style="width:${Math.round(done / need.length * 100)}%"></span></span>
+    <p class="note">Next: <b>${esc(next.title)}</b>. ${esc(next.text)}</p><div class="actions"><a class="btn small" href="${next.href || "#/setup"}">${esc(next.title)}</a><a class="btn ghost small" href="#/setup">See all steps</a></div>`;
+  el.querySelector("[data-hide]").onclick = () => { try { localStorage.setItem("kc-setup-hide-" + ctx.school.id, "1"); } catch { /* ignore */ } el.remove(); };
+  v.prepend(el);
+}
+
+/* ---------- a guide for parents: what's where in the app ---------- */
+function pGuide(main, data, { kids }) {
+  const k = kids[0]?.first_name || "your child";
+  const sec = (ic, t, body, href) => `<section class="card guide-sec"><h2><span aria-hidden="true">${ic}</span> ${t}</h2>${body}${href ? `<a class="btn ghost small" href="${href}">Open ${t}</a>` : ""}</section>`;
+  main.innerHTML = `<h1 class="ptitle">How to use the app</h1>
+    <p class="muted">Everything is in the tabs at the bottom of the screen. Here's what each one does.</p>
+    ${sec("🏠", "Home", `<p>News from the dojo, forms waiting for you, and a card for each child. When a class is on, a <b>Check in</b> button appears here.</p>`, "#/p/home")}
+    ${sec("🥋", "Progress", `<p>${esc(k)}'s belt, how close they are to their next grading, classes attended, badges, and what to practise for the next grading.</p>`, "#/p/progress")}
+    ${sec("📚", "Library", `<p>Syllabus sheets, kata videos and grading information from the dojo.</p>`, "#/p/library")}
+    ${sec("💬", "Messages", `<p>Ask the dojo a question privately, or join the dojo chat if your dojo has it turned on.</p>`, "#/p/messages")}
+    ${sec("👤", "Me", `<p>Your child's profile (photo, preferred name, anything instructors should know), invoices and how to pay, forms, documents, your contact details and which emails you get.</p>`, "#/p/me")}
+    ${sec("🔔", "Notifications", `<p>The bell at the top shows what needs your attention: new messages, forms to fill in, invoices, gradings and more.</p>`, "#/p/alerts")}
+    <section class="card guide-sec"><h2><span aria-hidden="true">📱</span> Tips</h2><ul>
+      <li><b>Add it to your phone:</b> on iPhone tap Share › Add to Home Screen; on Android install it from Google Play or tap the Chrome menu › Install app.</li>
+      <li><b>Checking in:</b> scan the QR code poster at the dojo, or tap Check in on Home when a class is on.</li>
+      <li><b>Signing in:</b> use the email or mobile number the dojo has for you. We'll send you a code each time, so there's no password to remember.</li>
+      <li><b>Something not right?</b> Message the dojo, or tap Send feedback on the Me tab to tell the app team.</li></ul></section>`;
+  try { localStorage.setItem("kc-pguide-seen", "1"); } catch { /* ignore */ }
 }
 
 /* ---------- students list ---------- */
@@ -2363,8 +2768,6 @@ async function viewStudents(startFilter) {
     seen: (a, b) => (last.get(a.id) || "0").localeCompare(last.get(b.id) || "0"),
     belt: (a, b) => (belts.indexOf(b.belt) - belts.indexOf(a.belt)) || ((b.stripes || 0) - (a.stripes || 0)) || fullName(a).localeCompare(fullName(b)),
     age: (a, b) => !a.dob - !b.dob || (b.dob || "").localeCompare(a.dob || "") };
-  let sortBy = "name";
-  try { sortBy = localStorage.getItem("s-sort") || "name"; } catch { /* storage unavailable */ }
   const away = s => { const l = last.get(s.id); return l ? daysAgo(l) : daysAgo(s.joined); };
   const isLapsed = s => s.active && !onHold(s) && away(s) >= LAPSED_DAYS;
   const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],["archived","Archived"]];
@@ -2372,67 +2775,23 @@ async function viewStudents(startFilter) {
   const counts = Object.fromEntries(FILTERS.map(([k]) => [k, students.filter(match[k]).length]));
   let term = "", filter = match[startFilter] ? startFilter : counts.review ? "review" : "active", selecting = false;
   const sel = new Set();
-  // More filters, in a pop-up: kids/adults, age, belt, plan, family, joined, last seen and more.
-  const R = rankSet(), kidsAge = R.until || 18;
-  const isKid = s => R.kids ? sysOf(s) === "kids" : (s.dob ? ageOn(s.dob) < 18 : false);
-  const FL0 = { group: "", ageMin: "", ageMax: "", belts: [], plans: [], family: "", joined: "", seen: "", bday: false, contact: false };
-  let fl = { ...FL0 };
-  try { fl = { ...FL0, ...JSON.parse(sessionStorage.getItem("s-filters") || "{}") }; } catch { /* ignore */ }
-  const flCount = () => ["group", "family", "joined", "seen"].filter(k => fl[k]).length + (fl.ageMin !== "" || fl.ageMax !== "" ? 1 : 0)
-    + (fl.belts.length ? 1 : 0) + (fl.plans.length ? 1 : 0) + (fl.bday ? 1 : 0) + (fl.contact ? 1 : 0);
-  const flMatch = s => {
-    const age = s.dob ? ageOn(s.dob) : null;
-    if (fl.group === "kids" && !isKid(s)) return false;
-    if (fl.group === "adults" && isKid(s)) return false;
-    if (fl.ageMin !== "" && (age == null || age < Number(fl.ageMin))) return false;
-    if (fl.ageMax !== "" && (age == null || age > Number(fl.ageMax))) return false;
-    if (fl.belts.length && !fl.belts.includes(s.belt || "")) return false;
-    if (fl.plans.length && !fl.plans.includes(s.plan_id || "none")) return false;
-    if (fl.family === "yes" && !s.family_id) return false;
-    if (fl.family === "no" && s.family_id) return false;
-    if (fl.joined && daysAgo(s.joined) > Number(fl.joined)) return false;
-    if (fl.seen) { const d = last.get(s.id) ? daysAgo(last.get(s.id)) : 99999; if (fl.seen.startsWith("-") ? d > -Number(fl.seen) : d < Number(fl.seen)) return false; }
-    if (fl.bday && !(s.dob && Number(s.dob.slice(5, 7)) === new Date().getMonth() + 1)) return false;
-    if (fl.contact && (s.email || s.phone || s.families?.payer_email || s.families?.payer_phone)) return false;
-    return true;
-  };
-  const chipBox = (name, items, chosen) => `<div class="fchips">${items.map(([v, l, extra = ""]) => `<label class="fchip"><input type="checkbox" name="${name}" value="${esc(v)}" ${chosen.includes(v) ? "checked" : ""}><span>${extra}${esc(l)}</span></label>`).join("")}</div>`;
-  const radioBox = (name, items, cur) => `<div class="fchips">${items.map(([v, l]) => `<label class="fchip"><input type="radio" name="${name}" value="${esc(v)}" ${cur === v ? "checked" : ""}><span>${esc(l)}</span></label>`).join("")}</div>`;
-  function openFilters() {
-    const beltItems = [...(R.kids || []), ...R.adults.filter(r => !(R.kids || []).some(k => k.n === r.n))].map(r => [r.n, r.n, beltSvg(r, 0, R.tip, 30) + " "]);
-    const f = sheet("Filter students", `
-      <p class="flabel">Kids or adults</p>${radioBox("group", [["", "Everyone"], ["kids", R.kids ? `Kids ranks (under ${kidsAge})` : "Kids (under 18)"], ["adults", R.kids ? "Adult ranks" : "Adults (18+)"]], fl.group)}
-      <p class="flabel">Age</p><div class="grid2"><label>From<input type="number" name="ageMin" min="0" max="99" value="${esc(fl.ageMin)}" placeholder="Any"></label><label>To<input type="number" name="ageMax" min="0" max="99" value="${esc(fl.ageMax)}" placeholder="Any"></label></div>
-      <p class="flabel">Belt</p>${chipBox("belts", beltItems, fl.belts)}
-      ${plans.length ? `<p class="flabel">Plan</p>${chipBox("plans", [...plans.map(p => [p.id, p.name]), ["none", "No plan"]], fl.plans)}` : ""}
-      <p class="flabel">Family</p>${radioBox("family", [["", "Any"], ["yes", "In a family"], ["no", "Not in a family"]], fl.family)}
-      <p class="flabel">Joined</p>${radioBox("joined", [["", "Any time"], ["30", "Last 30 days"], ["90", "Last 3 months"], ["365", "Last year"]], fl.joined)}
-      <p class="flabel">Last seen</p>${radioBox("seen", [["", "Any time"], ["-7", "This week"], ["-30", "Last 30 days"], ["30", "Not for 30+ days"], ["90", "Not for 90+ days"]], fl.seen)}
-      <p class="flabel">Other</p><div class="checks"><label><input type="checkbox" name="bday" ${fl.bday ? "checked" : ""}>Birthday this month</label><label><input type="checkbox" name="contact" ${fl.contact ? "checked" : ""}>Missing an email and phone</label></div>
-      <button type="button" class="linkbtn" data-clearf style="margin-top:10px">Clear all filters</button>`, f => {
-      fl = { group: f.group.value, ageMin: f.ageMin.value, ageMax: f.ageMax.value, belts: [...f.querySelectorAll("[name=belts]:checked")].map(x => x.value),
-        plans: [...f.querySelectorAll("[name=plans]:checked")].map(x => x.value), family: f.family.value, joined: f.joined.value, seen: f.seen.value, bday: f.bday.checked, contact: f.contact.checked };
-      try { sessionStorage.setItem("s-filters", JSON.stringify(fl)); } catch { /* ignore */ }
-      draw();
-    }, "Show students");
-    f.querySelector("[data-clearf]").onclick = () => { fl = { ...FL0 }; try { sessionStorage.removeItem("s-filters"); } catch { /* ignore */ } f.closest(".sheet-wrap").remove(); draw(); };
-  }
+  const SF = studentFilter({ key: "s-filters", plans, last, sortDefault: "name", onChange: () => draw(),
+    sorts: [["name", "Name A–Z"], ["seen", "Least recently seen"], ["belt", "Belt (highest first)"], ["age", "Age (youngest first)"]] });
 
   v.innerHTML = `${subnav("students")}${planBanner(usage)}
-    <div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost" id="s-filt" aria-haspopup="dialog">Filters</button><span id="sel-slot">${selectToggle(false)}</span><a class="btn" href="#/student/new">Add</a></div>
+    <div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost fbtn" id="s-filt" aria-haspopup="dialog">Sort & filter</button><span id="sel-slot">${selectToggle(false)}</span><a class="btn" href="#/student/new">Add</a></div>
     <div id="s-active-f"></div>
     <div class="seg" id="s-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}${counts[k] && k !== "active" && k !== "archived" ? ` <b>${counts[k]}</b>` : ""}</button>`).join("")}</div>
-    <div class="bar" style="margin-bottom:6px"><div class="stat" id="s-stat" style="flex:1;margin:0"></div>
-      <label class="sortby">Sort<select id="s-sort">${[["name","Name"],["seen","Least recently seen"],["belt","Belt (highest first)"],["age","Age (youngest first)"]].map(([k, l]) => opt(k, l, sortBy)).join("")}</select></label></div>
+    <div class="stat" id="s-stat" style="margin:0 0 6px"></div>
     <div class="list" id="s-list"></div>`;
   const list = document.getElementById("s-list");
   let shown = [];
   function draw() {
     document.querySelectorAll("#s-seg button").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
     const t = term.toLowerCase();
-    const rows = shown = students.filter(match[filter]).filter(s => fullName(s).toLowerCase().includes(t)).filter(flMatch).sort(SORTS[sortBy] || SORTS.name);
-    const nf = flCount();
-    document.getElementById("s-filt").innerHTML = nf ? `Filters <b class="fcount">${nf}</b>` : "Filters";
+    const rows = shown = students.filter(match[filter]).filter(s => fullName(s).toLowerCase().includes(t)).filter(SF.match).sort(SORTS[SF.sort] || SORTS.name);
+    const nf = SF.count();
+    document.getElementById("s-filt").innerHTML = SF.label();
     document.getElementById("s-active-f").innerHTML = nf ? `<p class="stat fsum">${rows.length} match your filters · <button type="button" class="linkbtn" id="s-clearf">Clear filters</button></p>` : "";
     document.getElementById("sel-slot").innerHTML = selectToggle(selecting);
     bulkBar(selecting ? sel.size : 0, studentBulk(), guard(async k => {
@@ -2465,7 +2824,6 @@ async function viewStudents(startFilter) {
     }).join("") || `<p class="muted">Nobody here.</p>`;
   }
   document.getElementById("s-q").oninput = e => { term = e.target.value; draw(); };
-  document.getElementById("s-sort").onchange = e => { sortBy = e.target.value; try { localStorage.setItem("s-sort", sortBy); } catch { /* storage unavailable */ } draw(); };
   document.getElementById("s-seg").onclick = e => { const b = e.target.closest("[data-f]"); if (b) { filter = b.dataset.f; draw(); } };
   list.onclick = guard(async e => {
     const n = e.target.closest("[data-nudge]"); if (!n) return;
@@ -2475,8 +2833,8 @@ async function viewStudents(startFilter) {
   list.onchange = e => { const c = e.target.closest("[data-sel]"); if (!c) return; c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); draw(); };
   v.addEventListener("click", e => {
     if (e.target.closest("#sel-toggle")) { selecting = !selecting; if (!selecting) sel.clear(); draw(); }
-    if (e.target.closest("#s-filt")) openFilters();
-    if (e.target.closest("#s-clearf")) { fl = { ...FL0 }; try { sessionStorage.removeItem("s-filters"); } catch { /* ignore */ } draw(); }
+    if (e.target.closest("#s-filt")) SF.open();
+    if (e.target.closest("#s-clearf")) SF.clear();
     if (e.target.closest("#sel-all")) { const all = shown.every(x => sel.has(x.id)); shown.forEach(x => all ? sel.delete(x.id) : sel.add(x.id)); draw(); }
   });
   draw();
@@ -2490,7 +2848,7 @@ function profileCardHtml(s, prof) {
       ${p.instructor_note ? `<p class="ci-note" style="margin:4px 0 0">⚠ ${esc(p.instructor_note)}</p>` : `<p class="note" style="margin:2px 0 0">No note for instructors.</p>`}
       ${p.updated_by === "parent" ? `<p class="note" style="margin:2px 0 0">Updated by a parent ${fmtDate(p.updated_at)}</p>` : ""}</div></div>
     <details class="prof-edit"><summary class="linkbtn">Edit profile</summary>
-      <form id="prof-f" style="margin-top:10px"><div class="grid2"><label>Preferred name (shown at check-in)<input name="preferred_name" maxlength="40" value="${esc(p.preferred_name)}" placeholder="e.g. Alex"></label>
+      <form id="prof-f" style="margin-top:10px"><div class="grid2"><label>Preferred name (shown at check-in)<input name="preferred_name" maxlength="40" value="${esc(p.preferred_name)}" placeholder="e.g. Johnny"></label>
         <label>Photo<input type="file" name="photo" accept="image/*"></label></div>
         <label>Note for instructors (allergies, medical, anything to know)<input name="instructor_note" maxlength="300" value="${esc(p.instructor_note)}" placeholder="e.g. Asthma: inhaler in bag"></label>
         <div class="actions"><button class="btn small" type="submit">Save profile</button>${p.photo ? `<button class="btn ghost small" type="button" id="prof-nophoto">Remove photo</button>` : ""}</div>
@@ -3683,7 +4041,7 @@ function gradingEventSheet(ev = null) {
     <div class="grid2"><label>Date<input type="date" name="held_on" required value="${esc(ev?.held_on || addDays(todayIso(), 21))}"></label><label>Start time<input type="time" name="starts_at" value="${esc((ev?.starts_at || "").slice(0, 5))}"></label></div>
     <label>Where<input name="location" maxlength="120" value="${esc(ev?.location)}" placeholder="e.g. Main dojo"></label>
     ${isOwner() ? `<label>Grading fee per student (optional)<input type="number" name="fee" min="0" step="0.01" value="${ev ? ev.fee ?? "" : ctx.school.grading_fee ?? ""}"></label>` : ""}
-    <label>Signed by (printed on certificates)<input name="signer" maxlength="80" value="${esc(ev?.signer || "")}" placeholder="e.g. Sensei Bradley Chisholm"></label>
+    <label>Signed by (printed on certificates)<input name="signer" maxlength="80" value="${esc(ev?.signer || "")}" placeholder="e.g. Sensei John Smith"></label>
     <label>Notes for students (optional)<textarea name="notes" rows="3" maxlength="1000" placeholder="e.g. Arrive 15 minutes early in a clean gi.">${esc(ev?.notes)}</textarea></label>`, async f => {
     const rec = { name: f.name.value.trim(), held_on: f.held_on.value, starts_at: nullIfEmpty(f.starts_at.value), location: nullIfEmpty(f.location.value),
       signer: nullIfEmpty(f.signer.value), notes: nullIfEmpty(f.notes.value), ...(f.fee ? { fee: f.fee.value === "" ? null : Number(f.fee.value) } : {}) };
@@ -3834,7 +4192,7 @@ function drawCert(cv, lay, tplImg, c, sign) {
     if (r.c2) { g.fillStyle = r.c2; r.p === "centre" ? g.fillRect(x, y + h / 3, w, h / 3) : g.fillRect(x, y + h / 2, w, h / 2); }
     let bx = x + w - w * 0.08; const bw = w * 0.03;
     for (let i = 0; i < (r.sn || 0); i++, bx -= bw * 1.9) { g.fillStyle = r.sc; g.fillRect(bx, y, bw, h); }
-    const tip = c.tip || "#ffffff", t = Math.abs(lum(tip) - lum(r.c1)) < 0.25 ? (lum(r.c1) > 0.5 ? "#111111" : "#ffffff") : tip;
+    const t = earnedColour(r);
     for (let i = 0; i < Math.min(c.stripes || 0, 6); i++, bx -= bw * 1.9) { g.fillStyle = t; g.fillRect(bx, y, bw, h); }
     g.restore(); g.strokeStyle = "rgba(0,0,0,.35)"; g.lineWidth = Math.max(2, w * 0.006); g.strokeRect(x, y, w, h);
   };
@@ -3916,7 +4274,7 @@ async function viewCertificate(kind, id) {
   root.innerHTML = `<div class="cert-bar no-print"><a class="btn ghost small" href="${back}">‹ Back</a>
       ${pickMode ? `<div class="cert-pick"><label>Student<select id="cp-s">${list.map(s => opt(s.id, fullName(s), pick.sid)).join("")}</select></label>
         <label>Grade<select id="cp-b"></select></label><label>Stripes<select id="cp-st"></select></label><label>Date<input type="date" id="cp-d" value="${pick.date}"></label></div>` : ""}
-      <div class="cert-pick"><label>Signed by<input id="c-signer" value="${esc(sign.name)}" maxlength="80" placeholder="e.g. Sensei Bradley Chisholm"></label>
+      <div class="cert-pick"><label>Signed by<input id="c-signer" value="${esc(sign.name)}" maxlength="80" placeholder="e.g. Sensei John Smith"></label>
         <label>Their rank<input id="c-rank" value="${esc(sign.rank)}" maxlength="60" placeholder="e.g. 3rd Dan, Chief Instructor"></label>
         <label>Signature<select id="c-mode">${opt("line", "Line to sign by hand", sign.mode)}${lay.sign.image ? opt("drawn", "Saved signature", sign.mode) : ""}${opt("typed", "Typed name", sign.mode)}${opt("none", "No signature", sign.mode)}</select></label></div>
       <div class="actions"><button class="btn small" id="c-dl">Download</button><button class="btn ghost small" id="c-print">Print</button>${isOwner() ? `<a class="btn ghost small" href="#/cert-design">Change design</a>` : ""}${helpBtn("certdesign")}</div></div>
@@ -3960,7 +4318,7 @@ async function viewCertDesign() {
   const tpl = await loadCertTemplate();
   let lay = tpl.layout, image = tpl.image, img = await loadImg(image), sigImg = await loadImg(lay.sign.image), dirty = false, sel = "name";
   const R = rankSet(), sampleRank = R.adults[Math.min(1, R.adults.length - 1)] || normRank({ n: "10th Kyu", l: "Orange" });
-  const sample = () => ({ name: "Jordan Smith", rank: sampleRank, stripes: 0, date: todayIso(), school: ctx.school.name, tip: R.tip });
+  const sample = () => ({ name: "John Smith", rank: sampleRank, stripes: 0, date: todayIso(), school: ctx.school.name, tip: R.tip });
   v.innerHTML = `<a class="link" href="#/settings/certs" style="margin-top:0">‹ Settings</a>
     ${head("h2", "Certificate design", "certdesign", "Every certificate fills in the student's name, grade and date for you.")}
     <div class="seg" id="cd-mode" role="group" aria-label="Design">${[["standard", "Standard design"], ["custom", "My own design"]].map(([k, l]) => `<button type="button" data-mode="${k}">${l}</button>`).join("")}</div>
@@ -3977,7 +4335,7 @@ async function viewCertDesign() {
       <div class="cd-fields" id="cd-fields"></div></div>
     <div class="card">${head("h3", "Signature", "certdesign", "")}
       <div class="checks" id="cd-sign">${[["line", "A line to sign by hand"], ["drawn", "Sign on screen (saved for every certificate)"], ["typed", "Typed name"], ["none", "No signature"]].map(([k, l]) => `<label><input type="radio" name="cd-sm" value="${k}" ${lay.sign.mode === k ? "checked" : ""}>${l}</label>`).join("")}</div>
-      <div class="grid2"><label>Instructor's name<input id="cd-sname" maxlength="80" value="${esc(lay.sign.name)}" placeholder="e.g. Sensei Bradley Chisholm"></label>
+      <div class="grid2"><label>Instructor's name<input id="cd-sname" maxlength="80" value="${esc(lay.sign.name)}" placeholder="e.g. Sensei John Smith"></label>
         <label>Instructor's rank or title<input id="cd-srank" maxlength="60" value="${esc(lay.sign.rank)}" placeholder="e.g. 3rd Dan, Chief Instructor"></label></div>
       <div id="cd-pad-wrap"><p class="note">Sign in the box with your finger or mouse.</p><canvas id="cd-pad" class="sig-pad" width="600" height="200" aria-label="Signature pad"></canvas>
         <div class="actions"><button type="button" class="btn ghost small" id="cd-pad-clear">Clear</button></div></div></div>
@@ -4746,7 +5104,7 @@ function settingsSaveBar() {
 
 async function viewSettings(id) {
   const v = loading(), school = ctx.school;
-  const plans = await loadPlans();
+  const [plans, myN] = await Promise.all([loadPlans(), myNotify(true).catch(() => ({}))]);
   const base = location.origin + location.pathname;
   const signupUrl = `${base}#/signup/${school.id}`, trialUrl = `${base}#/trial/${school.id}`;
   const embed = `<iframe src="${trialUrl}" title="Book a free trial" style="width:100%;height:1100px;border:0"></iframe>`;
@@ -4761,7 +5119,7 @@ async function viewSettings(id) {
     online: "signup sign-up sign up waiver trial booking form website embed link", members: "parents parent members page chat messages notifications login",
     checkin: "self check-in checkin kiosk tablet qr poster", staff: "instructors instructor staff logins invite team roles", data: "import export xero backup backups csv gymdesk revolutionise spreadsheet accountant",
     certs: "certificate certificates template design signature sign print download", subscription: "subscription kyuconnect plan billing stripe price limit upgrade",
-    account: "password email login name sign out signout logout", support: "help contact support privacy policy" };
+    account: "password email login name sign out signout logout delete account remove", notify: "notifications notification bell alerts emails email messages", support: "help contact support privacy policy feedback setup guide" };
   const grp = (k, icon, title, line, body, help = "") => `<details class="sgroup" id="set-${k}" data-sec="${k}" data-k="${KEYS[k] || ""}"${want === k ? " open" : ""}>
     <summary><span class="sg-ico" aria-hidden="true">${icon}</span><span class="sg-t"><b>${title}</b><small>${line}</small></span>
       <span class="sg-dirty" hidden>Not saved</span>${helpBtn(help)}<span class="sg-chev" aria-hidden="true"></span></summary>
@@ -4801,6 +5159,10 @@ async function viewSettings(id) {
         <label><input type="radio" name="chat_mode" value="everyone" ${school.chat_mode === "everyone" ? "checked" : ""}>Everyone can chat (you can remove messages)</label></div>`, "messages") : ""}`;
   groups.push(
     grp("members", "👨‍👩‍👧", "Parents and dojo chat", owner ? "How parents sign in, and whether they can chat" : "How parents sign in", members, "notify"),
+    grp("notify", "🔔", "Notifications", "What shows under the bell, and which emails go out", sub("f-notify", "Show under the 🔔", `
+      <div class="checks">${STAFF_ALERTS.filter(([k]) => owner || k !== "overdue").map(([k, l]) => `<label><input type="checkbox" name="app_${k}" ${alertOn(myN, k) ? "checked" : ""}>${esc(l)}</label>`).join("")}</div>
+      <p class="note">These are just for you${owner ? "" : " (each instructor chooses their own)"}. Parents choose their own on their members page.</p>`)
+      + `<p class="flabel" style="margin-top:16px">Emails</p><p class="note" style="margin-top:0">When a parent messages the dojo, an email goes to ${esc(school.reply_email || "the owner's email")}${owner ? ` (change it under Fees and payments › Automatic billing › replies)` : ""}. Parents get invoices and reminders by email, and choose whether they also get announcements, replies and progress news.</p>`),
     grp("checkin", "✅", "Self check-in", "A tablet at the door, or a QR code poster", `${desc("Let students check themselves in: a tablet at the door, or a QR code poster parents scan with their phone.")}
       <div class="qr-wrap"><div id="qr-box" class="qr-box"></div>
         <div><p><strong>QR code poster</strong></p><p class="note">Parents scan it, sign in to the members page and tap Check in. It works from 45 minutes before a class until 15 minutes after it.</p>
@@ -4824,13 +5186,13 @@ async function viewSettings(id) {
     grp("subscription", "⭐", "Subscription", `Your ${esc(APP)} plan and student limit`, `<div id="subcard">${subscriptionSummary(school)}</div>`));
   groups.push(
     grp("account", "🔑", "Your login", "Your name, email and password", `<p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
-      <form id="acc-name" class="bar sform-inline"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. Sensei Brad)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
+      <form id="acc-name" class="bar sform-inline"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. Sensei John)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
       <form id="acc-email" class="bar" style="margin-top:10px"><input type="email" name="email" required placeholder="New email address" aria-label="New email address" style="margin-top:0"><button class="btn small" type="submit">Change email</button></form>
       <form id="acc-pass" class="bar" style="margin-top:10px"><input type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="New password (8+ characters)" aria-label="New password" style="margin-top:0"><button class="btn small" type="submit">Change password</button></form>
-      <button type="button" class="btn ghost" id="out" style="margin-top:14px">Sign out</button>`, "account"),
+      <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
-      <div class="actions"><a class="btn" id="support" href="#">Contact support</a>${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 11</p>`));
+      <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
+      <p class="note">${esc(SUPPORT)} · Build 12</p>`));
 
   v.innerHTML = `<h2>Settings</h2>
     <div class="set-search"><input type="search" id="set-q" placeholder="Search settings, e.g. belts, password, PayID" aria-label="Search settings" autocomplete="off"></div>
@@ -4883,7 +5245,7 @@ async function viewSettings(id) {
   if (qrBox) qrBox.innerHTML = window.KCQR ? window.KCQR(appUrl() + "#/here", 150) : `<p class="note">QR code unavailable</p>`;
   document.getElementById("support").href = mailHref(SUPPORT, `${APP} support – ${school.name}`, [
     "Hi,", "", "(Describe your question or what went wrong here.)", "", "", "----", `Dojo: ${school.name}`, `Login: ${ctx.email || ""}`,
-    `Role: ${ctx.role || "owner"}`, `App: build 11, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
+    `Role: ${ctx.role || "owner"}`, `App: build 12, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
 
   const nameForm = document.getElementById("acc-name");
   staffName().then(n => { const i = nameForm.display_name; if (i && staffNameCache && !fieldChanged(i)) { i.value = n; i.defaultValue = n; } });
@@ -4904,6 +5266,14 @@ async function viewSettings(id) {
     const { error } = await sb.auth.updateUser({ password: e.target.password.value });
     if (error) { toast(/reauth|recent/i.test(error.message) ? "For security, sign out and back in, then change your password." : error.message, true); return; }
     toast("Password changed"); e.target.reset();
+  });
+  document.getElementById("fb-btn").onclick = () => feedbackSheet();
+  document.getElementById("acc-del").onclick = guard(() => deleteAccountSheet());
+  track(document.getElementById("f-notify"), "Notifications", async f => {
+    const cur = await myNotify(true);
+    const notify = { ...cur, app: { ...(cur.app || {}), ...Object.fromEntries(STAFF_ALERTS.filter(([k]) => f["app_" + k]).map(([k]) => [k, f["app_" + k].checked])) } };
+    await q(sb.from("parent_profiles").upsert({ user_id: ctx.uid, notify, updated_at: new Date().toISOString() }, { onConflict: "user_id" }));
+    myNotifyCache = notify; staffAlertCache = null; setTimeout(updateStaffBell, 100);
   });
   const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, () => sb.auth.signOut()); else sb.auth.signOut(); };
   document.getElementById("out").onclick = signOut;

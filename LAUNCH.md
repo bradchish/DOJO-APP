@@ -109,33 +109,36 @@ Do all of this in Stripe **Test mode** first (card 4242 4242 4242 4242). Then re
 - [ ] Settings › Manage billing › cancel → after Stripe processes it, the dojo shows as cancelled.
 
 ## 5. Google Play
-1. **Developer account** at play.google.com/console (one-off fee).
-   - A **personal** account must run a closed test with **12 testers for 14 days** before going public. Your own dojo's parents are perfect testers.
+The app goes on Google Play as a "Trusted Web Activity": a small Android app that opens app.kyuconnect.com.au full screen. Every update you push to GitHub shows up in the Android app straight away; you only rebuild it to change the name or icon.
+
+1. **Developer account** at play.google.com/console (one-off fee, plus identity checks).
+   - A **personal** account must run a closed test with **12 testers for 14 days in a row** before going public. Your own dojo's parents are perfect testers.
    - An **organization** account skips that, but needs a D-U-N-S number.
-2. **Build the Android app** at **pwabuilder.com**: enter your domain › Package for stores › Android.
-   - **Package ID**: e.g. `com.yourbrand.dojotracker`. This can **never** change.
-   - **Start URL**: `/?app=android`. This is how the app knows to hide prices and Subscribe buttons, which Google's payments policy requires.
-   - **Signing key**: let PWABuilder create one, then **back up the key file and passwords somewhere safe**. Without them you can't update the app.
-   - Before uploading, check that the package targets the Android API level Google currently requires. Play Console tells you if it doesn't.
-3. **Play Console** › Create app › upload the `.aab` (start in **Closed testing**).
-4. **Link the app to your site.** Play Console › Test and release › App integrity › App signing: copy the **SHA-256 fingerprint**. Put it and your package ID into `.well-known/assetlinks.json`, then push. Until you do, the app shows a browser address bar.
+2. **Build the Android app** at **pwabuilder.com**: enter `https://app.kyuconnect.com.au` › Package for stores › Android › Options:
+   - **Package ID**: `au.com.kyuconnect.app`. This can **never** change.
+   - **App name** and **Launcher name**: `KyuConnect`.
+   - **Start URL**: `/?app=android#/home`. This is how the app knows to hide prices and Subscribe buttons, which Google's payments policy requires.
+   - **Status bar and splash colour**: `#14161c`.
+   - **Signing key**: "Create new". Download the zip and **back up the key file and the passwords in signing-key-info.txt** somewhere safe (e.g. a password manager and a USB stick). Without them you can't update the app.
+   - Check the package targets the Android version Google currently requires; Play Console tells you if not.
+3. **Play Console** › Create app: name KyuConnect, default language English (Australia), App, Free. Upload the `.aab` from the zip to **Closed testing** (or Internal testing first to try it yourself).
+4. **Link the app to your site** so it opens without an address bar:
+   - Play Console › Test and release › App integrity › **App signing**: copy the **SHA-256** of the *App signing key certificate* (and of the *Upload key certificate*).
+   - Open `.well-known/assetlinks.json` in this project. Put `au.com.kyuconnect.app` as the package name and both fingerprints in the list, e.g. `["AA:BB:…", "CC:DD:…"]`. Upload it to GitHub.
+   - Check `https://app.kyuconnect.com.au/.well-known/assetlinks.json` opens in a browser. If the app still shows an address bar, a fingerprint is wrong.
 5. **Store listing**:
-   - 512×512 icon (use `icon-512.png`)
-   - 1024×500 feature graphic
-   - at least 2 phone screenshots
-   - short and full description
-   - privacy policy URL (`https://your-domain/privacy.html`)
-6. **App content**:
-   - **Target audience**: 18+. The app is for dojo staff and parents. Don't target children; Google's Families rules don't suit this kind of app.
-   - **Data safety**: declare
-     - names, emails, phone numbers
-     - dates of birth
-     - health info (injury/medical notes)
-     - financial info (invoices)
-     - signatures/photos
-     - that data is encrypted in transit and that users can request deletion.
-   - **App access**: reviewers need a login. Create a demo dojo (mark it comped in the `schools` table), add sample students, and give Google the staff email and password.
-7. **No buying inside the app.** Never add prices, "Subscribe" buttons or links to your pricing page inside the Android app. Dojos subscribe on your website; Google allows the app to be login-only. The app already hides these when opened from the Play Store build.
+   - App icon: `icon-512.png`. Feature graphic: `feature-graphic.png` (1024×500, in this project).
+   - At least 2 phone screenshots: take them on your phone (Check-in, a student, the parents' Progress page).
+   - Short description (80 characters), e.g. "Check-in, belts, gradings and payments for martial arts schools."
+   - Full description, contact email `kyusupport@gmail.com`, category **Business**.
+   - Privacy policy URL: `https://app.kyuconnect.com.au/privacy.html`.
+6. **App content** (Policy › App content):
+   - **App access**: reviewers need a login. Create a demo dojo (mark it comped in the `schools` table), add a few sample students (e.g. John Smith), and give Google the staff email and password.
+   - **Ads**: no ads. **Target audience**: 18 and over (the app is for dojo staff and parents; don't target children).
+   - **Data safety**: declare names, emails, phone numbers, dates of birth, photos (profile photos and uploads), health info (medical notes and forms), messages, invoices (no card details), feedback. Data is encrypted in transit. Users can delete their account in the app.
+   - **Account deletion URL**: `https://app.kyuconnect.com.au/privacy.html#delete-account`. (In the app: Settings › Your login › Delete my account, or Me › Delete my account for parents.)
+7. **Closed test**: add at least 12 testers (an email list or a Google Group), send them the opt-in link, and keep them opted in for 14 days. Then Dashboard › **Apply for production**. Google usually replies within about a week.
+8. **No buying inside the app.** Never add prices, "Subscribe" buttons or links to your pricing page inside the Android app. Dojos subscribe on your website. The app hides these when opened from the Play Store build (that's what `?app=android` does). Parents paying their dojo for classes is fine: that's a real-world service.
 
 ## What's not built yet
 - **Member autopay per dojo** (Stripe Connect). Invoices and manual payment tracking work now.

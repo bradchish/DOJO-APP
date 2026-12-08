@@ -1785,3 +1785,72 @@ grant execute on function public.guardian_overview_v11() to authenticated;
 
 alter table public.schools alter column schema_version set default 11;
 update public.schools set schema_version = 11 where schema_version < 11;
+
+-- Version 12: app feedback, deleting your own account (Google Play requirement) -----------------------------------
+
+-- 12a. Feedback about KyuConnect from dojo staff and parents. Read it in Supabase › Table Editor › app_feedback.
+create table if not exists public.app_feedback (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid(),
+  email text, role text, school_id uuid, school_name text,
+  kind text not null check (kind in ('idea', 'problem', 'praise', 'other')),
+  rating int check (rating is null or rating between 1 and 5),
+  message text not null check (length(message) between 1 and 4000),
+  page text check (page is null or length(page) <= 200),
+  device text check (device is null or length(device) <= 300),
+  emailed_at timestamptz,
+  created_at timestamptz not null default now());
+alter table public.app_feedback enable row level security;
+drop policy if exists "send own" on public.app_feedback;
+drop policy if exists "see own" on public.app_feedback;
+create policy "send own" on public.app_feedback for insert to authenticated with check (user_id = auth.uid());
+create policy "see own" on public.app_feedback for select to authenticated using (user_id = auth.uid());
+grant select, insert on public.app_feedback to authenticated;
+-- Who sent it is filled in here, not trusted from the app. At most 10 a day per person.
+create or replace function public.kc_feedback_fill() returns trigger
+language plpgsql security definer set search_path = public, auth as $$
+declare v_role text; v_school uuid;
+begin
+  if (select count(*) from public.app_feedback where user_id = auth.uid() and created_at > now() - interval '1 day') >= 10 then
+    raise exception 'Thanks! You have sent a lot of feedback today. Please try again tomorrow.';
+  end if;
+  select s.role, s.school_id into v_role, v_school from public.staff s where s.user_id = auth.uid();
+  new.user_id := auth.uid(); new.emailed_at := null; new.created_at := now();
+  new.email := (select u.email from auth.users u where u.id = auth.uid());
+  new.role := coalesce(v_role, 'parent');
+  new.school_id := coalesce(v_school, (select g.school_id from public.guardians g where public.is_me(g) limit 1));
+  new.school_name := (select name from public.schools where id = new.school_id);
+  return new;
+end $$;
+drop trigger if exists kc_feedback_fill on public.app_feedback;
+create trigger kc_feedback_fill before insert on public.app_feedback for each row execute function public.kc_feedback_fill();
+
+-- 12b. Delete my account. A parent's login and profile go; the dojo keeps its own records of their children.
+--      The last owner of a dojo deletes the whole dojo and all its data (after cancelling any subscription).
+create or replace function public.delete_my_account(p_confirm text default '') returns text
+language plpgsql volatile security definer set search_path = public, auth as $$
+declare v_school uuid; v_role text; v_name text; v_sub text; v_comped boolean; v_owners int;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  select s.school_id, s.role into v_school, v_role from public.staff s where s.user_id = auth.uid();
+  if v_school is not null and v_role = 'owner' then
+    select name, subscription_status, comped into v_name, v_sub, v_comped from public.schools where id = v_school;
+    select count(*) into v_owners from public.staff where school_id = v_school and role = 'owner' and user_id <> auth.uid();
+    if v_owners = 0 then
+      if lower(trim(coalesce(p_confirm, ''))) <> lower(trim(v_name)) then raise exception 'Type your dojo''s name exactly to confirm'; end if;
+      if not coalesce(v_comped, false) and v_sub in ('active', 'past_due') then
+        raise exception 'Cancel your KyuConnect subscription first (Settings › Subscription › Manage billing), then delete your account.';
+      end if;
+      delete from public.schools where id = v_school;   -- removes every student, invoice, form and message of the dojo
+    end if;
+  end if;
+  delete from public.parent_profiles where user_id = auth.uid();
+  delete from public.app_feedback where user_id = auth.uid();
+  delete from auth.users where id = auth.uid();
+  return 'deleted';
+end $$;
+revoke all on function public.delete_my_account(text) from public, anon;
+grant execute on function public.delete_my_account(text) to authenticated;
+
+alter table public.schools alter column schema_version set default 12;
+update public.schools set schema_version = 12 where schema_version < 12;
