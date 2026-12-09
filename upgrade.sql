@@ -2448,3 +2448,172 @@ where not exists (select 1 from public.cert_designs d where d.school_id = t.scho
 
 alter table public.schools alter column schema_version set default 16;
 update public.schools set schema_version = 16 where schema_version < 16;
+
+-- ===================================================================
+-- 17. Build 20: school-term-only classes, events (with files and expressions of interest).
+-- ===================================================================
+-- 17a. A class can skip school holidays (uses the school holiday dates for the dojo's state).
+alter table public.classes add column if not exists term_only boolean not null default false;
+create or replace function public.kc_in_school_hols(p_school uuid, d date) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.school_holidays h join public.schools s on s.state = h.state
+                 where s.id = p_school and d between h.starts and h.ends)
+$$;
+create or replace function public.kc_class_runs(c public.classes, d date) returns boolean
+language sql stable set search_path = public as $$
+  select c.active and c.weekday = extract(dow from d)::int and (c.starts_on is null or d >= c.starts_on) and (c.ends_on is null or d <= c.ends_on)
+    and not (c.term_only and public.kc_in_school_hols(c.school_id, d))
+    and not exists (select 1 from public.class_cancellations x where x.class_id = c.id and x.class_date = d)
+$$;
+
+-- Parents' timetable: now also says which classes skip school holidays, and when the holidays are.
+create or replace function public.guardian_timetable() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('school_id', sc.id, 'school', sc.name,
+    'classes', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'weekday', c.weekday, 'start_time', c.start_time, 'end_time', c.end_time,
+        'starts_on', c.starts_on, 'ends_on', c.ends_on, 'repeats', c.repeats, 'term_only', c.term_only, 'instructor', coalesce(i.name, c.instructor), 'audience', c.audience, 'notes', c.notes,
+        'location_id', c.location_id, 'location_text', c.location_text, 'capacity', c.capacity, 'booking', c.booking) order by c.weekday, c.start_time)
+      from public.classes c left join public.instructors i on i.id = c.instructor_id
+      where c.school_id = sc.id and c.active and (c.ends_on is null or c.ends_on >= current_date - 7)), '[]'::jsonb),
+    'holidays', coalesce((select jsonb_agg(jsonb_build_object('starts', h.starts, 'ends', h.ends, 'name', h.name) order by h.starts)
+      from public.school_holidays h where h.state = sc.state and h.ends >= current_date - 7), '[]'::jsonb),
+    'locations', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name, 'address', l.address)) from public.locations l where l.school_id = sc.id and l.active), '[]'::jsonb),
+    'cancellations', coalesce((select jsonb_agg(jsonb_build_object('class_id', x.class_id, 'class_date', x.class_date, 'reason', x.reason))
+      from public.class_cancellations x where x.school_id = sc.id and x.class_date >= current_date - 7), '[]'::jsonb),
+    'counts', coalesce((select jsonb_agg(jsonb_build_object('class_id', b.class_id, 'class_date', b.class_date, 'booked', b.n, 'waitlist', b.w)) from (
+      select class_id, class_date, count(*) filter (where status = 'booked') n, count(*) filter (where status = 'waitlist') w
+      from public.class_bookings where school_id = sc.id and class_date >= current_date group by class_id, class_date) b), '[]'::jsonb),
+    'mine', coalesce((select jsonb_agg(jsonb_build_object('class_id', b.class_id, 'class_date', b.class_date, 'student_id', b.student_id, 'status', b.status,
+        'position', case when b.status = 'waitlist' then (select count(*) + 1 from public.class_bookings w where w.class_id = b.class_id and w.class_date = b.class_date and w.status = 'waitlist' and w.created_at < b.created_at) end))
+      from public.class_bookings b where b.school_id = sc.id and b.class_date >= current_date and b.status <> 'cancelled' and public.kc_parent_of_student(b.student_id)), '[]'::jsonb),
+    'kids', coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'first_name', s.first_name)) from public.students s
+      where s.school_id = sc.id and s.active and public.kc_parent_of_student(s.id)), '[]'::jsonb))), '[]'::jsonb)
+  from public.schools sc where sc.id in (select g.school_id from public.guardians g where public.is_me(g))
+$$;
+revoke all on function public.guardian_timetable() from public, anon;
+grant execute on function public.guardian_timetable() to authenticated;
+
+-- 17b. Events: special trainings, seminars, competitions, camps, gradings and uploaded calendars.
+create table if not exists public.events (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  kind text not null default 'training' check (kind in ('training', 'seminar', 'competition', 'grading', 'camp', 'social', 'calendar', 'other')),
+  title text not null check (length(title) between 1 and 120),
+  starts_on date, ends_on date,
+  start_time time, end_time time,
+  place text check (length(place) <= 200),
+  details text check (length(details) <= 3000),
+  link text check (link is null or link ~* '^https?://'),
+  cost text check (length(cost) <= 60),
+  interest boolean not null default true,           -- parents can say they're interested
+  interest_closes date,                             -- empty = until the event starts
+  active boolean not null default true,
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now(),
+  check (kind = 'calendar' or starts_on is not null),
+  check (ends_on is null or starts_on is null or ends_on >= starts_on));
+create index if not exists events_school on public.events (school_id, starts_on);
+alter table public.events enable row level security;
+drop policy if exists "school read" on public.events;
+drop policy if exists "school write" on public.events;
+create policy "school read" on public.events for select to authenticated using (school_id = public.my_school());
+create policy "school write" on public.events for all to authenticated
+  using (school_id = public.my_school() and public.school_active()) with check (school_id = public.my_school() and public.school_active());
+grant select, insert, update, delete on public.events to authenticated;
+
+create table if not exists public.event_interest (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null references public.schools(id) on delete cascade,
+  event_id uuid not null references public.events(id) on delete cascade,
+  student_id uuid not null references public.students(id) on delete cascade,
+  note text check (length(note) <= 300),
+  user_id uuid default auth.uid(),
+  created_at timestamptz not null default now(),
+  unique (event_id, student_id));
+create index if not exists event_interest_event on public.event_interest (event_id);
+alter table public.event_interest enable row level security;
+drop policy if exists "school read" on public.event_interest;
+drop policy if exists "school delete" on public.event_interest;
+create policy "school read" on public.event_interest for select to authenticated using (school_id = public.my_school());
+create policy "school delete" on public.event_interest for delete to authenticated using (school_id = public.my_school());
+grant select, delete on public.event_interest to authenticated;
+
+-- Event files (a flyer, entry form or a whole calendar).
+alter table public.files add column if not exists event_id uuid references public.events(id) on delete cascade;
+alter table public.files drop constraint if exists files_kind_check;
+alter table public.files add constraint files_kind_check check (kind in ('library', 'announcement', 'student', 'event'));
+do $$ begin
+  alter table public.files add constraint files_event_chk check (kind <> 'event' or event_id is not null);
+exception when duplicate_object then null; end $$;
+
+create or replace function public.kc_readable_files(p_ids uuid[]) returns setof uuid
+language sql stable security definer set search_path = public as $$
+  select f.id from public.files f
+  where f.id = any(p_ids) and (
+    f.school_id = public.my_school()
+    or (f.kind = 'library' and f.parents and public.kc_parent_of_school(f.school_id))
+    or (f.kind = 'announcement' and public.kc_parent_of_school(f.school_id)
+        and exists (select 1 from public.announcements a where a.id = f.announcement_id and (a.expires_on is null or a.expires_on >= current_date - 30)))
+    or (f.kind = 'event' and public.kc_parent_of_school(f.school_id)
+        and exists (select 1 from public.events e where e.id = f.event_id and e.active))
+    or (f.kind = 'student' and public.kc_parent_of_student(f.student_id)))
+$$;
+create or replace function public.guardian_files() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'kind', f.kind, 'title', f.title, 'description', f.description,
+      'category', f.category, 'belt', f.belt, 'student_id', f.student_id, 'announcement_id', f.announcement_id, 'event_id', f.event_id,
+      'mime', f.mime, 'size', f.size, 'url', f.url, 'has_file', f.path is not null, 'by_parent', f.by_parent, 'reviewed_at', f.reviewed_at, 'reviewed_by', f.reviewed_by,
+      'mine', f.uploaded_by = auth.uid(), 'school_id', f.school_id, 'created_at', f.created_at) order by f.created_at desc), '[]'::jsonb)
+  from public.files f
+  where (f.path is null or f.uploaded) and f.id in (select public.kc_readable_files(array(
+    select x.id from public.files x where x.school_id in (select g.school_id from public.guardians g where public.is_me(g)))))
+$$;
+
+-- Parents: upcoming events (and calendars) at their dojos, and who they've said is interested.
+create or replace function public.guardian_events() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'school_id', e.school_id, 'school', sc.name, 'kind', e.kind, 'title', e.title,
+      'starts_on', e.starts_on, 'ends_on', e.ends_on, 'start_time', e.start_time, 'end_time', e.end_time, 'place', e.place, 'details', e.details,
+      'link', e.link, 'cost', e.cost, 'created_at', e.created_at,
+      'interest', e.interest and e.kind <> 'calendar' and coalesce(e.interest_closes, e.starts_on) >= current_date,
+      'interest_closes', e.interest_closes,
+      'interested', (select count(*) from public.event_interest i where i.event_id = e.id),
+      'mine', coalesce((select jsonb_agg(jsonb_build_object('student_id', i.student_id, 'note', i.note))
+        from public.event_interest i where i.event_id = e.id and public.kc_parent_of_student(i.student_id)), '[]'::jsonb),
+      'kids', coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'first_name', s.first_name) order by s.first_name) from public.students s
+        where s.school_id = e.school_id and s.active and public.kc_parent_of_student(s.id)), '[]'::jsonb))
+      order by e.kind = 'calendar' desc, e.starts_on nulls first, e.start_time nulls first), '[]'::jsonb)
+  from public.events e join public.schools sc on sc.id = e.school_id
+  where e.active and (e.kind = 'calendar' or coalesce(e.ends_on, e.starts_on) >= current_date)
+    and e.school_id in (select g.school_id from public.guardians g where public.is_me(g))
+    and public.kc_parent_of_school(e.school_id)
+$$;
+-- A parent says a child is interested (or not any more).
+create or replace function public.guardian_event_interest(p_event uuid, p_student uuid, p_on boolean, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare e public.events;
+begin
+  select * into e from public.events where id = p_event and active;
+  if e.id is null or not public.kc_parent_of_student(p_student)
+     or not exists (select 1 from public.students s where s.id = p_student and s.school_id = e.school_id and s.active) then
+    raise exception 'Event not found'; end if;
+  if p_on then
+    if not e.interest or e.kind = 'calendar' or coalesce(e.interest_closes, e.starts_on) < current_date then
+      raise exception 'This event isn''t taking expressions of interest any more'; end if;
+    insert into public.event_interest (school_id, event_id, student_id, note)
+    values (e.school_id, p_event, p_student, nullif(left(trim(coalesce(p_note, '')), 300), ''))
+    on conflict (event_id, student_id) do update set note = excluded.note, user_id = auth.uid(), created_at = now();
+  else
+    delete from public.event_interest where event_id = p_event and student_id = p_student;
+  end if;
+  return jsonb_build_object('ok', true, 'school_id', e.school_id, 'title', e.title);
+end $$;
+revoke all on function public.kc_in_school_hols(uuid, date) from public, anon;
+grant execute on function public.kc_in_school_hols(uuid, date) to authenticated;
+revoke all on function public.guardian_events() from public, anon;
+revoke all on function public.guardian_event_interest(uuid, uuid, boolean, text) from public, anon;
+grant execute on function public.guardian_events() to authenticated;
+grant execute on function public.guardian_event_interest(uuid, uuid, boolean, text) to authenticated;
+
+alter table public.schools alter column schema_version set default 17;
+update public.schools set schema_version = 17 where schema_version < 17;

@@ -171,5 +171,10 @@ Text-message codes use the SMS template (`{{ .Code }}`) and work the same way, o
 
 **Video uploads.** Supabase's project-wide upload limit is 50 MB by default, which a short 4K phone video can go over. Supabase › Project Settings › **Storage** › *Upload file size limit*: set it to **200 MB**.
 
+## 1h. Version 17 (Build 20): events, and classes in school terms only
+Run `upgrade.sql` again (Supabase › SQL Editor). Nothing else to set up: no new functions or secrets.
+- **School holiday dates.** "School terms only" classes skip the dates in the `school_holidays` table for the dojo's state (NSW or QLD). Add each new year's holidays to `upgrade.sql` (section 8c) and run it again, before the year starts.
+- **Stripe key for Connect.** The restricted key in Supabase Secrets (`STRIPE_SECRET_KEY`) needs **Write** for *Accounts*, *Account Links* and *Login Links* (Stripe › Developers › API keys › edit the key), or "Connect with Stripe" fails with "Permission denied".
+
 ## What's not built yet
 - **iPhone App Store.** Apple doesn't accept web apps as-is; that needs a native wrapper. Meanwhile, iPhone users can use Safari › Share › Add to Home Screen.

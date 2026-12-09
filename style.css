@@ -766,3 +766,18 @@ button.badge:hover{border-color:var(--accent)}
 #sf .sf-h:first-child{margin-top:0}
 .sec-save{margin:8px 0 6px;align-items:center}
 .syl-st{margin:0 0 0 8px}
+
+/* Build 20: events */
+.ev-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.ev-tiles .tt-card{margin-bottom:0}
+@media (max-width:520px){.ev-tiles{grid-template-columns:1fr}}
+.ev-card h2{margin:2px 0 6px}
+.ev-card.ev-past{opacity:.7}
+.ev-line,.ev-when{margin:4px 0}
+.ev-when{font-weight:600}
+.ev-int summary{cursor:pointer;margin:8px 0 4px}
+.ev-eoi{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.ev-eoi-f{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.ev-eoi-f input{flex:1 1 180px;margin:0;min-width:0}
+.ev-files{margin:8px 0}
+.up-prog{margin:8px 0 0;color:var(--muted)}
