@@ -1899,6 +1899,10 @@ grant update (socials) on public.schools to authenticated;
 
 alter table public.schools alter column schema_version set default 13;
 update public.schools set schema_version = 13 where schema_version < 13;
+-- Columns used by version 14+ functions (added here so a fresh run can create those functions; safe to re-run).
+alter table public.classes add column if not exists location_text text check (location_text is null or length(location_text) <= 200);
+alter table public.schools add column if not exists club_type text not null default 'dojo';
+
 
 -- Version 14: phone notifications, online payments and autopay, bookings, cancelling classes, trial follow-ups,
 --             video homework, the dojo shop, locations, instructor pay ---------------------------------------------
@@ -2141,7 +2145,7 @@ language sql stable security definer set search_path = public as $$
   select coalesce(jsonb_agg(jsonb_build_object('school_id', sc.id, 'school', sc.name,
     'classes', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'weekday', c.weekday, 'start_time', c.start_time, 'end_time', c.end_time,
         'starts_on', c.starts_on, 'ends_on', c.ends_on, 'repeats', c.repeats, 'instructor', coalesce(i.name, c.instructor), 'audience', c.audience, 'notes', c.notes,
-        'location_id', c.location_id, 'capacity', c.capacity, 'booking', c.booking) order by c.weekday, c.start_time)
+        'location_id', c.location_id, 'location_text', c.location_text, 'capacity', c.capacity, 'booking', c.booking) order by c.weekday, c.start_time)
       from public.classes c left join public.instructors i on i.id = c.instructor_id
       where c.school_id = sc.id and c.active and (c.ends_on is null or c.ends_on >= current_date - 7)), '[]'::jsonb),
     'locations', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name, 'address', l.address)) from public.locations l where l.school_id = sc.id and l.active), '[]'::jsonb),
@@ -2306,7 +2310,7 @@ begin
     select st.autopay_on, st.pay_method_label, f.autopay_on as fam_autopay, f.pay_method_label as fam_label, sc.online_pay and sc.stripe_ready as pay_ready
       into s from public.students st join public.schools sc on sc.id = st.school_id left join public.families f on f.id = st.family_id where st.id = (k->>'id')::uuid;
     kids := kids || jsonb_build_array(k || jsonb_build_object(
-      'school', coalesce(k->'school', '{}'::jsonb) || jsonb_build_object('pay_ready', coalesce(s.pay_ready, false)),
+      'school', coalesce(k->'school', '{}'::jsonb) || jsonb_build_object('pay_ready', coalesce(s.pay_ready, false), 'club_type', s.club_type),
       'autopay_on', case when k->>'family_id' is not null then s.fam_autopay else s.autopay_on end,
       'pay_method_label', case when k->>'family_id' is not null then s.fam_label else s.pay_method_label end));
   end loop;
@@ -2407,3 +2411,40 @@ create trigger locations_plan_limit before insert or update of active on public.
 
 alter table public.schools alter column schema_version set default 15;
 update public.schools set schema_version = 15 where schema_version < 15;
+
+
+-- ===================================================================
+-- Version 16: several certificate designs per dojo, club type, and an email switch for parent messages.
+-- ===================================================================
+alter table public.schools drop constraint if exists schools_club_type_check;
+alter table public.schools add constraint schools_club_type_check check (club_type in ('dojo', 'dojang', 'academy', 'gym', 'kwoon', 'club'));
+alter table public.schools add column if not exists email_parent_messages boolean not null default true;
+grant update (club_type, email_parent_messages) on public.schools to authenticated;
+-- Staff mark homework videos as checked.
+grant update (reviewed_at, reviewed_by) on public.files to authenticated;
+
+create table if not exists public.cert_designs (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  name text not null default 'My design' check (length(name) between 1 and 80),
+  layout jsonb not null default '{}'::jsonb,
+  image text check (image is null or (image like 'data:image/%' and length(image) <= 4000000)),
+  is_default boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now());
+create index if not exists cert_designs_school on public.cert_designs (school_id);
+create unique index if not exists cert_designs_one_default on public.cert_designs (school_id) where is_default;
+alter table public.cert_designs enable row level security;
+drop policy if exists "staff read" on public.cert_designs;
+drop policy if exists "owner write" on public.cert_designs;
+create policy "staff read" on public.cert_designs for select to authenticated using (school_id = public.my_school());
+create policy "owner write" on public.cert_designs for all to authenticated
+  using (school_id = public.my_school() and public.is_owner()) with check (school_id = public.my_school() and public.is_owner());
+grant select, insert, update, delete on public.cert_designs to authenticated;
+-- Bring the one saved design across (once per dojo).
+insert into public.cert_designs (school_id, name, layout, image, is_default, updated_at)
+select t.school_id, 'My design', t.layout, t.image, true, t.updated_at from public.certificate_templates t
+where not exists (select 1 from public.cert_designs d where d.school_id = t.school_id);
+
+alter table public.schools alter column schema_version set default 16;
+update public.schools set schema_version = 16 where schema_version < 16;

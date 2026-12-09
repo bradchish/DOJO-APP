@@ -161,5 +161,15 @@ Do these once, for the whole app.
 4. `STRIPE_SECRET_KEY` is the same secret you already have. It stays in Supabase Secrets only.
 5. Test in Stripe test mode first: Settings › Online payments › Connect with Stripe, use Stripe's test details, then pay an invoice from a parent login with card 4242 4242 4242 4242.
 
+## 1g. Sign-in codes and upload size (Supabase settings, do once)
+**Parents' sign-in code.** Supabase sends a *link* the first time someone signs in, and a code after that. Make both emails show the code:
+1. Supabase › Authentication › **Email Templates** › **Confirm signup**: replace the message with:
+   `<h2>Your sign-in code</h2><p>Enter this code in KyuConnect:</p><p style="font-size:26px;letter-spacing:4px"><b>{{ .Token }}</b></p><p>If you didn't ask for this, you can ignore this email.</p>`
+2. Do the same for **Magic Link**.
+3. Optional: Authentication › Sign In / Providers › **Email** › *Email OTP Length* = 6. (The app accepts 6 or 8 digits either way.)
+Text-message codes use the SMS template (`{{ .Code }}`) and work the same way, once an SMS provider is set up (section 1b).
+
+**Video uploads.** Supabase's project-wide upload limit is 50 MB by default, which a short 4K phone video can go over. Supabase › Project Settings › **Storage** › *Upload file size limit*: set it to **200 MB**.
+
 ## What's not built yet
 - **iPhone App Store.** Apple doesn't accept web apps as-is; that needs a native wrapper. Meanwhile, iPhone users can use Safari › Share › Add to Home Screen.

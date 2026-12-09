@@ -2,6 +2,21 @@
 "use strict";
 
 const cfg = window.APP_CONFIG || {};
+// ---------- club types: the words the app uses, and sensible examples ----------
+const CLUB_TYPES = {
+  dojo:    { label: "Dojo (karate, judo, aikido…)", word: "dojo", title: "Sensei", style: "karate", sample: "Kids Karate", drill: "Front kick and block combination" },
+  dojang:  { label: "Dojang (taekwondo, hapkido…)", word: "dojang", title: "Master", style: "taekwondo", sample: "Kids Taekwondo", drill: "Turning kick and pattern" },
+  academy: { label: "Academy (Brazilian jiu-jitsu, MMA…)", word: "academy", title: "Coach", style: "bjj", sample: "Kids BJJ", drill: "Guard pass drill" },
+  gym:     { label: "Gym (Muay Thai, boxing, kickboxing…)", word: "gym", title: "Coach", style: "muaythai", sample: "Kids Muay Thai", drill: "Jab, cross, hook combination" },
+  kwoon:   { label: "Kwoon (kung fu, wing chun…)", word: "kwoon", title: "Sifu", style: "kungfu", sample: "Kids Kung Fu", drill: "First form" },
+  club:    { label: "Club (any other martial art)", word: "club", title: "Coach", style: "custom", sample: "Kids class", drill: "A technique you're practising" }
+};
+let parentClub = "dojo";
+function clubType() { let t = null; try { t = ctx?.school?.club_type; } catch { /* not ready yet */ } return CLUB_TYPES[t] || CLUB_TYPES[parentClub] || CLUB_TYPES.dojo; }
+function clubWord() { return clubType().word; }
+function ClubWord() { return clubWord()[0].toUpperCase() + clubWord().slice(1); }
+function egInstructor() { return `${clubType().title} John Smith`; }
+
 const root = document.getElementById("app");
 const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 const LAPSED_DAYS = 14;          // "not seen" warning after this many days
@@ -54,7 +69,7 @@ const HELP = {
     <li>its <b>colours</b>: one colour, or two (half and half, or a stripe down the middle)</li><li><b>stripes</b> that are part of the belt, e.g. a black stripe for level 2, in any colour</li></ul>
     <p>Turn on <b>separate kids ranks</b> to give children their own grades. Each student uses the kids ranks until the age you set, then the adult ranks. You can also choose for one student on their page.</p>
     <p>Stripes awarded between gradings are drawn in the colour you choose here.</p>`],
-  certdesign: ["Certificates", `<p>Use the <b>standard design</b>, or upload your own certificate (a PDF, JPG or PNG, e.g. exported from Canva or Word, or scanned) with blank spaces for the name and grade.</p>
+  certdesign: ["Certificates", `<p>Use the <b>standard design</b>, or upload your own certificate (a PDF, JPG or PNG, e.g. exported from Canva or Word, or scanned) with blank spaces for the name and grade.</p><p><b>Text boxes</b>: tap <b>+ Add text box</b> to put your own wording anywhere, on either design. Drag it into place on the preview, and choose its size, colour, font and bold or italic. Write {first}, {name}, {grade}, {belt}, {date}, {year}, {dojo} or {instructor} and it fills in for each student.</p>
     <p>For your own design, drag each field (Name, Grade, Date…) to where it should print, and set its size. Choose how it's signed: a line to sign by hand, a signature you draw on screen, a typed name, or no signature, with the instructor's name and rank underneath.</p>
     <p>Certificates fill in each student's name, grade and date by themselves. Download them as pictures, or print them (choose "Save as PDF" to email them).</p>`],
 
@@ -75,8 +90,8 @@ const HELP = {
   kiosk: ["Self check-in", `<p>Two ways for students to check themselves in, so you don't have to tap names:</p>
     <p><b>Tablet at the door.</b> On a tablet signed in to KyuConnect, tap <b>Self check-in mode</b>. Students find their name and tap it. To stop kids wandering into the rest of the app, set a 4-digit PIN; you'll need it to leave.</p>
     <p><b>QR code poster.</b> In Settings › Self check-in, print the poster. Parents (or adult students) scan it with their phone, sign in to the members page and tap <b>Check in</b>. It works from 45 minutes before class until 15 minutes after it finishes.</p>`],
-  syllabus: ["Syllabus", `<p>Your syllabus is what a student must know before they can grade to each belt: kata, kihon, kumite, terminology and so on.</p>
-    <ol><li>Pick a belt, then add items. Paste several at once, one per line. Start a line with a category and a colon to group it, e.g. <i>Kata: Taikyoku Sono Ichi</i>.</li>
+  syllabus: ["Syllabus", `<p>Your syllabus is what a student must know before they can grade to each belt: forms or patterns, techniques, sparring, terminology and so on.</p>
+    <ol><li>Pick a belt, then add items. Paste several at once, one per line. Start a line with a category and a colon to group it, e.g. <i>Forms: First form</i>.</li>
     <li>To tick items off, tap an item and tick the students who've passed it, or open a student's page and tick items there.</li></ol>
     <p>Students see the syllabus for their <b>next</b> belt. Parents see their progress on the members page. In Settings › Grading you can make a finished syllabus part of "Ready for grading".</p>`],
   stripes: ["Stripes", `<p>Stripes (or tips) are small steps between belts, great for keeping kids motivated between gradings.</p>
@@ -216,14 +231,14 @@ function payerOf(i) {
   return { key: "", href: "#/payments", name: "Deleted", sub: "", first_name: "", email: null };
 }
 
-// How this dojo accepts payment (Settings › Payment methods), as lines of text plus an optional "Pay online" link.
+// How this ${clubWord()} accepts payment (Settings › Payment methods), as lines of text plus an optional "Pay online" link.
 function payLines(school, inv) {
   const m = school.payment_methods || {}, out = [];
   let link = null;
   if (m.bank?.on) out.push(`Bank transfer: ${[m.bank.name, m.bank.bsb && "BSB " + m.bank.bsb, m.bank.account && "Account " + m.bank.account].filter(Boolean).join(", ")}`);
   if (m.payid?.on) out.push(`PayID: ${m.payid.id || ""}${m.payid.name ? " (" + m.payid.name + ")" : ""}`);
-  if (m.card?.on) out.push("Card or EFTPOS at the dojo");
-  if (m.cash?.on) out.push("Cash at the dojo");
+  if (m.card?.on) out.push("Card or EFTPOS at the ${clubWord()}");
+  if (m.cash?.on) out.push("Cash at the ${clubWord()}");
   if (m.link?.on && /^https:\/\//.test(m.link.url || "")) {
     link = String(m.link.url).replace(/\{amount\}/g, inv ? Number(inv.amount).toFixed(2) : "").replace(/\{invoice\}/g, inv ? invNo(inv) : "");
     out.push(`${m.link.label || "Pay online"}: ${link}`);
@@ -250,7 +265,7 @@ async function sendEmailFn(body) {
 }
 const emailInvoices = (ids, reminder = false) => sendEmailFn({ invoice_ids: ids, reminder });
 // {first} = the reader's first name, {student} = who it's about ("you" when it's the student's own email).
-// kind: "messages" (from the dojo) or "progress" (gradings, milestones, birthdays). Parents can turn either off.
+// kind: "messages" (from the ${clubWord()}) or "progress" (gradings, milestones, birthdays). Parents can turn either off.
 const sendMessage = (ids, subject, text, markContacted = false, kind = "messages") => sendEmailFn({ message: { subject, text }, student_ids: ids, mark_contacted: markContacted, kind });
 // A panel to check (and change) a message before it's emailed. fallback = {email, ...} opens the mail app if sending isn't set up.
 function messageSheet({ title, ids, subject, text, markContacted = false, fallback = null, onSent = null, note = "", kind = "messages" }) {
@@ -486,13 +501,14 @@ function bulkBar(count, actions, onAction) {
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
+const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
 const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan"].includes(k));
 
 async function bulkStudents(action, list) {
   const n = list.length, ids = list.map(s => s.id), who = `${n} student${n > 1 ? "s" : ""}`;
   if (action === "grade") return bulkGrading(list);
   if (action === "cert") return certsFor(ids);
+  if (action === "access") return bulkParentAccess(list);
   if (action === "bill") return bulkBilling(ids);
   if (action === "plan") {
     const plans = await loadPlans();
@@ -600,7 +616,7 @@ async function bulkBilling(ids) {
 }
 
 // Optional grading fee: a tick box plus amount, shown under any "Record grading" form.
-const gradingFeeField = () => !isOwner() ? "" : `<label class="inline-check fee"><input type="checkbox" name="charge_fee" ${ctx.school.grading_fee ? "checked" : ""}>Also invoice a grading fee of
+const gradingFeeField = () => !isOwner() ? "" : `<label class="inline-check fee"><input type="checkbox" name="charge_fee">Also invoice a grading fee of
   <input name="fee" type="number" min="0" step="0.01" value="${ctx.school.grading_fee ?? ""}" placeholder="0.00" aria-label="Grading fee amount" class="fee-input"></label>`;
 const gradingFeeValue = f => f.charge_fee?.checked && Number(f.fee.value) > 0 ? Number(f.fee.value) : 0;
 // Bills each graded student (their family if they have one) for the grading fee.
@@ -841,7 +857,9 @@ async function route() {
       if (items.length) { history.replaceState(null, "", leaveGuard.hash); askLeave(items, () => { location.hash = to; }); return; }
       leaveGuard = null;
     }
-    const [page, id, extra] = (location.hash || "#/home").split("?")[0].slice(2).split("/");
+    const [page, id, extra] = (location.hash || "#/home").split("?")[0].split("#").slice(0, 2).join("#").slice(2).split("/");
+    const anchor = (location.hash.split("?")[0].split("#")[2] || "").replace(/[^\w-]/g, "");
+    if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 600);
     const hq = new URLSearchParams(location.hash.split("?")[1] || "");
     document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());   // close any open panel when the page changes
     // Public pages: no login needed.
@@ -870,7 +888,7 @@ async function route() {
         // Not dojo staff: a parent, or someone about to set up a dojo.
         const pd = await loadOverview();   // falls back to older versions if the database isn't upgraded yet
         if (pd.error) return viewNeedUpgrade();
-        ctx = { uid, email: who, parent: pd.data };
+        ctx = { uid, email: who, parent: pd.data }; parentClub = (pd.data?.students || []).find(k => k.school?.club_type)?.school?.club_type || "dojo";
       }
     }
     if (hq.get("paid")) toast("Thank you! Your payment went through. It can take a minute to show as paid.");
@@ -881,7 +899,7 @@ async function route() {
       if (page === "join") return viewWelcome("join");
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent, page === "p" ? id : page === "here" ? "home" : null, extra) : viewWelcome();
     }
-    if ((ctx.school.schema_version || 0) < 15) return viewNeedUpgrade();
+    if ((ctx.school.schema_version || 0) < 16) return viewNeedUpgrade();
     if (page === "members") return viewParent(null, id);
     if (!schoolActive(ctx.school)) return viewPaywall();
     if (page === "form-preview") return viewFillForm(null, id);
@@ -935,7 +953,7 @@ async function loadOverview() {
 function viewNeedUpgrade() {
   root.innerHTML = `<div class="auth"><h1>One more step</h1><p class="muted">This version needs a database update. In Supabase open SQL Editor &gt; New query, paste in all of <b>upgrade.sql</b> and press Run. Then reload this page.</p>
     <div class="actions" style="margin-top:16px"><button class="btn" onclick="location.reload()">Reload</button><button class="btn ghost" id="out">Sign out</button></div></div>`;
-  document.getElementById("out").onclick = () => sb.auth.signOut();
+  document.getElementById("out").onclick = signOutNow;
 }
 
 /* ---------- sign in ---------- */
@@ -971,7 +989,7 @@ function viewAuth(mode, msg) {
       if (!f.reportValidity()) { m.textContent = "Enter your email and choose a password (8+ characters), then tap Start a free trial."; return; }
       const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value, options: { emailRedirectTo: appUrl() + "#/new-dojo" } });
       if (error) m.textContent = error.message;
-      else if (!data.session) { m.style.color = "var(--ok)"; m.textContent = `Nearly there! We've emailed ${f.email.value.trim()} a link. Tap it to confirm your email, then you'll name your dojo.`; }
+      else if (!data.session) { m.style.color = "var(--ok)"; m.textContent = `Nearly there! We've emailed ${f.email.value.trim()} a link. Tap it to confirm your email, then you'll name your ${clubWord()}.`; }
       else { ctx = null; location.hash = "#/new-dojo"; await route(); }
     });
     document.getElementById("forgot").onclick = guard(async () => {
@@ -984,12 +1002,13 @@ function viewAuth(mode, msg) {
   } else {
     let via = "email";
     try { via = localStorage.getItem("parent-via") || "email"; } catch { /* ignore */ }
-    body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance, invoices and forms. Use the email or mobile your dojo has on file. No password needed.</p>
+    body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance, invoices and forms. Use the email or mobile your ${clubWord()} has on file. No password needed.</p>
       <div class="seg small-seg" role="tablist" aria-label="Sign in with"><button type="button" data-via="email" class="${via === "email" ? "on" : ""}">Email</button><button type="button" data-via="phone" class="${via === "phone" ? "on" : ""}">Mobile</button></div>
       <form id="pf">${via === "email" ? `<label>Your email<input type="email" name="who" required autocomplete="email"></label>`
         : `<label>Your mobile number<input type="tel" name="who" required autocomplete="tel" placeholder="04xx xxx xxx"></label>`}
       <button class="btn" type="submit">${via === "email" ? "Email me a code" : "Text me a code"}</button></form>
-      <form id="cf" hidden><label>6-digit code<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10"></label>
+      <form id="cf" hidden><label>The code we sent you<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,12}" maxlength="12" placeholder="6 or 8 digits"></label>
+      <p class="note cf-link">${via === "email" ? "If the email has a sign-in link instead of a code, open the link on this phone or computer." : ""}</p>
       <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="again">Start again</button></div></form>`;
     body.querySelectorAll("[data-via]").forEach(b => b.onclick = () => { try { localStorage.setItem("parent-via", b.dataset.via); } catch { /* ignore */ } viewAuth("parent"); });
     const pf = document.getElementById("pf"), cf = document.getElementById("cf");
@@ -1012,7 +1031,7 @@ function viewAuth(mode, msg) {
     });
     cf.onsubmit = guard(async e => {
       e.preventDefault(); m.style.color = ""; m.textContent = "";
-      const { error } = await sb.auth.verifyOtp({ ...target, token: cf.code.value.trim(), type: target.phone ? "sms" : "email" });
+      const { error } = await sb.auth.verifyOtp({ ...target, token: cf.code.value.replace(/\D/g, ""), type: target.phone ? "sms" : "email" });
       if (error) m.textContent = "That code didn't work. Check it, or ask for a new one.";
       else { ctx = null; await route(); }
     });
@@ -1034,8 +1053,8 @@ function viewNewPassword() {
 
 // Instructors invited by a dojo: create a login with the invited email (or sign in), then they join automatically.
 function viewJoin() {
-  root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>Join your dojo</h1>
-    <p class="muted">Your dojo has invited you to ${esc(APP)}. Use the email address the invitation was sent to.</p>
+  root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>Join your ${clubWord()}</h1>
+    <p class="muted">Your ${clubWord()} has invited you to ${esc(APP)}. Use the email address the invitation was sent to.</p>
     <form id="f" style="margin-top:16px"><label>Email<input type="email" name="email" required autocomplete="email"></label>
       <label>Choose a password (8 or more characters)<input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
       <div class="actions"><button class="btn" type="submit">Create my login</button><button class="btn ghost" type="button" id="have">I already have a login</button></div></form>
@@ -1059,26 +1078,26 @@ function viewJoin() {
 // Signed in, but not dojo staff and no children linked yet.
 function viewWelcome(mode) {
   if (mode === "join") {
-    root.innerHTML = `<div class="auth"><h1>Invitation not found</h1><p class="muted">We couldn't find a dojo invitation for <b>${esc(ctx.email)}</b>. Ask the dojo owner to invite this exact email address (Settings › Staff logins), then tap Check again.</p>
+    root.innerHTML = `<div class="auth"><h1>Invitation not found</h1><p class="muted">We couldn't find a dojo invitation for <b>${esc(ctx.email)}</b>. Ask the ${clubWord()} owner to invite this exact email address (Settings › Staff logins), then tap Check again.</p>
       <div class="actions" style="margin-top:16px"><button class="btn" id="again">Check again</button><button class="btn ghost" id="out">Sign out</button></div></div>`;
     document.getElementById("again").onclick = () => { ctx = null; route(); };
-    document.getElementById("out").onclick = () => sb.auth.signOut();
+    document.getElementById("out").onclick = signOutNow;
     return;
   }
   root.innerHTML = `<div class="auth"><h1>Welcome</h1><p class="muted">Signed in as <b>${esc(ctx.email)}</b>.</p>
     <div class="card" style="margin-top:18px"><h3 style="margin-top:0">Are you a parent?</h3>
-      <p class="note">We couldn't find any students linked to this email yet. Ask your dojo to add <b>${esc(ctx.email)}</b> under Parent access, then tap Check again.</p>
+      <p class="note">We couldn't find any students linked to this email yet. Ask your ${clubWord()} to add <b>${esc(ctx.email)}</b> under Parent access, then tap Check again.</p>
       <div class="actions"><button class="btn" id="again">Check again</button></div></div>
     <div class="card"><h3 style="margin-top:0">Do you run a dojo?</h3>
-      <p class="note">Set up your dojo to manage students, classes, gradings and payments.${IN_ANDROID_APP ? "" : ` ${cfg.TRIAL_DAYS || 14} days free.`}</p>
+      <p class="note">Set up your ${clubWord()} to manage students, classes, gradings and payments.${IN_ANDROID_APP ? "" : ` ${cfg.TRIAL_DAYS || 14} days free.`}</p>
       <a class="btn ghost" href="#/new-dojo">Set up my dojo</a></div>
     <button class="btn ghost" id="out">Sign out</button></div>`;
   document.getElementById("again").onclick = () => { ctx = null; route(); };
-  document.getElementById("out").onclick = () => sb.auth.signOut();
+  document.getElementById("out").onclick = signOutNow;
 }
 
 function viewSetup() {
-  root.innerHTML = `<div class="auth"><h1>Name your dojo</h1><p class="muted" style="margin-bottom:18px">You can change this later in Settings.${IN_ANDROID_APP ? "" : ` Your ${cfg.TRIAL_DAYS || 14}-day free trial starts now.`}</p>
+  root.innerHTML = `<div class="auth"><h1>Name your ${clubWord()}</h1><p class="muted" style="margin-bottom:18px">You can change this later in Settings.${IN_ANDROID_APP ? "" : ` Your ${cfg.TRIAL_DAYS || 14}-day free trial starts now.`}</p>
     <form id="f"><label>Dojo name<input name="name" required maxlength="100" placeholder="e.g. Northside Martial Arts"></label>
     <button class="btn" type="submit">Create my dojo</button> <button class="btn ghost" type="button" id="out">Sign out</button></form></div>`;
   document.getElementById("f").onsubmit = guard(async e => {
@@ -1086,7 +1105,7 @@ function viewSetup() {
     await q(sb.rpc("create_school", { school_name: e.target.name.value }));
     ctx = null; location.hash = "#/classes"; toast("Welcome! Start by adding your weekly classes."); route();
   });
-  document.getElementById("out").onclick = () => sb.auth.signOut();
+  document.getElementById("out").onclick = signOutNow;
 }
 
 // Trial over or subscription cancelled: data is kept (and readable), changes are paused.
@@ -1094,7 +1113,7 @@ function viewPaywall() {
   const sc = ctx.school, ended = sc.subscription_status === "trialing" ? "Your free trial has ended." : "Your subscription isn't active.";
   root.innerHTML = `<div class="auth"><h1>${esc(sc.name)}</h1>
     ${IN_ANDROID_APP
-      ? `<p class="muted">This dojo's account isn't active at the moment. Your data is safe.</p>`
+      ? `<p class="muted">This ${clubWord()}'s account isn't active at the moment. Your data is safe.</p>`
       : `<p class="muted">${ended} Choose a plan to keep using ${esc(APP)}. Your students, attendance and payments are all safe; nothing has been deleted.</p>
          <div id="paywall-plans"><p class="muted">Loading plans…</p></div>
          ${sc.stripe_customer ? `<div class="actions" style="margin-top:12px"><button class="btn ghost" id="portal">Manage billing</button></div>` : ""}`}
@@ -1103,7 +1122,7 @@ function viewPaywall() {
   const portal = document.getElementById("portal"), box = document.getElementById("paywall-plans");
   if (portal) portal.onclick = guard(() => openBilling("portal"));
   if (box) loadUsage().then(u => { box.innerHTML = `<div id="pw-cards">${planCards(sc, u)}</div>` + (u ? `<p class="note">You have ${u.used} active student${u.used === 1 ? "" : "s"} (archived and on-hold students don't count).</p>` : ""); bindPlanCards(document.getElementById("pw-cards"), sc, u); });
-  document.getElementById("out").onclick = () => sb.auth.signOut();
+  document.getElementById("out").onclick = signOutNow;
 }
 
 /* ---------- Settings › Grading › Belt ranks editor ---------- */
@@ -1215,7 +1234,7 @@ function bindRankEditor(form) {
   // Build grades for a martial art, with your own number of grades and black belts.
   function templateSheet() {
     const f = sheet("Start from a template", `
-      <label>Martial art or style<select name="style">${Object.entries(STYLES).map(([k, s]) => opt(k, s.label, st.style || "karate")).join("")}</select></label>
+      <label>Martial art or style<select name="style">${Object.entries(STYLES).map(([k, s]) => opt(k, s.label, st.style || clubType().style)).join("")}</select></label>
       <div class="grid2"><label>Coloured grades<input type="number" name="grades" min="1" max="30"></label><label>Black belt (dan) grades<input type="number" name="dans" min="0" max="10"></label></div>
       <div class="grid2"><label>Grades are called<select name="word">${["Kyu", "Gup", "Level", "Grade", "Khan", "Sash"].map(w => opt(w, w)).join("")}${opt("", "Belt colours (White, Blue…)")}</select></label>
         <label class="inline-check" style="align-self:end"><input type="checkbox" name="beginner" checked>Start with a white beginner belt</label></div>
@@ -1593,7 +1612,7 @@ async function pHome(main, data, { refresh, base, kids, prof, isStaff }) {
     <a class="card guide-card tt-card" href="${base}timetable"><strong>📅 Class timetable</strong><span class="sub">This week's classes, plus holiday classes and one-off sessions</span></a>
     ${(() => { try { return localStorage.getItem("kc-pguide-seen") ? "" : `<a class="card guide-card" href="${base}guide"><strong>👋 New here?</strong><span class="sub">See how the app works and where everything is</span></a>`; } catch { return ""; } })()}
     ${!isStaff && !prof.consent_at && !prof.consent_declined_at ? `<section class="card notice consent-card"><h2>Your privacy</h2>
-      <p>${esc(schools0(data))} keeps your family's details (contact details, attendance, gradings, forms and payments) in ${esc(APP)} to run classes and memberships. Only the dojo can see them, and you can ask for them to be removed at any time.${cfg.PRIVACY_URL ? ` <a href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</p>
+      <p>${esc(schools0(data))} keeps your family's details (contact details, attendance, gradings, forms and payments) in ${esc(APP)} to run classes and memberships. Only the ${clubWord()} can see them, and you can ask for them to be removed at any time.${cfg.PRIVACY_URL ? ` <a href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</p>
       <div class="actions"><button class="btn" id="cons-yes">I agree</button><button class="btn ghost" id="cons-no">I'd rather not</button></div></section>` : ""}
     ${kids.filter(k => k.class_now).map(k => k.class_now.checked_in ? `<p class="checked big">✓ ${esc(k.first_name)} is checked in to ${esc(k.class_now.name)}</p>`
       : `<button type="button" class="btn ci-now" data-ci="${k.id}">Check ${esc(k.first_name)} in to ${esc(k.class_now.name)} (${fmtTime(k.class_now.start_time)})</button>`).join("")}
@@ -1683,7 +1702,7 @@ async function pLibrary(main, data, { refresh, kids }) {
   const draw = () => {
     const shown = files.filter(f => cat === "All" || f.category === cat);
     const forNext = cat === "All" ? files.filter(f => nexts.includes(f.belt)) : [];
-    main.innerHTML = `<h1 class="ptitle">Library</h1><p class="muted" style="margin-top:-6px">Syllabus, grading information, videos and forms from the dojo.</p>
+    main.innerHTML = `<h1 class="ptitle">Library</h1><p class="muted" style="margin-top:-6px">Syllabus, grading information, videos and forms from the ${clubWord()}.</p>
       <div class="seg" role="group" aria-label="Category">${["All", ...FILE_CATS].filter(c => c === "All" || files.some(f => f.category === c)).map(c => `<button type="button" data-cat="${c}" class="${c === cat ? "on" : ""}">${c}</button>`).join("")}</div>
       ${forNext.length ? `<section class="card notice"><h2>For ${esc(kids.filter(k => nexts.includes(nextRank(k, k.school))).map(k => k.first_name).join(" & "))}'s next grading</h2>${mediaTiles(forNext)}</section>` : ""}
       <section class="card">${shown.filter(f => !forNext.includes(f)).map(f => fileRow(f)).join("") || `<p class="muted">${files.length ? "Nothing else here." : "The dojo hasn't added anything yet."}</p>`}</section>`;
@@ -1709,11 +1728,11 @@ async function pMessages(main, data, { refresh, base, extra, prof, isStaff }) {
   const needName = !prof.display_name;
   main.innerHTML = `<a class="link" href="${base}messages" style="margin-top:0">‹ Messages</a>
     <h1 class="ptitle">${open.kind === "group" ? "Dojo chat" : esc(open.school)}</h1>
-    ${open.kind === "group" ? `<p class="note" style="margin-top:-6px">Everyone at the dojo can read this. Please keep it friendly; the dojo can remove messages.</p>` : `<p class="note" style="margin-top:-6px">Private between you and the dojo.</p>`}
+    ${open.kind === "group" ? `<p class="note" style="margin-top:-6px">Everyone at the ${clubWord()} can read this. Please keep it friendly; the ${clubWord()} can remove messages.</p>` : `<p class="note" style="margin-top:-6px">Private between you and the ${clubWord()}.</p>`}
     <div class="chat" id="chat" aria-live="polite"></div>
     ${open.can_post ? `<form id="send" class="chat-send">${needName ? `<input name="name" required maxlength="60" placeholder="Your first name (shown with your messages)" aria-label="Your name">` : ""}
       <textarea name="body" rows="2" maxlength="2000" required placeholder="Write a message…" aria-label="Message"></textarea><button class="btn" type="submit">Send</button></form>`
-      : `<p class="note">Only the dojo can post here.</p>`}`;
+      : `<p class="note">Only the ${clubWord()} can post here.</p>`}`;
   const box = document.getElementById("chat"); let last = "";
   async function load() {
     if (!document.body.contains(box)) return false;
@@ -1759,13 +1778,13 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
       ${isStaff ? "" : payOnlineHtml(data, kids, unpaid)}</section>` : kids.some(k => k.school?.pay_ready) && !isStaff ? `<section class="card" id="payments"><h2>Payments</h2>${payOnlineHtml(data, kids, [])}</section>` : ""}
     <section class="card"><h2>Forms</h2>${forms.map(x => `<div class="hist" style="align-items:center"><span>${esc(x.title)}<span class="sub muted">for ${esc(x.student)}${x.completed_at ? ` · done ${fmtDate(x.updated_at || x.completed_at)}` : ""}</span></span>
         <a class="btn small ${x.completed_at ? "ghost" : ""}" href="#/form/${x.token}">${x.completed_at ? "View or update" : "Fill in"}</a></div>`).join("") || `<p class="muted">No forms yet.</p>`}</section>
-    <section class="card"><h2>Documents</h2><p class="note" style="margin-top:0">Files on your child's record, like a signed paper form or a medical letter. Only you and the dojo can see them.</p>
+    <section class="card"><h2>Documents</h2><p class="note" style="margin-top:0">Files on your child's record, like a signed paper form or a medical letter. Only you and the ${clubWord()} can see them.</p>
       ${kids.map(k => { const mine = files.filter(f => f.kind === "student" && f.student_id === k.id);
         return `<p class="flabel">${esc(k.first_name)}</p>${mine.map(f => fileRow(f, f.mine ? `<span class="file-actions"><button type="button" class="btn ghost small" data-delmine="${f.id}">Delete</button></span>` : "")).join("") || `<p class="muted small">None yet.</p>`}`; }).join("")}
       ${isStaff ? "" : `<form id="up-doc" style="margin-top:12px"><div class="grid2"><label>For<select name="student">${kids.map(k => opt(k.id, k.first_name)).join("")}</select></label>
         <label>What is it?<input name="title" maxlength="150" placeholder="e.g. Signed membership form"></label></div>
         <label>File (photo or PDF, up to 50 MB)<input type="file" name="file" required accept="image/*,application/pdf,.doc,.docx"></label><button class="btn small" type="submit">Upload</button></form>`}</section>
-    ${kids.length ? `<section class="card"><h2>Contact details</h2><p class="note" style="margin-top:0">Keep these up to date so the dojo can reach you.</p>
+    ${kids.length ? `<section class="card"><h2>Contact details</h2><p class="note" style="margin-top:0">Keep these up to date so the ${clubWord()} can reach you.</p>
       <form id="contact" style="margin-top:12px">
         ${fams.map(f => `<label>${esc(f.payer_name || "Parent")} phone<input type="tel" data-fam="${f.id}" name="payer_phone" value="${esc(f.payer_phone)}" maxlength="40"></label>`).join("")}
         ${kids.map(k => `<fieldset class="kidfs"><legend>${esc(k.first_name)}</legend>
@@ -1775,7 +1794,9 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
         <button class="btn" type="submit">Save details</button></form></section>` : ""}
     ${isStaff ? "" : `<section class="card" id="notifications"><h2>Notifications</h2><p class="note" style="margin-top:0">Which emails you'd like, and what shows under the 🔔 at the top. Invoices and payment reminders are always emailed.</p>
       <form id="notify"><label>Your name (shown with your messages)<input name="display_name" maxlength="60" value="${esc(prof.display_name)}"></label>
-        <div class="checks"><label><input type="checkbox" name="announcements" ${on("announcements") ? "checked" : ""}>📣 Announcements from the dojo</label>
+        <p class="flabel">Email me about</p>
+        <div class="checks"><label><input type="checkbox" name="announcements" ${on("announcements") ? "checked" : ""}>📣 Announcements from the ${clubWord()}</label>
+        <label><input type="checkbox" name="cancel" ${on("cancel") ? "checked" : ""}>🚫 Class cancellations</label>
         <label><input type="checkbox" name="messages" ${on("messages") ? "checked" : ""}>💬 Replies to my messages</label>
         <label><input type="checkbox" name="progress" ${on("progress") ? "checked" : ""}>🥋 Gradings, milestones and birthday wishes</label></div>
         <p class="flabel">Show in the app (🔔)</p><div class="checks">${PARENT_ALERTS.map(([k, l]) => `<label><input type="checkbox" name="app_${k}" ${alertOn(n, k) ? "checked" : ""}>${esc(l)}</label>`).join("")}</div>
@@ -1783,16 +1804,16 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
         <button class="btn small" type="submit">Save</button></form></section>
     <section class="card"><h2>Privacy</h2>
       <p>${prof.consent_at ? `✓ You agreed on ${fmtDate(prof.consent_at)} to ${esc(schools0(data))} storing your family's details in ${esc(APP)}.`
-        : prof.consent_declined_at ? `You chose not to agree to your family's details being stored online. Please let the dojo know so they can keep paper records instead, or change your mind below.`
-        : `Please let us know whether you agree to the dojo storing your family's details in ${esc(APP)}.`}</p>
+        : prof.consent_declined_at ? `You chose not to agree to your family's details being stored online. Please let the ${clubWord()} know so they can keep paper records instead, or change your mind below.`
+        : `Please let us know whether you agree to the ${clubWord()} storing your family's details in ${esc(APP)}.`}</p>
       <div class="actions">${prof.consent_at ? `<a class="btn ghost small" href="${esc(mailHref(replyTo || SUPPORT, `Please remove our details from ${APP}`, "Hi,\r\n\r\nPlease remove our family's details from KyuConnect and keep paper records instead.\r\n\r\nThanks"))}" id="withdraw">Withdraw and ask for removal</a>`
         : `<button class="btn small" id="cons-yes">I agree</button>`}${cfg.PRIVACY_URL ? `<a class="btn ghost small" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div></section>`}
     <section class="card"><h2>Help</h2><div class="actions"><a class="btn ghost small" href="${isStaff ? "#/members/guide" : "#/p/guide"}">How to use the app</a><button type="button" class="btn ghost small" id="p-fb">Send feedback about the app</button>
-      ${replyTo ? `<a class="btn ghost small" href="${esc(mailHref(replyTo, `Question for ${schools0(data)}`, ""))}">Email the dojo</a>` : ""}</div></section>
+      ${replyTo ? `<a class="btn ghost small" href="${esc(mailHref(replyTo, `Question for ${schools0(data)}`, ""))}">Email the ${clubWord()}</a>` : ""}</div></section>
     ${isStaff ? "" : `<div class="actions" style="margin:8px 0 30px"><button class="btn ghost" id="out">Sign out</button><button class="btn danger" id="p-del">Delete my account</button></div>`}`;
   bindParentCommon(main, files, refresh);
   if (!isStaff) { bindPayOnline2(main, refresh); bindPushBox(main); }
-  const out = document.getElementById("out"); if (out) out.onclick = () => sb.auth.signOut();
+  const out = document.getElementById("out"); if (out) out.onclick = signOutNow;
   document.getElementById("p-fb").onclick = () => feedbackSheet();
   const pdel = document.getElementById("p-del"); if (pdel) pdel.onclick = guard(() => deleteAccountSheet());
   if (location.hash.endsWith("#notifications")) document.getElementById("notifications")?.scrollIntoView();
@@ -1818,7 +1839,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
   const nf = document.getElementById("notify");
   if (nf) nf.onsubmit = guard(async e => {
     e.preventDefault();
-    await saveProfile({ display_name: nullIfEmpty(nf.display_name.value), notify: { announcements: nf.announcements.checked, messages: nf.messages.checked, progress: nf.progress.checked,
+    await saveProfile({ display_name: nullIfEmpty(nf.display_name.value), notify: { announcements: nf.announcements.checked, messages: nf.messages.checked, progress: nf.progress.checked, cancel: nf.cancel.checked,
       app: Object.fromEntries(PARENT_ALERTS.map(([k]) => [k, nf["app_" + k].checked])), push: readPush(nf, PARENT_PUSH) } });
     toast("Saved"); refresh("me");
   });
@@ -1864,7 +1885,7 @@ async function bindParentAccess({ familyId = null, studentId = null, defaultEmai
     `You can now see ${who}'s belt progress, attendance and invoices at ${ctx.school.name} online.`, "",
     `1. Open ${appUrl()}${cfg.ANDROID_APP_URL ? ` (on Android you can also install the ${APP} app: ${cfg.ANDROID_APP_URL})` : ""}`,
     `2. Tap "Parents" and enter this email address: ${email}`,
-    "3. We'll email you a 6-digit code to sign in. No password needed.", "",
+    "3. We'll email you a code to sign in. No password needed.", "",
     "Thanks,", ctx.school.name].join("\r\n"));
   const suggest = defaultEmail && !rows.some(r => r.email === defaultEmail.toLowerCase()) ? defaultEmail : "";
   const smsSteps = phone => smsHref(showPhone(phone), `Hi, you can now see ${who}'s progress, attendance and invoices at ${ctx.school.name} online. Open ${appUrl()}, tap Parents, then Mobile, and enter this number. We'll text you a code to sign in.`);
@@ -2010,8 +2031,8 @@ function collectAnswers(box, fields) {
 function consentBox(school, first) {
   return `<div class="consent"><label class="inline-check"><input type="checkbox" name="consent" required>
     I agree to ${esc(school || "the dojo")} storing these details${first ? ` about ${esc(first)}` : ""} securely in ${esc(APP)} to manage the membership.
-    They're only seen by the dojo${cfg.PRIVACY_URL ? ` (see the <a href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">privacy policy</a>)` : ""}.</label>
-    <p class="note">Don't want your details stored online? Leave this unticked and ask the dojo for a paper form.</p></div>`;
+    They're only seen by the ${clubWord()}${cfg.PRIVACY_URL ? ` (see the <a href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">privacy policy</a>)` : ""}.</label>
+    <p class="note">Don't want your details stored online? Leave this unticked and ask the ${clubWord()} for a paper form.</p></div>`;
 }
 
 async function viewFillForm(token, previewId) {
@@ -2025,9 +2046,9 @@ async function viewFillForm(token, previewId) {
   } else {
     const r = await sb.rpc("get_form_request", { p_token: token });
     data = r.data;
-    if (r.error || !data) { box.innerHTML = `<h1>Form not found</h1><p class="muted">This link may be incomplete. Please check it with your dojo.</p>`; return; }
+    if (r.error || !data) { box.innerHTML = `<h1>Form not found</h1><p class="muted">This link may be incomplete. Please check it with your ${clubWord()}.</p>`; return; }
     if (data.completed_at && !data.can_update) { box.innerHTML = `<h1>Already done, thank you!</h1><p class="muted">${esc(data.title)} for ${esc(data.student.first_name)} was filled in on ${fmtDate(data.completed_at)}.</p>
-      <p class="muted">To view or update it, sign in to the members page (tap <b>Parents</b>) with the email or mobile the dojo has for you, then open <b>Me › Forms</b>.</p><a class="btn" href="#/p/me">Sign in</a>`; return; }
+      <p class="muted">To view or update it, sign in to the members page (tap <b>Parents</b>) with the email or mobile the ${clubWord()} has for you, then open <b>Me › Forms</b>.</p><a class="btn" href="#/p/me">Sign in</a>`; return; }
   }
   const updating = !!(data.completed_at && data.can_update), prev = data.answers || {};
   const fields = data.form.fields || [];
@@ -2384,7 +2405,8 @@ function announcementSheet(classes) {
     <label>Who it's for<select name="class_id">${opt("", "Everyone")}${sorted.map(c => opt(c.id, `${classWhen(c)} ${c.name} (students who've come in the last 8 weeks)`)).join("")}</select></label>
     <label>Show on the members page until<input type="date" name="expires_on" value="${addDays(todayIso(), 14)}"></label>
     <label>Photos, videos or files (optional)<input type="file" name="files" multiple accept="${FILE_ACCEPT}"></label>
-    <label class="inline-check"><input type="checkbox" name="email" checked>Also email it now</label>`, async f => {
+    <label class="inline-check"><input type="checkbox" name="email">Also email it now</label>
+    <p class="note">Parents who turned on phone notifications get it on their phone either way.</p>`, async f => {
     const bad = [...f.files.files].map(tooBig).find(Boolean); if (bad) { toast(bad, true); return false; }
     const row = await q(sb.from("announcements").insert({ title: f.title.value.trim(), body: f.body.value.trim(), class_id: nullIfEmpty(f.class_id.value),
       expires_on: nullIfEmpty(f.expires_on.value) }).select("id").single());
@@ -2643,7 +2665,7 @@ function studentFilter({ key, plans = [], last = new Map(), sorts = [], sortDefa
 /* ---------- feedback about the app: goes to KyuConnect support ---------- */
 function feedbackSheet() {
   const f = sheet("Send feedback", `
-    <p class="note" style="margin-top:0">This goes straight to the ${esc(APP)} team (not to your dojo). Thank you, it really helps.</p>
+    <p class="note" style="margin-top:0">This goes straight to the ${esc(APP)} team (not to your ${clubWord()}). Thank you, it really helps.</p>
     <p class="flabel">What's it about?</p>
     <div class="fchips">${[["idea", "💡 An idea"], ["problem", "🐞 Something's not working"], ["praise", "🙌 Something I like"], ["other", "💬 Other"]].map(([k, l], i) => `<label class="fchip"><input type="radio" name="kind" value="${k}" ${i ? "" : "checked"}><span>${l}</span></label>`).join("")}</div>
     <p class="flabel">How would you rate ${esc(APP)}? (optional)</p>
@@ -2665,11 +2687,11 @@ async function deleteAccountSheet() {
   if (ctx.school && isOwner()) { const team = await sb.rpc("staff_list").then(r => r.data || []); soleOwner = team.filter(t => t.role === "owner").length <= 1; }
   const name = ctx.school?.name || "";
   sheet("Delete my account", ctx.school ? (soleOwner
-    ? `<p><b>You're the only owner of ${esc(name)}.</b> Deleting your account also deletes the dojo and <b>everything in it</b>: students, families, attendance, gradings, invoices, forms, files and messages. This can't be undone.</p>
+    ? `<p><b>You're the only owner of ${esc(name)}.</b> Deleting your account also deletes the ${clubWord()} and <b>everything in it</b>: students, families, attendance, gradings, invoices, forms, files and messages. This can't be undone.</p>
        <p class="note">Download a backup first (Settings › Import, Xero and backups). If you pay for ${esc(APP)}, cancel your subscription first under Settings › Subscription.</p>
        <label>Type <b>${esc(name)}</b> to confirm<input name="confirm" required autocomplete="off"></label>`
-    : `<p>Your login will be deleted and you'll lose access to ${esc(name)}. The dojo and its records stay, run by its other owner${isOwner() ? "s" : ""}.</p>`)
-    : `<p>Your login, your profile and your notification choices will be deleted. Your dojo keeps its own records about your children (like attendance and invoices). Ask the dojo if you'd like those removed too.</p>`,
+    : `<p>Your login will be deleted and you'll lose access to ${esc(name)}. The ${clubWord()} and its records stay, run by its other owner${isOwner() ? "s" : ""}.</p>`)
+    : `<p>Your login, your profile and your notification choices will be deleted. Your ${clubWord()} keeps its own records about your children (like attendance and invoices). Ask the ${clubWord()} if you'd like those removed too.</p>`,
   async f => {
     if (!confirm("Delete your account now? This can't be undone.")) return false;
     await q(sb.rpc("delete_my_account", { p_confirm: f.confirm ? f.confirm.value : "" }));
@@ -2732,7 +2754,7 @@ async function staffAlerts(force) {
 function parentAlerts(data, kids) {
   const n = data.profile?.notify || {}, today = todayIso(), items = [];
   const add = (k, icon, title, href, at) => { if (alertOn(n, k)) items.push({ k, icon, title, href, at }); };
-  if (data.unread) add("messages", "💬", `You have <b>${data.unread}</b> new message${data.unread > 1 ? "s" : ""} from the dojo`, "#/p/messages", new Date().toISOString());
+  if (data.unread) add("messages", "💬", `You have <b>${data.unread}</b> new message${data.unread > 1 ? "s" : ""} from the ${clubWord()}`, "#/p/messages", new Date().toISOString());
   kids.forEach(k => {
     if (k.class_now && !k.class_now.checked_in) add("classnow", "🥋", `<b>${esc(k.class_now.name)}</b> is on now. Check ${esc(k.first_name)} in`, "#/p/home", new Date().toISOString());
     const a = k.allowance;
@@ -2756,14 +2778,16 @@ async function updateStaffBell() { try { const items = await staffAlerts(); cons
 async function viewAlerts() {
   const v = loading();
   const items = await staffAlerts(true), seen = alertsSeen();
-  v.innerHTML = `${head("h2", "Notifications", "", "What needs your attention, newest first.")}${alertList(items, seen)}
+  v.innerHTML = `<button type="button" class="link backlink" data-back>‹ Back</button>${head("h2", "Notifications", "", "What needs your attention, newest first.")}${alertList(items, seen)}
     <p class="note" style="margin-top:14px"><a href="#/settings/notify">Choose which notifications show here</a></p>`;
+  v.querySelector("[data-back]").onclick = () => history.length > 1 ? history.back() : (location.hash = "#/home");
   markAlertsSeen(); setBell(0);
 }
 function pAlerts(main, data, { kids }) {
   const items = parentAlerts(data, kids), seen = alertsSeen();
-  main.innerHTML = `<h1 class="ptitle">Notifications</h1>${alertList(items, seen)}
-    <p class="note" style="margin-top:14px"><a href="#/p/me#notifications">Choose which notifications you get</a></p>`;
+  main.innerHTML = `<button type="button" class="link backlink" data-back>‹ Back</button><h1 class="ptitle">Notifications</h1>${alertList(items, seen)}
+    <p class="note" style="margin-top:14px"><a href="#/p/me#notify">Choose which notifications you get</a></p>`;
+  main.querySelector("[data-back]").onclick = () => history.length > 1 ? history.back() : (location.hash = "#/p/home");
   markAlertsSeen(); setBell(0);
 }
 
@@ -2773,7 +2797,7 @@ async function setupSteps() {
   const [classes, plans, students, guardians, forms, anns, invites, certs, team] = await Promise.all([
     cnt("classes", x => x.eq("active", true)), cnt("plans", x => x.eq("active", true)), cnt("students", x => x.eq("active", true)), cnt("guardians"),
     cnt("forms", x => x.eq("active", true)), cnt("announcements"), cnt("staff_invites"),
-    sb.from("certificate_templates").select("school_id").maybeSingle().then(r => !!r.data), sb.rpc("staff_list").then(r => (r.data || []).length)]);
+    sb.from("cert_designs").select("id").limit(1).then(r => r.error ? sb.from("certificate_templates").select("school_id").maybeSingle().then(x => !!x.data) : !!(r.data || []).length), sb.rpc("staff_list").then(r => (r.data || []).length)]);
   let manual = {};
   try { manual = JSON.parse(localStorage.getItem("kc-setup-" + sc.id) || "{}"); } catch { /* ignore */ }
   const pm = sc.payment_methods || {};
@@ -2794,7 +2818,7 @@ async function setupSteps() {
 }
 async function viewSetupGuide() {
   const v = loading();
-  if (!isOwner()) { v.innerHTML = `<div class="empty"><h2>The setup guide is for the dojo owner</h2></div>`; return; }
+  if (!isOwner()) { v.innerHTML = `<div class="empty"><h2>The setup guide is for the ${clubWord()} owner</h2></div>`; return; }
   const steps = await setupSteps(), done = steps.filter(s => s.done).length;
   v.innerHTML = `${head("h2", "Setup guide", "", `Get ${esc(ctx.school.name)} ready in about 30 minutes. Ticks appear by themselves as you go.`)}
     <div class="card"><p class="stat" style="margin-top:0"><b>${done}</b> of ${steps.length} done</p><span class="meter" aria-hidden="true"><span style="width:${Math.round(done / steps.length * 100)}%"></span></span></div>
@@ -2830,18 +2854,18 @@ function pGuide(main, data, { kids }) {
   const sec = (ic, t, body, href) => `<section class="card guide-sec"><h2><span aria-hidden="true">${ic}</span> ${t}</h2>${body}${href ? `<a class="btn ghost small" href="${href}">Open ${t}</a>` : ""}</section>`;
   main.innerHTML = `<h1 class="ptitle">How to use the app</h1>
     <p class="muted">Everything is in the tabs at the bottom of the screen. Here's what each one does.</p>
-    ${sec("🏠", "Home", `<p>News from the dojo, forms waiting for you, and a card for each child. When a class is on, a <b>Check in</b> button appears here.</p>`, "#/p/home")}
+    ${sec("🏠", "Home", `<p>News from the ${clubWord()}, forms waiting for you, and a card for each child. When a class is on, a <b>Check in</b> button appears here.</p>`, "#/p/home")}
     ${sec("🥋", "Progress", `<p>${esc(k)}'s belt, how close they are to their next grading, classes attended, badges, and what to practise for the next grading.</p>`, "#/p/progress")}
-    ${sec("📚", "Library", `<p>Syllabus sheets, kata videos and grading information from the dojo.</p>`, "#/p/library")}
-    ${sec("💬", "Messages", `<p>Ask the dojo a question privately, or join the dojo chat if your dojo has it turned on.</p>`, "#/p/messages")}
+    ${sec("📚", "Library", `<p>Syllabus sheets, technique videos and grading information from the ${clubWord()}.</p>`, "#/p/library")}
+    ${sec("💬", "Messages", `<p>Ask the ${clubWord()} a question privately, or join the ${clubWord()} chat if your ${clubWord()} has it turned on.</p>`, "#/p/messages")}
     ${sec("👤", "Me", `<p>Your child's profile (photo, preferred name, anything instructors should know), invoices and how to pay, forms, documents, your contact details and which emails you get.</p>`, "#/p/me")}
     ${sec("📅", "Timetable", `<p>Every class this week, plus holiday classes and one-off sessions. Open it from the card on Home.</p>`, "#/p/timetable")}
     ${sec("🔔", "Notifications", `<p>The bell at the top shows what needs your attention: new messages, forms to fill in, invoices, gradings and more.</p>`, "#/p/alerts")}
     <section class="card guide-sec"><h2><span aria-hidden="true">📱</span> Tips</h2><ul>
       <li><b>Add it to your phone:</b> on iPhone tap Share › Add to Home Screen; on Android install it from Google Play or tap the Chrome menu › Install app.</li>
-      <li><b>Checking in:</b> scan the QR code poster at the dojo, or tap Check in on Home when a class is on.</li>
-      <li><b>Signing in:</b> use the email or mobile number the dojo has for you. We'll send you a code each time, so there's no password to remember.</li>
-      <li><b>Something not right?</b> Message the dojo, or tap Send feedback on the Me tab to tell the app team.</li></ul></section>`;
+      <li><b>Checking in:</b> scan the QR code poster at the ${clubWord()}, or tap Check in on Home when a class is on.</li>
+      <li><b>Signing in:</b> use the email or mobile number the ${clubWord()} has for you. We'll send you a code each time, so there's no password to remember.</li>
+      <li><b>Something not right?</b> Message the ${clubWord()}, or tap Send feedback on the Me tab to tell the app team.</li></ul></section>`;
   try { localStorage.setItem("kc-pguide-seen", "1"); } catch { /* ignore */ }
 }
 
@@ -3103,21 +3127,28 @@ async function viewStudent(id, leadId) {
     ${!isNew && s.active && awayDays > LAPSED_DAYS ? `<div class="card notice"><p><strong>Not seen for ${awayDays} days.</strong>${s.last_contacted ? ` Messaged ${fmtDate(s.last_contacted)}.` : ""}</p>
       <div class="actions" id="nudge">${nudgeButtons(s)}</div></div>` : ""}
     <form id="sf" class="card">
+      <p class="flabel sf-h">Details</p>
       <div class="grid2"><label>First name<input name="first_name" required value="${esc(s.first_name)}"></label>
       <label>Last name<input name="last_name" value="${esc(s.last_name)}"></label></div>
       <div class="grid2"><label>Email<input type="email" name="email" value="${esc(s.email)}"></label>
       <label>Phone<input type="tel" name="phone" value="${esc(s.phone)}"></label></div>
       <div class="grid2"><label>Date of birth<input type="date" name="dob" value="${esc(s.dob)}"></label>
       <label>Joined<input type="date" name="joined" required value="${esc(s.joined)}"></label></div>
-      <div class="grid2"><label>Emergency contact<input name="emergency_name" value="${esc(s.emergency_name)}"></label>
-      <label>Emergency phone<input type="tel" name="emergency_phone" value="${esc(s.emergency_phone)}"></label></div>
+      ${isNew ? "" : `<div class="actions sec-save"><button class="btn small" type="submit">Save</button></div>`}
+      <p class="flabel sf-h">Emergency contact</p>
+      <div class="grid2"><label>Name<input name="emergency_name" value="${esc(s.emergency_name)}" aria-label="Emergency contact name"></label>
+      <label>Phone<input type="tel" name="emergency_phone" value="${esc(s.emergency_phone)}" aria-label="Emergency phone"></label></div>
+      ${isNew ? "" : `<div class="actions sec-save"><button class="btn small" type="submit">Save</button></div>`}
+      <p class="flabel sf-h">Membership</p>
       <div class="grid2"><label>Plan<select name="plan_id">${opt("", plans.length ? "No plan (usual fee)" : "No plans yet", s.plan_id)}${plans.map(p => opt(p.id, planLabel(p), s.plan_id)).join("")}</select></label>
       <label>Family<select name="family_id">${opt("", "Not in a family", s.family_id)}${families.map(f => opt(f.id, f.name, s.family_id)).join("")}</select></label></div>
       ${isNew ? `<div class="grid2"><label>Belt<select name="belt">${beltOpts(s.belt)}</select></label>
       <label>Stripes<select name="stripes">${stripeOpts(s.stripes)}</select></label></div>` : ""}
       ${sysPick}
-      <label>Notes (injuries, goals, anything useful)<textarea name="notes">${esc(s.notes)}</textarea></label>
-      <div class="actions"><button class="btn" type="submit">${isNew ? "Add student" : "Save changes"}</button></div>
+      ${isNew ? "" : `<div class="actions sec-save"><button class="btn small" type="submit">Save</button></div>`}
+      <p class="flabel sf-h">Notes</p>
+      <label>Injuries, goals, anything useful<textarea name="notes" aria-label="Notes">${esc(s.notes)}</textarea></label>
+      <div class="actions">${isNew ? `<button class="btn" type="submit">Add student</button>` : `<button class="btn small" type="submit">Save</button>`}</div>
     </form>
     ${isNew ? "" : `
     ${profileCardHtml(s, prof)}
@@ -3127,13 +3158,14 @@ async function viewStudent(id, leadId) {
       <p class="stat">Since ${grades[0] ? "last grading" : "joining"} (${fmtDate(gp.since)}): <b>${gp.classes}</b> of ${gp.needC} classes, <b>${gp.months}</b> of ${gp.needM} months${gp.syl ? `, syllabus <b>${gp.syl.done}</b> of ${gp.syl.total}` : ""}</p>
       ${nb ? `<details class="syl" ${sylItems.length && gp.syl.done < gp.syl.total ? "open" : ""}><summary><strong>Syllabus for ${esc(nb)}</strong> ${sylItems.length ? `<span class="pill">${gp.syl.done}/${gp.syl.total}</span>` : ""}</summary>
         ${sylItems.length ? sylGroups.map(g => `${g ? `<p class="flabel">${esc(g)}</p>` : ""}<div class="checks">${sylItems.filter(x => x.category === g).map(x => `<label><input type="checkbox" data-skill="${x.id}" ${mySkills.has(x.id) ? "checked" : ""}>${esc(x.name)}</label>`).join("")}</div>`).join("")
-          : `<p class="note">No syllabus for ${esc(nb)} yet. <a href="#/syllabus/${encodeURIComponent(nb)}">Add one</a></p>`}</details>` : ""}
+          : `<p class="note">No syllabus for ${esc(nb)} yet. <a href="#/syllabus/${encodeURIComponent(nb)}">Add one</a></p>`}
+        ${sylItems.length ? `<div class="actions sec-save"><button type="button" class="btn small" id="syl-save" disabled>Save syllabus</button><span class="note syl-st"></span></div>` : ""}</details>` : ""}
       <form id="gf"><div class="grid2"><label>New belt<select name="belt">${beltOpts(s.belt)}</select></label>
         <label>Stripes<select name="stripes">${stripeOpts(s.stripes)}</select></label></div>
         <div class="grid2"><label>Date<input type="date" name="graded_on" value="${todayIso()}" required></label>
         <label>Note<input name="notes" placeholder="optional"></label></div>
         ${gradingFeeField()}
-        <div class="actions"><button class="btn small" type="submit">Record grading</button><a class="btn ghost small" href="#/certificate/student/${s.id}">🏅 Create certificate</a><button type="button" class="btn ghost small" data-awards14="${s.id}">🏆 Awards</button>${isOwner() ? `<button type="button" class="btn ghost small" data-sell14="${s.id}">🛍 Sell an item</button>` : ""}</div></form>
+        <div class="actions"><button class="btn small" type="submit">Save grading</button><a class="btn ghost small" href="#/certificate/student/${s.id}">🏅 Create certificate</a><button type="button" class="btn ghost small" data-awards14="${s.id}">🏆 Awards</button>${isOwner() ? `<button type="button" class="btn ghost small" data-sell14="${s.id}">🛍 Sell an item</button>` : ""}</div></form>
       ${RS.kids ? `<p class="note">Using the <b>${sysOf(s) === "kids" ? "kids" : "adult"}</b> ranks${s.rank_system ? " (chosen for this student)" : s.dob ? ` (age ${ageOn(s.dob)})` : ""}.</p>` : ""}
       ${grades.length ? `<h3>History</h3>${grades.map(g => `<div class="hist"><span>${esc(g.belt)}${g.stripes ? ` (${g.stripes} stripe${g.stripes>1?"s":""})` : ""}${g.notes ? ` – ${esc(g.notes)}` : ""}</span>
         <span class="muted">${fmtDate(g.graded_on)} <a class="btn ghost small" href="#/certificate/grading/${g.id}">Certificate</a> <button type="button" class="btn ghost small" data-ungrade="${g.id}" aria-label="Remove grading on ${fmtDate(g.graded_on)}">Remove</button></span></div>`).join("")}` : ""}
@@ -3171,9 +3203,7 @@ async function viewStudent(id, leadId) {
     <div class="actions"><button class="btn ghost" id="arch">${s.active ? "Archive student" : "Restore student"}</button>
       <button class="btn danger" id="del">Delete permanently</button></div>`}`;
 
-  document.getElementById("sf").onsubmit = guard(async e => {
-    e.preventDefault();
-    const f = e.target;
+  async function saveStudentForm(f) {
     const rec = {
       first_name: f.first_name.value.trim(), last_name: f.last_name.value.trim(),
       email: nullIfEmpty(f.email.value), phone: nullIfEmpty(f.phone.value), dob: nullIfEmpty(f.dob.value),
@@ -3189,9 +3219,12 @@ async function viewStudent(id, leadId) {
       toast("Student added"); location.hash = "#/student/" + row.id;
     } else {
       await q(sb.from("students").update(rec).eq("id", id));
-      toast("Saved"); route();
+      const big = rec.family_id !== (s.family_id || null) || rec.plan_id !== (s.plan_id || null) || rec.first_name !== s.first_name || rec.last_name !== s.last_name;
+      commitForm(f); Object.assign(s, rec); toast("Saved");
+      if (big && location.hash.startsWith("#/student/")) { leaveGuard = null; route(); }
     }
-  });
+  }
+  document.getElementById("sf").onsubmit = guard(async e => { e.preventDefault(); await saveStudentForm(e.target); });
   if (isNew) return;
   bindProfileCard(s, prof); bindAllowanceCard(s);
   const pu = document.getElementById("plan-up"); if (pu) pu.onclick = guard(() => planChangeSheet(s, plans));
@@ -3205,12 +3238,26 @@ async function viewStudent(id, leadId) {
   if (rv) rv.onclick = guard(async () => { await q(sb.from("students").update({ needs_review: false }).eq("id", id)); toast("Marked as checked"); route(); });
   const nudge = document.getElementById("nudge");
   if (nudge) nudge.onclick = guard(async e => { if (e.target.closest("[data-nudge]")) await markContacted(id); });
-  v.querySelectorAll("[data-skill]").forEach(c => c.onchange = guard(async () => {
-    if (c.checked) await q(sb.from("student_skills").upsert({ student_id: id, item_id: c.dataset.skill }, { onConflict: "student_id,item_id", ignoreDuplicates: true }));
-    else await q(sb.from("student_skills").delete().eq("student_id", id).eq("item_id", c.dataset.skill));
-    c.checked ? mySkills.add(c.dataset.skill) : mySkills.delete(c.dataset.skill);
+  const sylBoxes = [...v.querySelectorAll("[data-skill]")], sylBtn = document.getElementById("syl-save");
+  const sylChanged = () => sylBoxes.filter(c => c.checked !== mySkills.has(c.dataset.skill));
+  sylBoxes.forEach(c => c.onchange = () => { const n = sylChanged().length; if (sylBtn) { sylBtn.disabled = !n; v.querySelector(".syl-st").textContent = n ? `${n} change${n > 1 ? "s" : ""} not saved yet` : ""; } });
+  const saveSyl = async () => {
+    for (const c of sylChanged()) {
+      if (c.checked) await q(sb.from("student_skills").upsert({ student_id: id, item_id: c.dataset.skill }, { onConflict: "student_id,item_id", ignoreDuplicates: true }));
+      else await q(sb.from("student_skills").delete().eq("student_id", id).eq("item_id", c.dataset.skill));
+      c.checked ? mySkills.add(c.dataset.skill) : mySkills.delete(c.dataset.skill);
+    }
+    if (sylBtn) { sylBtn.disabled = true; v.querySelector(".syl-st").textContent = "✓ Saved"; }
     const pill = v.querySelector(".syl .pill"); if (pill) pill.textContent = `${sylItems.filter(x => mySkills.has(x.id)).length}/${sylItems.length}`;
-  }));
+  };
+  if (sylBtn) sylBtn.onclick = guard(async () => { await saveSyl(); toast("Syllabus saved"); });
+  // Leaving with unsaved changes: offer to save them.
+  const sfEl = document.getElementById("sf"), gfEl = document.getElementById("gf");
+  leaveGuard = { hash: location.hash, items: () => !document.body.contains(sfEl) ? [] : [
+    ...(formDirty(sfEl) ? [{ name: "the student's details", save: () => saveStudentForm(sfEl), discard: () => {} }] : []),
+    ...(sylChanged().length ? [{ name: "the syllabus ticks", save: saveSyl, discard: () => {} }] : []),
+    ...(gfEl && (gfEl.belt.value !== (s.belt || gfEl.belt.options[0]?.value) || Number(gfEl.stripes.value) !== (s.stripes || 0))
+      ? [{ name: "the grading (not saved yet)", save: () => new Promise(r => { gfEl.addEventListener("submit", () => setTimeout(r, 1500), { once: true }); gfEl.requestSubmit(); }), discard: () => {} }] : [])] };
   const df = document.getElementById("doc-f");
   if (df) df.onsubmit = guard(async e => {
     e.preventDefault(); const file = e.target.file.files[0]; if (!file) return;
@@ -3498,7 +3545,7 @@ async function viewLibrary(beltArg) {
       <div class="actions" style="margin-bottom:12px"><button class="btn" id="lib-add">+ Upload files</button><button class="btn ghost" id="lib-link">+ Add a video link</button></div>
       <div class="seg" role="group" aria-label="Category">${["All", ...FILE_CATS].map(c => `<button type="button" data-cat="${c}" class="${c === cat ? "on" : ""}">${c}${c === "All" ? "" : ` (${files.filter(f => f.category === c).length})`}</button>`).join("")}</div>
       <div class="card">${shown.map(f => fileRow(f, `<span class="file-actions"><button type="button" class="btn ghost small" data-edit="${f.id}">Edit</button></span>`)).join("")
-        || `<p class="muted">${files.length ? "Nothing in this category." : "Nothing here yet. Upload your syllabus, a grading checklist or a kata video to get started."}</p>`}</div>`;
+        || `<p class="muted">${files.length ? "Nothing in this category." : "Nothing here yet. Upload your syllabus, a grading checklist or a technique video to get started."}</p>`}</div>`;
   }
   draw();
   v.onclick = guard(async e => {
@@ -3562,7 +3609,7 @@ async function viewInbox(threadId) {
     <div class="card">${direct.map(t => `<a class="row thread ${unreadOf(t, reads) ? "unread" : ""}" href="#/inbox/${t.id}"><span><strong>${esc(t.title || t.person)}</strong>
       <span class="sub">${t.last_from_staff ? "You: " : ""}${esc(t.last_body)}</span></span><span class="muted">${timeAgo(t.last_at)}</span></a>`).join("")
       || `<p class="muted">No messages from parents yet.</p>`}</div>
-    ${mode === "off" ? `<p class="note">The dojo chat is off. ${isOwner() ? `Turn it on in <a href="#/settings">Settings › Members page</a>.` : ""}</p>` : ""}`;
+    ${mode === "off" ? `<p class="note">The ${clubWord()} chat is off. ${isOwner() ? `Turn it on in <a href="#/settings">Settings › Members page</a>.` : ""}</p>` : ""}`;
   const og = document.getElementById("open-group");
   if (og) og.onclick = guard(async () => { const id = group?.id || await q(sb.rpc("staff_group_thread")); location.hash = "#/inbox/" + id; });
   document.getElementById("msg-new").onclick = guard(async () => {
@@ -3935,7 +3982,7 @@ async function viewImport() {
         <p class="note">Something wrong? You can undo this whole import from Settings › Import for the next two weeks.</p></div>`;
     document.getElementById("im-welcome").onclick = () => messageSheet({ title: "Welcome email to parents", ids: activeIds,
       subject: `${school.name} has a new members app`, note: "One email per family. Parents sign in with the email address you have for them.",
-      text: `Hi {first},\n\n${school.name} now uses ${APP} to run classes, gradings and payments.\n\nYou can see {student}'s belt progress, attendance, announcements and invoices online:\n1. Open ${appUrl()}\n2. Tap Parents and enter this email address\n3. We'll email you a 6-digit code to sign in. No password needed.\n\nSee you on the mat!\n${school.name}` });
+      text: `Hi {first},\n\n${school.name} now uses ${APP} to run classes, gradings and payments.\n\nYou can see {student}'s belt progress, attendance, announcements and invoices online:\n1. Open ${appUrl()}\n2. Tap Parents and enter this email address\n3. We'll email you a code to sign in. No password needed.\n\nSee you on the mat!\n${school.name}` });
     document.getElementById("im-att").onclick = () => { st.what = "attendance"; st.step = 0; st.headers = []; st.rows = []; draw(); };
   }
 
@@ -4055,13 +4102,13 @@ async function viewSyllabus(beltArg) {
     ${mine.length ? groups.map(g => `<div class="card"><h3 style="margin-top:0">${esc(g || "General")}</h3>
         ${mine.filter(i => i.category === g).map(i => `<button type="button" class="row sy-item" data-item="${i.id}"><span><strong>${esc(i.name)}</strong>
           <span class="sub">${working.length ? `${passed(i.id)} of ${working.length} passed` : "Nobody working towards this belt yet"}</span></span><span aria-hidden="true">›</span></button>`).join("")}</div>`).join("")
-      : `<div class="empty"><h2>No items for ${esc(belt)} yet</h2><p>Add the kata, techniques and terms students need for this grading.</p></div>`}
+      : `<div class="empty"><h2>No items for ${esc(belt)} yet</h2><p>Add the forms, techniques and terms students need for this grading.</p></div>`}
     <div class="card"><h3 style="margin-top:0">Files and videos for ${esc(belt)}</h3>
       ${libFiles.filter(f => f.belt === belt).map(f => fileRow(f)).join("") || `<p class="muted">None yet. Parents see these next to the syllabus.</p>`}
       <a class="btn ghost small" href="#/library/${encodeURIComponent(belt)}" style="margin-top:10px">Add in the Library</a></div>
     <details class="card" ${mine.length ? "" : "open"}><summary><strong>+ Add items</strong></summary>
       <form id="sy-add" style="margin-top:12px"><label>One per line. Start with a category and a colon to group them.
-        <textarea name="lines" rows="6" placeholder="Kata: Taikyoku Sono Ichi&#10;Kihon: Seiken chudan tsuki&#10;Kumite: Light contact, 2 x 1 minute&#10;Terminology: Count to ten in Japanese"></textarea></label>
+        <textarea name="lines" rows="6" placeholder="Forms: First form&#10;Techniques: Front kick, rear cross&#10;Sparring: Light contact, 2 x 1 minute&#10;Terminology: Count to ten in Japanese"></textarea></label>
         <button class="btn small" type="submit">Add to ${esc(belt)}</button></form></details>`;
 
   document.getElementById("sy-belt").onchange = e => { location.hash = "#/syllabus/" + encodeURIComponent(e.target.value); };
@@ -4134,7 +4181,7 @@ function gradingEventSheet(ev = null) {
     <div class="grid2"><label>Date<input type="date" name="held_on" required value="${esc(ev?.held_on || addDays(todayIso(), 21))}"></label><label>Start time<input type="time" name="starts_at" value="${esc((ev?.starts_at || "").slice(0, 5))}"></label></div>
     <label>Where<input name="location" maxlength="120" value="${esc(ev?.location)}" placeholder="e.g. Main dojo"></label>
     ${isOwner() ? `<label>Grading fee per student (optional)<input type="number" name="fee" min="0" step="0.01" value="${ev ? ev.fee ?? "" : ctx.school.grading_fee ?? ""}"></label>` : ""}
-    <label>Signed by (printed on certificates)<input name="signer" maxlength="80" value="${esc(ev?.signer || "")}" placeholder="e.g. Sensei John Smith"></label>
+    <label>Signed by (printed on certificates)<input name="signer" maxlength="80" value="${esc(ev?.signer || "")}" placeholder="e.g. ${egInstructor()}"></label>
     <label>Notes for students (optional)<textarea name="notes" rows="3" maxlength="1000" placeholder="e.g. Arrive 15 minutes early in a clean gi.">${esc(ev?.notes)}</textarea></label>`, async f => {
     const rec = { name: f.name.value.trim(), held_on: f.held_on.value, starts_at: nullIfEmpty(f.starts_at.value), location: nullIfEmpty(f.location.value),
       signer: nullIfEmpty(f.signer.value), notes: nullIfEmpty(f.notes.value), ...(f.fee ? { fee: f.fee.value === "" ? null : Number(f.fee.value) } : {}) };
@@ -4259,14 +4306,17 @@ const CERT_DEFAULT = {
     date: { x: 50, y: 71, size: 2.6, show: true }, school: { x: 50, y: 14, size: 3.2, show: false }, belt: { x: 50, y: 79, size: 18, show: false }, sign: { x: 30, y: 86, size: 2.2, show: true } },
   sign: { mode: "line", name: "", rank: "", image: "" }
 };
+// Extra text boxes the dojo adds. {name}, {grade} etc. are filled in for each student.
+const CERT_MAX_TEXTS = 20;
+const CERT_TEXT = { text: "", x: 50, y: 30, size: 3, color: "", bold: false, italic: false, align: "center", font: "" };
+const CERT_TAGS = [["name", "student's full name"], ["first", "first name"], ["grade", "grade"], ["belt", "belt name"], ["date", "date"], ["year", "year"], ["dojo", "dojo name"], ["instructor", "instructor"]];
+const certFill = (t, c, sign) => String(t || "").replace(/\{(\w+)\}/g, (m, k) => ({ name: c.name, first: String(c.name || "").split(" ")[0], grade: c.rank?.n || "", belt: c.rank?.l || c.rank?.n || "",
+  date: c.date ? certDate(c.date) : "", year: String(c.date || todayIso()).slice(0, 4), dojo: c.school || "", instructor: sign?.name || "" })[k] ?? m);
 const certFonts = { serif: "Georgia, 'Times New Roman', serif", sans: "'Helvetica Neue', Arial, sans-serif", script: "'Brush Script MT', 'Segoe Script', 'Snell Roundhand', cursive" };
 function certLayout(raw) {
   const l = raw || {};
-  return { ...CERT_DEFAULT, ...l, fields: Object.fromEntries(CERT_FIELDS.map(([k]) => [k, { ...CERT_DEFAULT.fields[k], ...(l.fields || {})[k] }])), sign: { ...CERT_DEFAULT.sign, ...(l.sign || {}) } };
-}
-async function loadCertTemplate() {
-  const { data } = await sb.from("certificate_templates").select("layout,image").maybeSingle();
-  return { layout: certLayout(data?.layout), image: data?.image || "" };
+  return { ...CERT_DEFAULT, ...l, fields: Object.fromEntries(CERT_FIELDS.map(([k]) => [k, { ...CERT_DEFAULT.fields[k], ...(l.fields || {})[k] }])), sign: { ...CERT_DEFAULT.sign, ...(l.sign || {}) },
+    texts: (Array.isArray(l.texts) ? l.texts : []).slice(0, CERT_MAX_TEXTS).map(t => ({ ...CERT_TEXT, ...t })) };
 }
 const loadImg = src => new Promise(res => { if (!src) return res(null); const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
 const certDate = d => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" });
@@ -4277,9 +4327,9 @@ function drawCert(cv, lay, tplImg, c, sign) {
   const H = custom ? Math.round(tplImg.height * W / tplImg.width) : 1414;
   cv.width = W; cv.height = H;
   const g = cv.getContext("2d"), F = certFonts[lay.font] || certFonts.serif, ink = lay.color || "#1d1d1f", acc = lay.accent || "#b08d3c";
-  const text = (t, x, y, px, { weight = "", italic = false, color = ink, font = F, max = W * 0.86 } = {}) => {
+  const text = (t, x, y, px, { weight = "", italic = false, color = ink, font = F, max = W * 0.86, align = "center" } = {}) => {
     if (!t) return;
-    let size = px; g.fillStyle = color; g.textAlign = "center"; g.textBaseline = "alphabetic";
+    let size = px; g.fillStyle = color; g.textAlign = align; g.textBaseline = "alphabetic";
     do { g.font = `${italic ? "italic " : ""}${weight} ${size}px ${font}`; size -= 2; } while (g.measureText(t).width > max && size > 10);
     g.fillText(t, x, y);
   };
@@ -4305,6 +4355,13 @@ function drawCert(cv, lay, tplImg, c, sign) {
     if (sign.rank) text(sign.rank, cx, y + px * 2.45, px * 0.8, { color: "#555", max: lw });
   };
   const rankLine = (c.rank?.n || "") + (c.stripes ? ` (${c.stripes} stripe${c.stripes > 1 ? "s" : ""})` : "");
+  // The dojo's own text boxes, on top of either design. Each line of a box is drawn separately.
+  const extraTexts = () => (lay.texts || []).forEach(b => {
+    const lines = certFill(b.text, c, sign).split("\n"), px = b.size / 100 * H, x = b.x / 100 * W;
+    const max = b.align === "center" ? Math.min(x, W - x) * 2 * 0.98 : (b.align === "left" ? W - x : x) * 0.98;
+    lines.forEach((ln, i) => text(ln, x, b.y / 100 * H + i * px * 1.25, px, { weight: b.bold ? "700" : "", italic: b.italic, color: b.color || ink,
+      font: certFonts[b.font] || F, max, align: b.align === "left" ? "left" : b.align === "right" ? "right" : "center" }));
+  });
   if (custom) {
     g.drawImage(tplImg, 0, 0, W, H);
     const fl = lay.fields, at = k => [fl[k].x / 100 * W, fl[k].y / 100 * H, fl[k].size / 100 * H];
@@ -4315,6 +4372,7 @@ function drawCert(cv, lay, tplImg, c, sign) {
     if (fl.date.show) { const [x, y, s] = at("date"); text(certDate(c.date), x, y, s); }
     if (fl.belt.show) { beltDraw(fl.belt.x / 100 * W, fl.belt.y / 100 * H, fl.belt.size / 100 * W); }
     if (fl.sign.show) { const [x, y, s] = at("sign"); signDraw(x, y, s); }
+    extraTexts();
     return;
   }
   // The standard design.
@@ -4339,6 +4397,7 @@ function drawCert(cv, lay, tplImg, c, sign) {
   g.fillStyle = acc; g.beginPath(); g.arc(W / 2, sy - 10, 78, 0, Math.PI * 2); g.fill();
   g.strokeStyle = "#fffdf7"; g.lineWidth = 4; g.beginPath(); g.arc(W / 2, sy - 10, 64, 0, Math.PI * 2); g.stroke();
   text((c.school || "").split(/\s+/).filter(Boolean).slice(0, 3).map(w => w[0]).join("").toUpperCase(), W / 2, sy + 10, 52, { weight: "700", color: "#fffdf7" });
+  extraTexts();
 }
 const certFile = c => `Certificate ${c.name} ${c.rank?.n || ""}`.replace(/[^\p{L}\p{N} ._-]/gu, "").replace(/\s+/g, " ").trim() + ".png";
 
@@ -4412,7 +4471,15 @@ async function viewCertificate(kind, id) {
   const school = ctx.school.name, tip = rankSet().tip;
   const [tpl, list] = await Promise.all([loadCertTemplate(),
     ["student", "pick"].includes(kind) ? fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,dob,rank_system").eq("active", true).order("first_name").order("id")) : null]);
-  const lay = tpl.layout, tplImg = lay.mode === "custom" ? await loadImg(tpl.image) : null;
+  const lay = tpl.layout, designs = tpl.list || [];
+  let design = tpl.id || "";
+  const DZ = new Map(), over = {};   // loaded designs; per-certificate choices (by name)
+  const getD = async id => {
+    const k = id || "";
+    if (!DZ.has(k)) { const t = !k || k === tpl.id ? tpl : await loadCertTemplate(k);
+      DZ.set(k, { lay: t.layout, img: t.layout.mode === "custom" ? await loadImg(t.image) : null, sig: await loadImg(t.layout.sign.image) }); }
+    return DZ.get(k);
+  };
   let certs = [], back = "#/gradings", sign = { mode: lay.sign.mode, name: lay.sign.name, rank: lay.sign.rank };
   const mk = (s, belt, stripes, date) => ({ name: fullName(s), rank: rankOf(belt, s), stripes, date, school, tip });
   if (kind === "event") {
@@ -4439,21 +4506,29 @@ async function viewCertificate(kind, id) {
     certs = ss.map(s => pick.which === "next" ? mk(s, nextRank(s) || s.belt || beltsFor(s)[0], 0, pick.date) : mk(s, s.belt || beltsFor(s)[0], s.stripes || 0, pick.date))
       .sort((a, b) => a.name.localeCompare(b.name)); };
   if (pickMode) syncPick();
-  const sigImg = await loadImg(lay.sign.image);
+  await getD(design);
   root.innerHTML = `<div class="cert-bar no-print"><a class="btn ghost small" href="${back}">‹ Back</a>
       ${pickMode ? `<div class="cert-pick"><label>Students<button type="button" class="btn ghost small cp-who" id="cp-who"></button></label>
         <label>Grade<select id="cp-b"></select></label><label id="cp-st-l">Stripes<select id="cp-st"></select></label><label>Date<input type="date" id="cp-d" value="${pick.date}"></label></div>` : ""}
-      <div class="cert-pick"><label>Signed by<input id="c-signer" value="${esc(sign.name)}" maxlength="80" placeholder="e.g. Sensei John Smith"></label>
+      <div class="cert-pick"><label>Signed by<input id="c-signer" value="${esc(sign.name)}" maxlength="80" placeholder="e.g. ${egInstructor()}"></label>
         <label>Their rank<input id="c-rank" value="${esc(sign.rank)}" maxlength="60" placeholder="e.g. 3rd Dan, Chief Instructor"></label>
         <label>Signature<select id="c-mode">${opt("line", "Line to sign by hand", sign.mode)}${lay.sign.image ? opt("drawn", "Saved signature", sign.mode) : ""}${opt("typed", "Typed name", sign.mode)}${opt("none", "No signature", sign.mode)}</select></label></div>
-      <div class="actions"><button class="btn small" id="c-dl">Download PDF</button><button class="btn ghost small" id="c-png">Pictures</button><button class="btn ghost small" id="c-print">Print</button>${isOwner() ? `<a class="btn ghost small" href="#/cert-design">Change design</a>` : ""}${helpBtn("certdesign")}</div></div>
+      ${designs.length > 1 ? `<div class="cert-pick"><label>Design<select id="c-design">${designs.map(d => opt(d.id, d.name, design)).join("")}</select></label></div>` : ""}
+      <div class="actions"><button class="btn small" id="c-dl">Download PDF</button><button class="btn ghost small" id="c-png">Pictures</button><button class="btn ghost small" id="c-print">Print</button>${isOwner() ? `<a class="btn ghost small" href="#/cert-design">Edit designs</a>` : ""}${helpBtn("certdesign")}</div></div>
     <div id="certs" class="certs"></div>`;
   const box = document.getElementById("certs"), canvases = [];
-  function draw() {
+  let drawing = 0;
+  async function draw() {
+    const run = ++drawing;
     canvases.length = 0;
     if (!certs.length) { box.innerHTML = `<p class="muted" style="padding:20px">${kind === "event" ? "Nobody has passed yet, so there are no certificates to print." : "Nothing to show."}</p>`; return; }
-    box.innerHTML = certs.map((c, i) => `<figure class="cert-fig"><img class="cert-img" data-i="${i}" alt="Certificate for ${esc(c.name)}"><figcaption class="no-print"><button type="button" class="btn ghost small" data-dl="${i}">Download ${esc(c.name)}</button><button type="button" class="btn ghost small" data-post="${i}">📣 Post</button></figcaption></figure>`).join("");
-    certs.forEach((c, i) => { const cv = document.createElement("canvas"); drawCert(cv, lay, tplImg, c, { ...sign, img: sigImg }); canvases[i] = cv; box.querySelector(`img[data-i="${i}"]`).src = cv.toDataURL("image/png"); });
+    box.innerHTML = certs.map((c, i) => `<figure class="cert-fig"><img class="cert-img" data-i="${i}" alt="Certificate for ${esc(c.name)}"><figcaption class="no-print">${designs.length > 1 && certs.length > 1
+      ? `<select class="cd-one" data-cd="${i}" aria-label="Design for ${esc(c.name)}">${opt("", "Same design as above", over[c.name] || "")}${designs.map(d => opt(d.id, d.name, over[c.name] || "")).join("")}</select>` : ""}<button type="button" class="btn ghost small" data-dl="${i}">Download ${esc(c.name)}</button><button type="button" class="btn ghost small" data-post="${i}">📣 Post</button></figcaption></figure>`).join("");
+    for (let i = 0; i < certs.length; i++) {
+      const c = certs[i], D = await getD(over[c.name] || design); if (run !== drawing) return;
+      const cv = document.createElement("canvas"); drawCert(cv, D.lay, D.img, c, { ...sign, img: D.sig }); canvases[i] = cv;
+      box.querySelector(`img[data-i="${i}"]`).src = cv.toDataURL("image/png");
+    }
     const portrait = canvases[0] && canvases[0].height > canvases[0].width;
     let st = document.getElementById("cert-page-style");
     if (!st) { st = document.createElement("style"); st.id = "cert-page-style"; document.head.appendChild(st); }
@@ -4472,12 +4547,14 @@ async function viewCertificate(kind, id) {
   box.onclick = e => { const b = e.target.closest("[data-dl]"); if (b) dl(Number(b.dataset.dl));
     const p = e.target.closest("[data-post]"); if (p) { const i = Number(p.dataset.post), c = certs[i];
       socialSheet({ title: "Post this certificate", consent: true, file: certFile(c).replace(/\.png$/, ""),
-        text: `🎉 Congratulations ${c.name.split(" ")[0]} on achieving ${c.rank?.n || "a new grade"}${c.rank?.l && c.rank.l !== c.rank.n ? ` (${c.rank.l})` : ""} at ${c.school}! Your hard work is paying off. Osu! 🥋`,
+        text: `🎉 Congratulations ${c.name.split(" ")[0]} on achieving ${c.rank?.n || "a new grade"}${c.rank?.l && c.rank.l !== c.rank.n ? ` (${c.rank.l})` : ""} at ${c.school}! Your hard work is paying off! 🥋`,
         image: () => new Promise(r => canvases[i].toBlob(r, "image/png")) }); } };
   document.getElementById("c-print").onclick = () => window.print();
   const upd = () => { sign = { mode: document.getElementById("c-mode").value, name: document.getElementById("c-signer").value, rank: document.getElementById("c-rank").value }; draw(); };
   ["c-signer", "c-rank"].forEach(k => { document.getElementById(k).oninput = upd; });
   document.getElementById("c-mode").onchange = upd;
+  document.getElementById("c-design")?.addEventListener("change", e => { design = e.target.value; draw(); });
+  box.addEventListener("change", e => { const s = e.target.closest("[data-cd]"); if (!s) return; const c = certs[Number(s.dataset.cd)]; if (s.value) over[c.name] = s.value; else delete over[c.name]; draw(); });
   if (pickMode) {
     const fillPick = () => { const ss = chosen(), s = ss[0];
       document.getElementById("cp-who").textContent = !ss.length ? "Choose students" : ss.length === 1 ? fullName(s) + " ▾" : `${ss.length} students ▾`;
@@ -4498,15 +4575,23 @@ async function viewCertificate(kind, id) {
 // Settings › Certificates › Design your certificate
 async function viewCertDesign() {
   const v = loading();
-  if (!isOwner()) { v.innerHTML = `<div class="empty"><h2>Only the dojo owner can change the certificate design</h2></div>`; return; }
-  const tpl = await loadCertTemplate();
-  let lay = tpl.layout, image = tpl.image, img = await loadImg(image), sigImg = await loadImg(lay.sign.image), dirty = false, sel = "name";
+  if (!isOwner()) { v.innerHTML = `<div class="empty"><h2>Only the owner can change certificate designs</h2></div>`; return; }
+  const want = location.hash.split("/")[2] || "";
+  const tpl = want === "new" ? { ...(await loadCertTemplate()), id: null, name: "New design", layout: certLayout(null), image: "" } : await loadCertTemplate(want || undefined);
+  const designs = tpl.list || [];
+  let curId = tpl.id, dName = tpl.name, isDef = want === "new" ? !designs.length : !!designs.find(d => d.id === curId)?.is_default || !designs.length;
+  let lay = tpl.layout, image = tpl.image, img = await loadImg(image), sigImg = await loadImg(lay.sign.image), dirty = want === "new", sel = "name";
   const R = rankSet(), sampleRank = R.adults[Math.min(1, R.adults.length - 1)] || normRank({ n: "10th Kyu", l: "Orange" });
   const sample = () => ({ name: "John Smith", rank: sampleRank, stripes: 0, date: todayIso(), school: ctx.school.name, tip: R.tip });
   v.innerHTML = `<a class="link" href="#/settings/certs" style="margin-top:0">‹ Settings</a>
-    ${head("h2", "Certificate design", "certdesign", "Every certificate fills in the student's name, grade and date for you.")}
+    ${head("h2", "Certificate designs", "certdesign", "Save as many designs as you like. Every certificate fills in the student's name, grade and date for you.")}
+    ${tpl.list ? `<div class="card cd-bar"><div class="grid2"><label>Design<select id="cd-pick">${designs.map(d => opt(d.id, d.name + (d.is_default ? " (default)" : ""), curId || "")).join("")}${curId ? "" : opt("", dName + " (not saved yet)", "")}</select></label>
+        <label>Name of this design<input id="cd-name" maxlength="80" value="${esc(dName)}"></label></div>
+      <label class="inline-check"><input type="checkbox" id="cd-def" ${isDef ? "checked" : ""}>Use this design unless I choose another</label>
+      <div class="actions"><button type="button" class="btn ghost small" id="cd-new">+ New design</button>${curId ? `<button type="button" class="btn ghost small" id="cd-dup">Duplicate</button><button type="button" class="btn danger small" id="cd-del">Delete</button>` : ""}</div></div>` : ""}
     <div class="seg" id="cd-mode" role="group" aria-label="Design">${[["standard", "Standard design"], ["custom", "My own design"]].map(([k, l]) => `<button type="button" data-mode="${k}">${l}</button>`).join("")}</div>
     <div class="cd-preview" id="cd-prev"><canvas id="cd-c" aria-label="Certificate preview"></canvas><div class="cd-handles" id="cd-h"></div></div>
+    <div class="actions cd-quick"><button type="button" class="btn small" id="cd-addtext2">+ Add text box</button></div>
     <div class="card" id="cd-std">
       <label>Title<input id="cd-title" maxlength="60" value="${esc(lay.title)}"></label>
       <div class="grid2"><label>Border and seal colour<input type="color" id="cd-acc" value="${esc(lay.accent)}"></label><label class="inline-check" style="align-self:end"><input type="checkbox" id="cd-belt" ${lay.showBelt !== false ? "checked" : ""}>Show the belt picture</label></div></div>
@@ -4517,13 +4602,17 @@ async function viewCertDesign() {
         <label>Text colour<input type="color" id="cd-ink" value="${esc(lay.color)}"></label></div>
       <p class="flabel">Fields: tick to show, tap a name to select it, then drag it on the picture</p>
       <div class="cd-fields" id="cd-fields"></div></div>
+    <div class="card">${head("h3", "Text boxes", "certdesign", "Add your own wording anywhere on the certificate, then drag it into place on the preview.")}
+      <div id="cd-texts"></div>
+      <div class="actions"><button type="button" class="btn small" id="cd-addtext">+ Add text box</button></div>
+      <p class="note">These fill in for each student: ${CERT_TAGS.map(([k, l]) => `<code>{${k}}</code> ${esc(l)}`).join(", ")}. E.g. "Awarded to {first} for outstanding spirit, {year}".</p></div>
     <div class="card">${head("h3", "Signature", "certdesign", "")}
       <div class="checks" id="cd-sign">${[["line", "A line to sign by hand"], ["drawn", "Sign on screen (saved for every certificate)"], ["typed", "Typed name"], ["none", "No signature"]].map(([k, l]) => `<label><input type="radio" name="cd-sm" value="${k}" ${lay.sign.mode === k ? "checked" : ""}>${l}</label>`).join("")}</div>
-      <div class="grid2"><label>Instructor's name<input id="cd-sname" maxlength="80" value="${esc(lay.sign.name)}" placeholder="e.g. Sensei John Smith"></label>
+      <div class="grid2"><label>Instructor's name<input id="cd-sname" maxlength="80" value="${esc(lay.sign.name)}" placeholder="e.g. ${egInstructor()}"></label>
         <label>Instructor's rank or title<input id="cd-srank" maxlength="60" value="${esc(lay.sign.rank)}" placeholder="e.g. 3rd Dan, Chief Instructor"></label></div>
       <div id="cd-pad-wrap"><p class="note">Sign in the box with your finger or mouse.</p><canvas id="cd-pad" class="sig-pad" width="600" height="200" aria-label="Signature pad"></canvas>
         <div class="actions"><button type="button" class="btn ghost small" id="cd-pad-clear">Clear</button></div></div></div>
-    <div class="actions"><button class="btn" id="cd-save">Save design</button><a class="btn ghost" href="#/certificate/pick">Create a certificate</a></div>`;
+    <div class="actions"><button class="btn" id="cd-save">Save design</button><a class="btn ghost" href="#/certificate/pick">Create certificates</a></div>`;
   const cv = document.getElementById("cd-c"), hbox = document.getElementById("cd-h");
   const touch = () => { dirty = true; };
   leaveGuard = { hash: location.hash, items: () => (dirty && document.body.contains(cv) ? [{ name: "the certificate design", save: () => saveIt(), discard: () => { dirty = false; } }] : []) };
@@ -4534,17 +4623,56 @@ async function viewCertDesign() {
     document.getElementById("cd-pad-wrap").hidden = lay.sign.mode !== "drawn";
     drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg });
     const showH = lay.mode === "custom" && img;
-    hbox.innerHTML = showH ? CERT_FIELDS.filter(([k]) => lay.fields[k].show).map(([k, l]) => `<button type="button" class="cd-h ${sel === k ? "on" : ""}" data-h="${k}" style="left:${lay.fields[k].x}%;top:${lay.fields[k].y}%">${l}</button>`).join("") : "";
+    hbox.innerHTML = (showH ? CERT_FIELDS.filter(([k]) => lay.fields[k].show).map(([k, l]) => `<button type="button" class="cd-h ${sel === k ? "on" : ""}" data-h="${k}" style="left:${lay.fields[k].x}%;top:${lay.fields[k].y}%">${l}</button>`).join("") : "")
+      + (lay.mode === "standard" || img ? lay.texts.map((t, i) => `<button type="button" class="cd-h cd-ht al-${t.align || "center"} ${sel === "t" + i ? "on" : ""}" data-h="t${i}" style="left:${t.x}%;top:${t.y}%">${esc(textLabel(t, i))}</button>`).join("") : "");
     if (lay.mode === "custom" && !img) hbox.innerHTML = `<p class="cd-empty">Choose your certificate picture below</p>`;
+    drawTextList();
     document.getElementById("cd-fields").innerHTML = CERT_FIELDS.map(([k, l]) => `<div class="cd-field ${sel === k ? "on" : ""}"><label class="inline-check"><input type="checkbox" data-show="${k}" ${lay.fields[k].show ? "checked" : ""}></label>
       <button type="button" class="linkbtn" data-sel="${k}">${l}</button><label class="cd-size">Size<input type="range" data-size="${k}" min="${k === "belt" ? 6 : 1}" max="${k === "belt" ? 60 : 14}" step="0.2" value="${lay.fields[k].size}"></label></div>`).join("");
   }
+  // Text boxes: the list under the preview.
+  function textLabel(t, i) { const s = String(t.text || "").split("\n")[0].trim(); return s ? (s.length > 22 ? s.slice(0, 21) + "…" : s) : `Text ${i + 1}`; }
+  function drawTextList() {
+    const box = document.getElementById("cd-texts");
+    box.innerHTML = lay.texts.map((t, i) => `<div class="cd-text ${sel === "t" + i ? "on" : ""}" data-ti="${i}">
+      <textarea rows="2" maxlength="300" data-tk="text" aria-label="Text ${i + 1}" placeholder="Type your text, e.g. For outstanding spirit">${esc(t.text)}</textarea>
+      <div class="cd-text-row"><label class="cd-size">Size<input type="range" data-tk="size" min="1" max="14" step="0.2" value="${t.size}"></label>
+        <label class="cd-col">Colour<input type="color" data-tk="color" value="${esc(t.color || lay.color || "#1d1d1f")}"></label>
+        <label class="inline-check"><input type="checkbox" data-tk="bold" ${t.bold ? "checked" : ""}>Bold</label><label class="inline-check"><input type="checkbox" data-tk="italic" ${t.italic ? "checked" : ""}>Italic</label></div>
+      <div class="cd-text-row"><select data-tk="align" aria-label="Line up">${opt("left", "Line up left", t.align)}${opt("center", "Centred", t.align)}${opt("right", "Line up right", t.align)}</select>
+        <select data-tk="font" aria-label="Font">${opt("", "Same font as the design", t.font)}${opt("serif", "Classic (serif)", t.font)}${opt("sans", "Modern (sans-serif)", t.font)}${opt("script", "Handwritten", t.font)}</select>
+        <button type="button" class="linkbtn" data-tsel>Select</button><button type="button" class="linkbtn danger" data-tdel>Remove</button></div></div>`).join("")
+      || `<p class="muted">No text boxes yet.</p>`;
+    document.getElementById("cd-addtext").disabled = lay.texts.length >= CERT_MAX_TEXTS;
+  }
+  const redraw = () => drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg });
+  const tbox = document.getElementById("cd-texts");
+  tbox.addEventListener("input", e => {
+    const row = e.target.closest("[data-ti]"), k = e.target.dataset.tk; if (!row || !k) return;
+    const i = Number(row.dataset.ti), t = lay.texts[i];
+    t[k] = k === "size" ? Number(e.target.value) : e.target.type === "checkbox" ? e.target.checked : e.target.value;
+    if (sel !== "t" + i) { sel = "t" + i; document.querySelectorAll("#cd-texts .cd-text").forEach(x => x.classList.toggle("on", x === row)); hbox.querySelectorAll(".cd-h").forEach(h => h.classList.toggle("on", h.dataset.h === sel)); }
+    const h = hbox.querySelector(`[data-h="t${i}"]`); if (h) { h.textContent = textLabel(t, i); h.classList.remove("al-left", "al-center", "al-right"); h.classList.add("al-" + (t.align || "center")); }
+    touch(); redraw();
+  });
+  tbox.addEventListener("change", e => { if (e.target.matches("select[data-tk], input[type=checkbox][data-tk]")) e.target.dispatchEvent(new Event("input", { bubbles: true })); });
+  tbox.addEventListener("click", e => {
+    const row = e.target.closest("[data-ti]"); if (!row) return; const i = Number(row.dataset.ti);
+    if (e.target.closest("[data-tdel]")) { lay.texts.splice(i, 1); sel = "name"; touch(); return render(); }
+    if (e.target.closest("[data-tsel]")) { sel = "t" + i; render(); document.getElementById("cd-prev").scrollIntoView({ behavior: "smooth", block: "center" }); }
+  });
+  document.getElementById("cd-addtext").onclick = () => {
+    if (lay.mode === "custom" && !img) return toast("Choose your certificate file first, then add text boxes", true);
+    const y = Math.min(90, 20 + lay.texts.length * 6);
+    lay.texts.push({ ...CERT_TEXT, text: "", y, color: "" }); sel = "t" + (lay.texts.length - 1); touch(); render();
+    const ta = tbox.querySelector(`[data-ti="${lay.texts.length - 1}"] textarea`); ta?.focus();
+  };
   // Drag a field on the preview.
   let drag = null;
   hbox.addEventListener("pointerdown", e => { const h = e.target.closest("[data-h]"); if (!h) return; sel = h.dataset.h; drag = h; h.setPointerCapture(e.pointerId); e.preventDefault(); });
   hbox.addEventListener("pointermove", e => {
     if (!drag) return;
-    const r = cv.getBoundingClientRect(), f = lay.fields[drag.dataset.h];
+    const r = cv.getBoundingClientRect(), k = drag.dataset.h, f = k[0] === "t" && /^t\d+$/.test(k) ? lay.texts[Number(k.slice(1))] : lay.fields[k];
     f.x = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100)); f.y = Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100));
     drag.style.left = f.x + "%"; drag.style.top = f.y + "%"; touch();
     cancelAnimationFrame(drag._raf); drag._raf = requestAnimationFrame(() => drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg }));
@@ -4594,10 +4722,38 @@ async function viewCertDesign() {
   async function saveIt() {
     if (lay.mode === "custom" && !image) throw new Error("Choose your certificate picture first, or use the standard design");
     if (lay.sign.mode === "drawn" && !padUsed) throw new Error("Sign in the box, or choose another signature option");
-    await q(sb.from("certificate_templates").upsert({ school_id: ctx.school.id, layout: lay, image: lay.mode === "custom" ? image : (image || null), updated_at: new Date().toISOString() }, { onConflict: "school_id" }));
-    dirty = false;
+    const rec = { layout: lay, image: lay.mode === "custom" ? image : (image || null), updated_at: new Date().toISOString() };
+    if (!tpl.list) {   // database not upgraded yet: the single design
+      await q(sb.from("certificate_templates").upsert({ school_id: ctx.school.id, ...rec }, { onConflict: "school_id" }));
+      dirty = false; return;
+    }
+    const nameIn = document.getElementById("cd-name"), defIn = document.getElementById("cd-def");
+    rec.name = (nameIn.value.trim() || "My design").slice(0, 80);
+    const makeDef = defIn.checked;
+    if (makeDef) await q(sb.from("cert_designs").update({ is_default: false }).eq("is_default", true).neq("id", curId || "00000000-0000-0000-0000-000000000000"));
+    rec.is_default = makeDef;
+    if (curId) await q(sb.from("cert_designs").update(rec).eq("id", curId));
+    else { const row = await q(sb.from("cert_designs").insert(rec).select("id").single()); curId = row.id; }
+    certDesignsCache = null; dirty = false;
+    if (!location.hash.endsWith("/" + curId)) { leaveGuard = null; history.replaceState(null, "", "#/cert-design/" + curId); }
   }
-  document.getElementById("cd-save").onclick = guard(async () => { await saveIt(); toast("Certificate design saved"); });
+  document.getElementById("cd-save").onclick = guard(async () => { await saveIt(); toast("Certificate design saved"); if (tpl.list) viewCertDesign(); });
+  document.getElementById("cd-addtext2").onclick = () => { document.getElementById("cd-addtext").click(); document.getElementById("cd-texts").scrollIntoView({ behavior: "smooth", block: "center" }); };
+  document.getElementById("cd-pick")?.addEventListener("change", e => { location.hash = "#/cert-design/" + (e.target.value || "new"); });
+  document.getElementById("cd-name")?.addEventListener("input", touch);
+  document.getElementById("cd-def")?.addEventListener("change", touch);
+  document.getElementById("cd-new")?.addEventListener("click", () => { location.hash = "#/cert-design/new"; });
+  document.getElementById("cd-dup")?.addEventListener("click", () => {
+    curId = null; const n = document.getElementById("cd-name"); n.value = (n.value + " (copy)").slice(0, 80); document.getElementById("cd-def").checked = false;
+    touch(); toast("Copy made. Change it, then press Save design.");
+    const p = document.getElementById("cd-pick"); p.insertAdjacentHTML("beforeend", opt("", n.value + " (not saved yet)", "")); p.value = "";
+    document.getElementById("cd-dup").remove(); document.getElementById("cd-del").remove();
+  });
+  document.getElementById("cd-del")?.addEventListener("click", guard(async () => {
+    if (!confirm(`Delete the design "${dName}"? Certificates you've already downloaded aren't affected.`)) return;
+    await q(sb.from("cert_designs").delete().eq("id", curId)); certDesignsCache = null; dirty = false; leaveGuard = null;
+    toast("Design deleted"); location.hash = "#/cert-design";
+  }));
   render();
 }
 
@@ -4717,18 +4873,21 @@ const shortDay = d => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { we
 
 function classFields(c = {}) {
   const kind = classKind(c);
-  return `<label>Name<input name="name" required maxlength="80" value="${esc(c.name)}" placeholder="e.g. Kids Karate"></label>
+  return `<label>Name<input name="name" required maxlength="80" value="${esc(c.name)}" placeholder="e.g. ${clubType().sample}"></label>
     <label>How often<select name="kind">${opt("weekly", "Every week", kind)}${opt("once", "Once only (one-off)", kind)}${opt("times", "A set number of weeks", kind)}</select></label>
     <div class="cls-weekly"><label>Day<select name="weekday">${DAYS.map((d, i) => opt(i, d, c.weekday ?? 1)).join("")}</select></label></div>
     <div class="grid2 cls-dated"><label><span class="cls-date-l">${kind === "times" ? "First class" : "Date"}</span><input type="date" name="starts_on" value="${esc(c.starts_on || "")}"></label>
-      <label class="cls-times">Number of weeks<input type="number" name="repeats" min="2" max="52" value="${c.repeats || 4}"></label></div>
+      <label class="cls-times">Number of weeks<input type="number" name="repeats" min="2" max="52" value="${c.repeats >= 2 ? c.repeats : 4}"></label></div>
     <div class="grid2"><label>Start time<input type="time" name="start_time" required value="${esc((c.start_time || "17:00").slice(0, 5))}"></label>
       <label>Finish time<input type="time" name="end_time" value="${esc((c.end_time || "").slice(0, 5))}"></label></div>
     <div class="grid2"><label>Who it's for (optional)<input name="audience" maxlength="60" value="${esc(c.audience)}" placeholder="e.g. Kids 5–12"></label>
-      <label>Instructor (optional)<input name="instructor" maxlength="60" value="${esc(c.instructor)}" placeholder="e.g. Sensei John Smith"></label></div>
+      <label>Instructor (optional)<input name="instructor" maxlength="60" value="${esc(c.instructor)}" placeholder="e.g. ${egInstructor()}"></label></div>
     <label>Note for the timetable (optional)<input name="notes" maxlength="200" value="${esc(c.notes)}" placeholder="e.g. Bring sparring gear"></label>
-    ${kc14.locs.length || kc14.ins.length ? `<div class="grid2">${kc14.locs.length ? `<label>Location<select name="location_id">${opt("", "Not set", "")}${kc14.locs.map(l => opt(l.id, l.name, c.location_id || (kc14.locs.length === 1 ? kc14.locs[0].id : ""))).join("")}</select></label>` : ""}
-      ${kc14.ins.length ? `<label>Instructor (for pay)<select name="instructor_id">${opt("", "Not set", "")}${kc14.ins.map(i => opt(i.id, i.name, c.instructor_id || "")).join("")}</select></label>` : ""}</div>` : ""}
+    ${kc14.locs.length ? `<label>Where<select name="location_id">${opt("", "Not set", "")}${kc14.locs.map(l => opt(l.id, l.name, c.location_id || (c.location_text ? "__other" : kc14.locs.length === 1 ? kc14.locs[0].id : ""))).join("")}${opt("__other", "Somewhere else (type the place)", c.location_text && !c.location_id ? "__other" : "")}</select></label>
+      <label class="cls-where">Place or address<input name="location_text" maxlength="200" value="${esc(c.location_text || "")}" placeholder="e.g. Smith Park, 12 Main St"></label>`
+      : `<label>Where (optional)<input name="location_text" maxlength="200" value="${esc(c.location_text || "")}" placeholder="e.g. Community hall, 12 Main St"></label>`}
+    ${kc14.ins.length ? `<div class="grid2">
+      <label>Instructor (for pay)<select name="instructor_id">${opt("", "Not set", "")}${kc14.ins.map(i => opt(i.id, i.name, c.instructor_id || "")).join("")}</select></label></div>` : ""}
     <div class="grid2"><label>Most students (optional)<input type="number" name="capacity" min="1" max="1000" value="${esc(c.capacity ?? "")}" placeholder="No limit"></label>
       <label class="inline-check" style="align-self:end"><input type="checkbox" name="booking" ${c.booking ? "checked" : ""}>Parents book a spot</label></div>
     <p class="note">With "Parents book a spot", parents see a Book button on the timetable. When the class is full they can join the waitlist, and move up by themselves if someone cancels.</p>`;
@@ -4737,7 +4896,9 @@ function bindClassFields(f) {
   const sync = () => { const k = f.kind.value;
     f.querySelector(".cls-weekly").hidden = k !== "weekly"; f.querySelector(".cls-dated").hidden = k === "weekly";
     f.querySelector(".cls-times").hidden = k !== "times"; f.querySelector(".cls-date-l").textContent = k === "times" ? "First class" : "Date";
-    f.starts_on.required = k !== "weekly"; };
+    f.starts_on.required = k !== "weekly"; f.starts_on.disabled = k === "weekly"; f.repeats.disabled = k !== "times";
+    if (f.location_id) f.querySelector(".cls-where").hidden = f.location_id.value !== "__other"; };
+  f.location_id?.addEventListener("change", () => { sync(); if (f.location_id.value === "__other") f.location_text.focus(); });
   f.kind.addEventListener("change", sync); sync();
 }
 function classRec(f) {
@@ -4745,7 +4906,9 @@ function classRec(f) {
   const r = { name: f.name.value.trim(), start_time: f.start_time.value, end_time: nullIfEmpty(f.end_time.value),
     audience: nullIfEmpty(f.audience.value), instructor: nullIfEmpty(f.instructor.value), notes: nullIfEmpty(f.notes.value),
     capacity: f.capacity.value ? Math.max(1, Math.min(1000, Number(f.capacity.value))) : null, booking: f.booking.checked };
-  if (f.location_id) r.location_id = nullIfEmpty(f.location_id.value);
+  const where = f.location_id ? f.location_id.value : "";
+  r.location_id = where && where !== "__other" ? where : null;
+  r.location_text = (!f.location_id || where === "__other") ? nullIfEmpty(f.location_text.value.trim()) : null;
   if (f.instructor_id) { r.instructor_id = nullIfEmpty(f.instructor_id.value); if (r.instructor_id && !r.instructor) r.instructor = kc14.ins.find(i => i.id === r.instructor_id)?.name || null; }
   if (r.end_time && r.end_time <= r.start_time) throw new Error("Finish time must be after the start time");
   if (k === "weekly") Object.assign(r, { weekday: Number(f.weekday.value), starts_on: null, ends_on: null, repeats: null });
@@ -4829,7 +4992,7 @@ async function viewClasses() {
     const special = all.filter(c => classKind(c) !== "weekly").sort((a, b) => a.starts_on.localeCompare(b.starts_on) || a.start_time.localeCompare(b.start_time));
     const upcoming = special.filter(c => classCurrent(c, today)), finished = special.filter(c => !classCurrent(c, today));
     const row = c => `<button type="button" class="row cls" data-cls="${c.id}"><span><strong>${esc(c.name)}</strong>${c.audience ? ` <span class="tag">${esc(c.audience)}</span>` : ""}
-      <span class="sub">${classKind(c) === "weekly" ? DAYS[c.weekday] : esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}${c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}</span></span><span class="muted">Edit</span></button>`;
+      <span class="sub">${classKind(c) === "weekly" ? DAYS[c.weekday] : esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}</span></span><span class="muted">Edit</span></button>`;
     v.innerHTML = `${trainNav("classes")}
       <div class="hrow-wrap"><div class="seg" id="cls-mode" role="group" aria-label="View">${[["list", "List"], ["timetable", "Timetable"]].map(([k, l]) => `<button type="button" data-mode="${k}" class="${mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="actions" style="margin:0"><button type="button" class="btn small" id="cls-add">+ Add a class</button></div></div>
@@ -4866,8 +5029,8 @@ function postClass(c) {
 }
 
 /* ---------- post to socials: copy the words, open the app, paste ---------- */
-const SOCIALS = [["facebook", "Facebook", "Your page link, e.g. facebook.com/johnsmithkarate"], ["instagram", "Instagram", "Your handle, e.g. @johnsmithkarate"],
-  ["tiktok", "TikTok", "Your handle, e.g. @johnsmithkarate"], ["x", "X (Twitter)", "Your handle, e.g. @johnsmithkarate"], ["youtube", "YouTube", "Your channel link"]];
+const SOCIALS = [["facebook", "Facebook", "Your page link, e.g. facebook.com/johnsmithmartialarts"], ["instagram", "Instagram", "Your handle, e.g. @johnsmithmartialarts"],
+  ["tiktok", "TikTok", "Your handle, e.g. @johnsmithmartialarts"], ["x", "X (Twitter)", "Your handle, e.g. @johnsmithmartialarts"], ["youtube", "YouTube", "Your channel link"]];
 const handleOf = v => String(v || "").trim().replace(/^https?:\/\/(www\.)?[^/]+\//, "").replace(/^@/, "").replace(/\/.*$/, "");
 function socialUrl(k, v, text) {
   const val = String(v || "").trim();
@@ -5494,7 +5657,9 @@ async function viewSettings(id) {
 
   const groups = owner ? [
     grp("school", "📊", "Club details & statistics", "Your dojo's name and numbers at a glance", sub("f-school", "", `
-      <label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>`) + `<div id="club-stats" class="club-stats"><p class="muted">Loading your numbers…</p></div>`),
+      <label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
+      <label>Type of club<select name="club_type">${Object.entries(CLUB_TYPES).map(([k, t]) => opt(k, t.label, school.club_type || "dojo")).join("")}</select></label>
+      <p class="note">Changes the words and examples the app uses (for example "${esc(clubType().word)}" and "${esc(egInstructor())}"). Your belt or grade system is set under Grading.</p>`) + `<div id="club-stats" class="club-stats"><p class="muted">Loading your numbers…</p></div>`),
     grp("grading", "🥋", "Grading", "When students are ready, stripes and the grading fee", sub("f-grading", "", `
       <div class="grid2"><label>Classes needed since last grading<input name="grading_min_classes" type="number" min="0" required value="${school.grading_min_classes ?? 30}"></label>
       <label>Months needed since last grading<input name="grading_min_months" type="number" min="0" required value="${school.grading_min_months ?? 3}"></label></div>
@@ -5518,7 +5683,7 @@ async function viewSettings(id) {
     : [];
   const members = `<p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email or mobile. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
       <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div>
-      ${owner ? sub("chat-f", "Dojo chat", `<div class="checks"><label><input type="radio" name="chat_mode" value="off" ${(school.chat_mode || "off") === "off" ? "checked" : ""}>Off (parents can still message the dojo privately)</label>
+      ${owner ? sub("chat-f", "Dojo chat", `<div class="checks"><label><input type="radio" name="chat_mode" value="off" ${(school.chat_mode || "off") === "off" ? "checked" : ""}>Off (parents can still message the ${clubWord()} privately)</label>
         <label><input type="radio" name="chat_mode" value="staff" ${school.chat_mode === "staff" ? "checked" : ""}>Only staff can post (a noticeboard parents can read)</label>
         <label><input type="radio" name="chat_mode" value="everyone" ${school.chat_mode === "everyone" ? "checked" : ""}>Everyone can chat (you can remove messages)</label></div>`, "messages") : ""}`;
   groups.push(
@@ -5532,7 +5697,8 @@ async function viewSettings(id) {
     grp("notify", "🔔", "Notifications", "What shows under the bell, and which emails go out", sub("f-notify", "Show under the 🔔", `
       <div class="checks">${STAFF_ALERTS.filter(([k]) => owner || k !== "overdue").map(([k, l]) => `<label><input type="checkbox" name="app_${k}" ${alertOn(myN, k) ? "checked" : ""}>${esc(l)}</label>`).join("")}</div>
       <p class="note">These are just for you${owner ? "" : " (each instructor chooses their own)"}. Parents choose their own on their members page.</p>`)
-      + `<p class="flabel" style="margin-top:16px">Emails</p><p class="note" style="margin-top:0">When a parent messages the dojo, an email goes to ${esc(school.reply_email || "the owner's email")}${owner ? ` (change it under Fees and payments › Automatic billing › replies)` : ""}. Parents get invoices and reminders by email, and choose whether they also get announcements, replies and progress news.</p>`),
+      + (owner ? sub("f-notifyemail", "Emails", `<label class="inline-check"><input type="checkbox" name="email_parent_messages" ${school.email_parent_messages !== false ? "checked" : ""}>Email me when a parent sends a message</label>`) : "")
+      + `<p class="note">When a parent messages the ${clubWord()}, an email goes to ${esc(school.reply_email || "the owner's email")}${owner ? ` (change it under Fees and payments › Automatic billing › replies)` : ""}. Parents get invoices and reminders by email, and choose whether they also get announcements, replies and progress news.</p>`),
     grp("checkin", "✅", "Self check-in", "A tablet at the door, or a QR code poster", `${desc("Let students check themselves in: a tablet at the door, or a QR code poster parents scan with their phone.")}
       <div class="qr-wrap"><div id="qr-box" class="qr-box"></div>
         <div><p><strong>QR code poster</strong></p><p class="note">Parents scan it, sign in to the members page and tap Check in. It works from 45 minutes before a class until 15 minutes after it.</p>
@@ -5556,13 +5722,13 @@ async function viewSettings(id) {
     grp("subscription", "⭐", "Subscription", `Your ${esc(APP)} plan and student limit`, `<div id="subcard">${subscriptionSummary(school)}</div>`));
   groups.push(
     grp("account", "🔑", "Your login", "Your name, email and password", `<p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
-      <form id="acc-name" class="bar sform-inline"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. Sensei John)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
+      <form id="acc-name" class="bar sform-inline"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. ${clubType().title} John)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
       <form id="acc-email" class="bar" style="margin-top:10px"><input type="email" name="email" required placeholder="New email address" aria-label="New email address" style="margin-top:0"><button class="btn small" type="submit">Change email</button></form>
       <form id="acc-pass" class="bar" style="margin-top:10px"><input type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="New password (8+ characters)" aria-label="New password" style="margin-top:0"><button class="btn small" type="submit">Change password</button></form>
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 16</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 19</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -5618,7 +5784,7 @@ async function viewSettings(id) {
   if (qrBox) qrBox.innerHTML = window.KCQR ? window.KCQR(appUrl() + "#/here", 150) : `<p class="note">QR code unavailable</p>`;
   document.getElementById("support").href = mailHref(SUPPORT, `${APP} support – ${school.name}`, [
     "Hi,", "", "(Describe your question or what went wrong here.)", "", "", "----", `Dojo: ${school.name}`, `Login: ${ctx.email || ""}`,
-    `Role: ${ctx.role || "owner"}`, `App: build 16, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
+    `Role: ${ctx.role || "owner"}`, `App: build 19, ${location.host}`, `Device: ${navigator.userAgent.slice(0, 160)}`].join("\r\n"));
 
   const nameForm = document.getElementById("acc-name");
   staffName().then(n => { const i = nameForm.display_name; if (i && staffNameCache && !fieldChanged(i)) { i.value = n; i.defaultValue = n; } });
@@ -5654,7 +5820,7 @@ async function viewSettings(id) {
     myNotifyCache = notify;
   });
   bindPushBox(document.getElementById("set-notify") || v);
-  const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, () => sb.auth.signOut()); else sb.auth.signOut(); };
+  const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
   document.getElementById("out").onclick = signOut;
   document.getElementById("out2").onclick = signOut;
   v.onclick = guard(async e => {
@@ -5676,8 +5842,10 @@ async function viewSettings(id) {
     if ("name" in patch) { const h = document.querySelector("header.top strong"); if (h) h.textContent = patch.name; }
   };
   const num = (f, k) => (f[k].value === "" ? null : Number(f[k].value));
-  track(document.getElementById("f-school"), "Club details", schoolSave(f => ({ name: f.name.value.trim() })));
+  track(document.getElementById("f-school"), "Club details", schoolSave(f => ({ name: f.name.value.trim(), club_type: f.club_type.value })));
   bindSettings14({ track, schoolSave }).catch(e => console.error(e));
+  const fne = document.getElementById("f-notifyemail");
+  if (fne) track(fne, "Email settings", schoolSave(f => ({ email_parent_messages: f.email_parent_messages.checked })));
   const rf = document.getElementById("f-ranks");
   bindRankEditor(rf);
   track(rf, "Belt ranks", async f => { await schoolSave(saveRanks)(f); f.__ranksSaved?.(); });
@@ -6002,7 +6170,7 @@ async function pushSub() {
 async function pushEnable() {
   if (!pushSupported()) throw new Error(isIos() && !isStandalone() ? "On iPhone and iPad: tap Share › Add to Home Screen, open KyuConnect from your Home Screen, then turn this on there." : "This browser can't show notifications. Try Chrome, or the app from Google Play.");
   const k = await pushFn({ action: "key" });
-  if (!k?.key) throw new Error("Phone notifications aren't switched on for the app yet. Please let your dojo know.");
+  if (!k?.key) throw new Error("Phone notifications aren't switched on for the app yet. Please let your ${clubWord()} know.");
   const perm = await Notification.requestPermission();
   if (perm !== "granted") throw new Error("Notifications are blocked for this app. Allow them in your browser or phone settings, then try again.");
   const reg = await navigator.serviceWorker.register("sw.js"); await navigator.serviceWorker.ready;
@@ -6024,7 +6192,7 @@ async function pushDisable() {
   await sub.unsubscribe().catch(() => {});
 }
 const STAFF_PUSH = [["messages", "💬 Messages from parents"], ["homework", "🎥 Homework videos and replies"]];
-const PARENT_PUSH = [["announcements", "📣 Announcements"], ["cancel", "🚫 Class cancellations"], ["messages", "💬 Replies from the dojo"],
+const PARENT_PUSH = [["announcements", "📣 Announcements"], ["cancel", "🚫 Class cancellations"], ["messages", "💬 Replies from the ${clubWord()}"],
   ["bookings", "📌 A spot opens up from the waitlist"], ["invoices", "💳 New and overdue invoices"], ["homework", "🎥 Comments on homework videos"]];
 const pushPrefs = (n, kinds) => kinds.map(([k, l]) => `<label><input type="checkbox" name="push_${k}" ${(n?.push || {})[k] !== false ? "checked" : ""}>${esc(l)}</label>`).join("");
 const readPush = (f, kinds) => Object.fromEntries(kinds.map(([k]) => [k, !!f["push_" + k]?.checked]));
@@ -6156,26 +6324,50 @@ function timetableHtml(classes, weekStart, { editable = false, cancels = [], cou
           <span class="tt-time">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}</span><strong>${esc(c.name)}</strong>
           ${x ? `<span class="tag warn">Cancelled</span>${x.reason ? `<span class="tt-sub">${esc(x.reason)}</span>` : ""}` : ""}
           ${c.audience ? `<span class="tt-sub">${esc(c.audience)}</span>` : ""}${c.instructor ? `<span class="tt-sub">${esc(c.instructor)}</span>` : ""}
-          ${L.size > 1 && c.location_id ? `<span class="tt-sub">📍 ${esc(L.get(c.location_id) || "")}</span>` : ""}
+          ${c.location_text ? `<span class="tt-sub">📍 ${esc(c.location_text)}</span>` : L.size > 1 && c.location_id ? `<span class="tt-sub">📍 ${esc(L.get(c.location_id) || "")}</span>` : ""}
           ${!x && (c.booking || spots) ? `<span class="tt-sub">${c.booking ? "📌 " : "👥 "}${spots || "Booking needed"}</span>` : ""}
           ${classKind(c) === "once" ? `<span class="tag new">One-off</span>` : classKind(c) === "times" ? `<span class="tag new">Week ${Math.round((new Date(d) - new Date(c.starts_on)) / 604800000) + 1} of ${c.repeats}</span>` : ""}
           ${c.notes ? `<span class="tt-sub tt-note">${esc(c.notes)}</span>` : ""}${book}</${editable ? "button" : "div"}>`; }).join("") || `<p class="muted tt-none">No classes</p>`}</section>`; }).join("")}</div>`;
 }
 
+// Members page › Classes, as a list: each class, when it runs, and booking for the next one.
+function classListHtml(classes, { cancels = [], counts = [], mine = [], kids = [], locs = [], bookable = false } = {}) {
+  const today = todayIso(), L = new Map(locs.map(l => [l.id, l.name]));
+  const next = c => { for (let i = 0; i < 70; i++) { const d = addDays(today, i); if (runsOn(c, d)) return d; } return null; };
+  const rows = classes.map(c => ({ c, d: next(c) })).filter(r => r.d || classKind(r.c) === "weekly")
+    .sort((a, b) => classKind(a.c) === "weekly" && classKind(b.c) === "weekly" ? (a.c.weekday - b.c.weekday || a.c.start_time.localeCompare(b.c.start_time)) : String(a.d).localeCompare(String(b.d)));
+  if (!rows.length) return `<p class="muted">No upcoming classes.</p>`;
+  return `<div class="list cls-list">${rows.map(({ c, d }) => {
+    const x = d && cancels.find(y => y.class_id === c.id && y.class_date === d), n = counts.find(y => y.class_id === c.id && y.class_date === d) || { booked: 0, waitlist: 0 };
+    const full = c.capacity && n.booked >= c.capacity, place = c.location_text || (L.size > 1 && c.location_id ? L.get(c.location_id) : "");
+    const when = classKind(c) === "weekly" ? `Every ${DAYS[c.weekday]}` : classKind(c) === "once" ? shortDay(c.starts_on) : `${c.repeats} weeks from ${shortDay(c.starts_on)}`;
+    const book = bookable && c.booking && d && !x ? kids.map(k => { const m = mine.find(b => b.class_id === c.id && b.class_date === d && b.student_id === k.id);
+      return m ? `<span class="tt-mine">${m.status === "booked" ? "✓" : "⏳"} ${esc(k.first_name)} ${m.status === "booked" ? "booked" : `on the waitlist (#${m.position})`} <button type="button" class="linkbtn" data-book="${c.id}|${d}|${k.id}|off">${m.status === "booked" ? "Cancel" : "Leave"}</button></span>`
+        : `<button type="button" class="btn small ${full ? "ghost" : ""}" data-book="${c.id}|${d}|${k.id}|on">${full ? "Join waitlist" : "Book"}${kids.length > 1 ? ": " + esc(k.first_name) : ""}</button>`; }).join("") : "";
+    return `<div class="row cls-row"><span><strong>${esc(c.name)}</strong>${c.audience ? ` <span class="muted">· ${esc(c.audience)}</span>` : ""}
+      <span class="sub">${esc(when)}, ${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}${place ? " · 📍 " + esc(place) : ""}${c.instructor ? " · " + esc(c.instructor) : ""}</span>
+      ${d ? `<span class="sub">Next: ${esc(shortDay(d))}${x ? ` <span class="tag warn">Cancelled</span>${x.reason ? " " + esc(x.reason) : ""}` : ""}${c.booking && !x ? ` · 📌 ${c.capacity ? `${n.booked}/${c.capacity} booked` : `${n.booked} booked`}${n.waitlist ? `, ${n.waitlist} waiting` : ""}` : ""}</span>` : ""}
+      ${c.notes ? `<span class="sub tt-note">${esc(c.notes)}</span>` : ""}${book ? `<span class="tt-book">${book}</span>` : ""}</span></div>`; }).join("")}</div>`;
+}
 // Members page › Timetable: parents see the week, book a spot or join the waitlist.
 async function pTimetable(main) {
   main.innerHTML = `<p class="muted">Loading…</p>`;
   let list = [];
   const load = async () => { const { data, error } = await sb.rpc("guardian_timetable"); list = error ? [] : (data || []); };
   await load();
-  let ws = mondayOf(todayIso()), loc = "";
+  let ws = mondayOf(todayIso()), loc = "", view = "list";
+  try { view = localStorage.getItem("p-tt-view") || "list"; } catch { /* ignore */ }
   const draw = () => {
-    main.innerHTML = `<h1 class="ptitle">Timetable</h1>${weekNav(ws)}${list.map(s => { const locs = s.locations || [], cls = loc ? s.classes.filter(c => c.location_id === loc) : s.classes;
-      return `${list.length > 1 ? `<h2>${esc(s.school)}</h2>` : ""}${locSeg(locs, loc)}${s.classes.length ? timetableHtml(cls, ws, { cancels: s.cancellations || [], counts: s.counts || [], mine: s.mine || [], kids: s.kids || [], locs, bookable: true })
-        : `<p class="muted">The dojo hasn't added its classes yet.</p>`}`; }).join("") || `<p class="muted">No timetable yet.</p>`}
+    main.innerHTML = `<h1 class="ptitle">Classes</h1>
+      <div class="seg" role="group" aria-label="View"><button type="button" data-view="list" class="${view === "list" ? "on" : ""}">List</button><button type="button" data-view="timetable" class="${view === "timetable" ? "on" : ""}">Timetable</button></div>
+      ${view === "timetable" ? weekNav(ws) : ""}${list.map(s => { const locs = s.locations || [], cls = loc ? s.classes.filter(c => c.location_id === loc) : s.classes;
+      const opts = { cancels: s.cancellations || [], counts: s.counts || [], mine: s.mine || [], kids: s.kids || [], locs, bookable: true };
+      return `${list.length > 1 ? `<h2>${esc(s.school)}</h2>` : ""}${locSeg(locs, loc)}${!s.classes.length ? `<p class="muted">No classes have been added yet.</p>`
+        : view === "timetable" ? timetableHtml(cls, ws, opts) : classListHtml(cls, opts)}`; }).join("") || `<p class="muted">No classes yet.</p>`}
       ${list.some(s => s.classes.some(c => c.booking)) ? `<p class="note">📌 These classes need booking. If one is full, join the waitlist: if a spot opens up you're booked in and we'll let you know.</p>` : ""}`;
   };
   main.onclick = guard(async e => {
+    const vw = e.target.closest("[data-view]"); if (vw) { view = vw.dataset.view; try { localStorage.setItem("p-tt-view", view); } catch { /* ignore */ } return draw(); }
     const w = e.target.closest("[data-wk]"); if (w) { ws = w.dataset.wk === "0" ? mondayOf(todayIso()) : addDays(ws, Number(w.dataset.wk)); return draw(); }
     const l = e.target.closest("[data-loc]"); if (l) { loc = l.dataset.loc; return draw(); }
     const b = e.target.closest("[data-book]"); if (!b) return;
@@ -6205,7 +6397,7 @@ async function classDateSheet(c, d, after) {
   const booked = books.filter(b => b.status === "booked"), wait = books.filter(b => b.status === "waitlist"), past = d < todayIso();
   const row = (b, pos) => `<div class="row brow"><span>${pos ? `<b>${pos}.</b> ` : ""}${esc(nm(b.student_id))}</span>${past ? "" : `<button type="button" class="linkbtn" data-unb="${b.student_id}">Remove</button>`}</div>`;
   const wrap = panel(`${c.name} · ${shortDay(d)}`, `
-    <p class="muted" style="margin-top:0">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}${c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}</p>
+    <p class="muted" style="margin-top:0">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}</p>
     ${x ? `<div class="card notice"><p><strong>Cancelled</strong>${x.reason ? ": " + esc(x.reason) : ""}</p>
         <div class="actions"><button type="button" class="btn small" data-undo>Undo: the class is on</button><button type="button" class="btn ghost small" data-postx>📣 Post the cancellation</button></div></div>`
       : `<div class="actions"><button type="button" class="btn ghost small" data-ci>✅ Check in</button>${past ? "" : `<button type="button" class="btn danger small" data-cancel>Cancel this class…</button>`}</div>`}
@@ -6248,27 +6440,30 @@ async function classDateSheet(c, d, after) {
 async function cancelClassSheet(c, d, after) {
   const day = new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" });
   const f = sheet(`Cancel ${c.name}`, `<p class="muted" style="margin-top:0">${esc(day)}, ${fmtTime(c.start_time)}</p>
-    <label>Reason (optional, shown to parents)<input name="reason" maxlength="300" placeholder="e.g. Hall unavailable, Sensei John Smith is away"></label>
-    <label class="inline-check"><input type="checkbox" name="tell" checked>Tell everyone affected (email and phone notification)</label>
-    <label>Message<textarea name="text" rows="6">Hi {first},\n\n${esc(c.name)} on ${esc(day)} at ${esc(fmtTime(c.start_time))} is cancelled. Sorry for the trouble – see you at the next class.\n\n${esc(ctx.school.name)}</textarea></label>
-    <p class="note">"Everyone affected" means anyone booked in, plus students who came to this class in the last 8 weeks.</p>`, async f => {
+    <label>Reason (optional, shown to parents)<input name="reason" maxlength="300" placeholder="e.g. Hall unavailable, ${egInstructor()} is away"></label>
+    <label class="inline-check"><input type="checkbox" name="push" checked>Send a phone notification to everyone affected</label>
+    <label class="inline-check"><input type="checkbox" name="tell">Also email them</label>
+    <label class="cx-msg">Email message<textarea name="text" rows="6">Hi {first},\n\n${esc(c.name)} on ${esc(day)} at ${esc(fmtTime(c.start_time))} is cancelled. Sorry for the trouble – see you at the next class.\n\n${esc(ctx.school.name)}</textarea></label>
+    <p class="note">"Everyone affected" means anyone booked in, plus students who came to <b>this class</b> in the last 8 weeks. Other members aren't told. The timetable shows it as cancelled for everyone.</p>`, async f => {
     const reason = nullIfEmpty(f.reason.value.trim());
     const { error } = await sb.from("class_cancellations").insert({ class_id: c.id, class_date: d, reason });
     if (error && !/duplicate|unique/i.test(error.message)) throw new Error(error.message);
-    if (f.tell.checked) {
+    if (f.tell.checked || f.push.checked) {
       const [att, bk] = await Promise.all([
         fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", c.id).gte("class_date", addDays(d, -56)).order("class_date")),
         q(sb.from("class_bookings").select("student_id").eq("class_id", c.id).eq("class_date", d).neq("status", "cancelled"))]);
       const ids = [...new Set([...att, ...bk].map(r => r.student_id))];
       if (ids.length) {
         const text = f.text.value.replace("is cancelled.", `is cancelled${reason ? ` (${reason})` : ""}.`);
-        reportSend(await sendMessage(ids, `${c.name} cancelled: ${shortDay(d)}`, text));
-        pushParents(ids, "cancel", `${c.name} is cancelled`, `${shortDay(d)}, ${fmtTime(c.start_time)}${reason ? ": " + reason : ""}`, "#/p/timetable");
+        if (f.tell.checked) reportSend(await sendMessage(ids, `${c.name} cancelled: ${shortDay(d)}`, text, false, "cancel"));
+        else toast(`Class cancelled. ${ids.length} ${ids.length === 1 ? "family" : "families"} notified on their phones (if they turned notifications on).`);
+        if (f.push.checked) pushParents(ids, "cancel", `${c.name} is cancelled`, `${shortDay(d)}, ${fmtTime(c.start_time)}${reason ? ": " + reason : ""}`, "#/p/timetable");
       } else toast("Class cancelled. Nobody to tell yet.");
     } else toast("Class cancelled");
     after?.();
   }, "Cancel the class");
   f.querySelector("[type=submit]").classList.add("danger");
+  const cxs = () => { f.querySelector(".cx-msg").hidden = !f.tell.checked; }; f.tell.addEventListener("change", cxs); cxs();
 }
 
 // ---------- awards for kids: class milestones and weekly streaks ----------
@@ -6318,7 +6513,7 @@ function awardSheet(a, { post = false } = {}) {
 function awardPop(s, n, { kiosk = false } = {}) {
   const a = { ...awardOf("c" + n), name: fullName(s), school: ctx.school?.name || "", date: certDate(todayIso()) };
   const wrap = panel("Milestone!", `<div class="award-pop"><p class="award-ico" aria-hidden="true">${a.icon}</p><p class="award-big">${esc(s.first_name)} just reached <b>${n} classes</b>!</p></div>
-    <div class="actions">${kiosk ? "" : `<button type="button" class="btn small" data-show>See the award</button>`}<button type="button" class="btn ghost small" data-close>${kiosk ? "Osu!" : "Close"}</button></div>`);
+    <div class="actions">${kiosk ? "" : `<button type="button" class="btn small" data-show>See the award</button>`}<button type="button" class="btn ghost small" data-close>${kiosk ? "Great work!" : "Close"}</button></div>`);
   wrap.classList.add("award-wrap");
   wrap.querySelector("[data-show]")?.addEventListener("click", () => { wrap.remove(); awardSheet(a, { post: true }); });
   if (kiosk) setTimeout(() => wrap.remove(), 6000);
@@ -6345,23 +6540,30 @@ function homeworkCard(k, files, comments, nb, isStaff) {
     <p class="note" style="margin-top:0">Film ${esc(k.first_name)} practising${nb ? ` for ${esc(nb)}` : ""} and send it in. An instructor will watch it and leave a comment.</p>
     ${mine.map(f => `<div class="hw">${fileRow(f)}<p class="hw-st">${f.reviewed_at ? `<span class="tag ok">✓ Checked${f.reviewed_by ? " by " + esc(f.reviewed_by) : ""}</span>` : `<span class="tag">Waiting for an instructor</span>`}</p>
       ${thread(f)}${isStaff ? "" : `<form class="bar hw-reply" data-hwreply="${f.id}"><input name="body" maxlength="2000" placeholder="Reply…" aria-label="Reply" style="margin-top:0"><button class="btn ghost small" type="submit">Send</button></form>`}</div>`).join("") || `<p class="muted">Nothing sent yet.</p>`}
-    ${isStaff ? "" : `<form id="up-hw" style="margin-top:12px"><label>What is it?<input name="title" maxlength="150" placeholder="e.g. Pinan Nidan kata"></label>
-      <label>Video (up to 200 MB, about 3 minutes)<input type="file" name="file" required accept="video/*"></label><button class="btn small" type="submit">Send to the dojo</button></form>`}</section>`;
+    ${isStaff ? "" : `<form id="up-hw" style="margin-top:12px"><label>What is it?<input name="title" maxlength="150" placeholder="e.g. ${clubType().drill}"></label>
+      <label>Video (up to 3 minutes)<input type="file" name="file" required accept="video/*"></label>
+      <p class="note">Tip: film in 1080p (HD), not 4K. A 4K clip is around 6 MB per second and takes much longer to send.</p>
+      <div class="hw-prog" hidden><div class="meter"><span style="width:0%"></span></div><p class="note hw-prog-t">Starting…</p><button type="button" class="btn ghost small" data-hwcancel>Cancel upload</button></div>
+      <button class="btn small" type="submit">Send to the ${clubWord()}</button></form>`}</section>`;
 }
 function bindHomework(main, k, nb, refresh) {
   const up = main.querySelector("#up-hw");
   if (up) up.onsubmit = guard(async e => {
     e.preventDefault(); const file = up.file.files[0]; if (!file) return;
-    if (!/^video\//.test(file.type)) return toast("Please choose a video", true);
-    if (file.size > 209715200) return toast("That video is too big (200 MB at most). Try a shorter clip.", true);
-    const btn = up.querySelector("button"); btn.disabled = true; btn.textContent = "Uploading… keep this page open";
+    if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|webm|3gp)$/i.test(file.name)) return toast("Please choose a video", true);
+    if (file.size > 209715200) return toast(`That video is ${fmtSize(file.size)}. The most is 200 MB: try a shorter clip, or film in 1080p instead of 4K.`, true);
+    const secs = await videoSeconds(file);
+    if (secs > 200) return toast(`That video is ${Math.round(secs / 60)} minutes long. Please keep homework videos under 3 minutes.`, true);
+    const btn = up.querySelector("[type=submit]"), prog = up.querySelector(".hw-prog"), bar = prog.querySelector(".meter span"), pt = prog.querySelector(".hw-prog-t");
+    const ctl = new AbortController(); prog.hidden = false; btn.disabled = true; btn.textContent = "Sending… keep this page open";
+    prog.querySelector("[data-hwcancel]").onclick = () => ctl.abort();
     let r = null;
     try {
-      r = await q(sb.rpc("guardian_add_file", { p: { student_id: k.id, name: file.name, title: up.title.value.trim() || "Homework video", mime: file.type, size: file.size, homework: true, belt: nb || null } }));
-      await putFile(r.id, file);
+      r = await q(sb.rpc("guardian_add_file", { p: { student_id: k.id, name: file.name, title: up.title.value.trim() || "Homework video", mime: file.type || "video/mp4", size: file.size, homework: true, belt: nb || null } }));
+      await putFileProgress(r.id, file, p => { bar.style.width = Math.round(p * 100) + "%"; pt.textContent = `Sending: ${Math.round(p * 100)}% of ${fmtSize(file.size)}`; }, ctl.signal);
       pushStaff(k.school.id, "homework", "New homework video", `${k.first_name}: ${up.title.value.trim() || "Homework video"}`, "#/homework");
       toast("Sent! You'll see the instructor's comments here."); pState.files = null; refresh("progress");
-    } catch (err) { if (r?.id) filesFn({ action: "delete", file_id: r.id }); toast(err.message, true); btn.disabled = false; btn.textContent = "Send to the dojo"; }
+    } catch (err) { if (r?.id) filesFn({ action: "delete", file_id: r.id }); toast(err.message, true); btn.disabled = false; btn.textContent = `Send to the ${clubWord()}`; prog.hidden = true; }
   });
   main.querySelectorAll("[data-hwreply]").forEach(f => f.onsubmit = guard(async e => {
     e.preventDefault(); const body = f.body.value.trim(); if (!body) return;
@@ -6471,7 +6673,7 @@ async function sellSheet(items, { product = "", student = "" } = {}) {
     <div class="grid2"><label class="sz">Size<select name="size"></select></label><label>How many<input type="number" name="qty" min="1" max="50" value="1"></label></div>
     <label>Student<select name="s" required>${studs.map(s => opt(s.id, fullName(s), student)).join("")}</select></label>
     <label>Due<input type="date" name="due" value="${addDays(todayIso(), 7)}"></label>
-    <label class="inline-check"><input type="checkbox" name="email" checked>Email the invoice now</label>
+    <label class="inline-check"><input type="checkbox" name="email">Email the invoice now</label>
     <p class="note" data-total></p>`, async f => {
     const p = items.find(x => x.id === f.p.value), s = studs.find(x => x.id === f.s.value);
     const id = await q(sb.rpc("sell_product", { p_product: p.id, p_size: f.size.value || null, p_qty: Number(f.qty.value) || 1, p_student: s.id, p_family: s.family_id || null, p_due: f.due.value || null }));
@@ -6538,7 +6740,7 @@ async function bindSettings14({ track, schoolSave }) {
   editor("loc-box", "locations", "Teach in more than one place? Add each one, then choose the location on each class. Parents can filter the timetable by location.",
     r => `<input name="name" required maxlength="80" value="${esc(r.name || "")}" placeholder="e.g. Coffs Harbour PCYC" aria-label="Location name"><input name="address" maxlength="200" value="${esc(r.address || "")}" placeholder="Address (optional)" aria-label="Address">`, "Add location");
   editor("ins-box", "instructors", "Add your instructors and what you pay them, then choose who teaches each class (Training › Classes). Change it for one date when someone covers. Reports › Instructor hours adds it all up.",
-    r => `<input name="name" required maxlength="80" value="${esc(r.name || "")}" placeholder="e.g. Sensei John Smith" aria-label="Instructor name"><input name="rate" type="number" min="0" step="0.01" value="${esc(r.rate ?? "")}" placeholder="Rate $ (optional)" aria-label="Rate">
+    r => `<input name="name" required maxlength="80" value="${esc(r.name || "")}" placeholder="e.g. ${egInstructor()}" aria-label="Instructor name"><input name="rate" type="number" min="0" step="0.01" value="${esc(r.rate ?? "")}" placeholder="Rate $ (optional)" aria-label="Rate">
       <select name="rate_type" aria-label="Paid">${opt("class", "per class", r.rate_type || "class")}${opt("hour", "per hour", r.rate_type)}</select>`, "Add instructor");
 }
 
@@ -6584,6 +6786,115 @@ document.addEventListener("click", e => {
   if (a) guard(async () => { const s = await q(sb.from("students").select("id,first_name,last_name").eq("id", a.dataset.awards14).maybeSingle()); if (s) await awardListSheet(s); })();
   if (b) guard(() => sellSheet(null, { student: b.dataset.sell14 }))();
 });
+
+
+/* =====================================================================
+   Build 18: club types, saved certificate designs, giving parents access in bulk,
+   safer uploads and sign-out.
+   ===================================================================== */
+
+// ---------- safer uploads: progress, cancel, and clear size limits ----------
+// Uploads straight to storage with a progress bar (big videos on phones can take a while).
+async function putFileProgress(id, file, onProgress, signal) {
+  const r = await filesFn({ action: "upload", file_id: id });
+  if (r.error) throw new Error(r.error);
+  const url = `${cfg.SUPABASE_URL}/storage/v1/object/upload/sign/dojo-files/${r.path.split("/").map(encodeURIComponent).join("/")}?token=${encodeURIComponent(r.token)}`;
+  await new Promise((ok, fail) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", url);
+    x.setRequestHeader("apikey", cfg.SUPABASE_ANON_KEY);
+    x.setRequestHeader("x-upsert", "false");
+    x.upload.onprogress = e => { if (e.lengthComputable) onProgress?.(e.loaded / e.total); };
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) return ok();
+      let msg = ""; try { msg = JSON.parse(x.responseText).message || ""; } catch { msg = x.responseText || ""; }
+      fail(new Error(x.status === 413 || /exceeded|too large|maximum allowed size/i.test(msg)
+        ? `${file.name} (${fmtSize(file.size)}) is bigger than the dojo's storage allows. Record a shorter clip, or at 1080p instead of 4K.`
+        : msg || `Upload failed (${x.status})`));
+    };
+    x.onerror = () => fail(new Error("The upload was interrupted. Check your connection and try again."));
+    x.ontimeout = () => fail(new Error("The upload took too long. Try a shorter clip, or a stronger connection."));
+    x.timeout = 20 * 60 * 1000;
+    signal?.addEventListener("abort", () => { x.abort(); fail(new Error("Upload cancelled")); });
+    const fd = new FormData(); fd.append("cacheControl", "3600"); fd.append("", file);
+    x.send(fd);
+  });
+  const d = await filesFn({ action: "done", file_id: id });
+  if (d.error) throw new Error(d.error);
+}
+// How long a video is, without uploading it.
+const videoSeconds = file => new Promise(res => {
+  const v = document.createElement("video"), u = URL.createObjectURL(file);
+  const done = n => { URL.revokeObjectURL(u); res(n); };
+  v.preload = "metadata"; v.onloadedmetadata = () => done(v.duration || 0); v.onerror = () => done(0); v.src = u;
+  setTimeout(() => done(0), 4000);
+});
+// Sign out even if the network is stuck (an upload that never finished, for example).
+async function signOutNow() {
+  try { await Promise.race([sb.auth.signOut(), new Promise(r => setTimeout(r, 4000))]); } catch { /* ignore */ }
+  try { Object.keys(localStorage).filter(k => /^sb-.*-auth-token/.test(k)).forEach(k => localStorage.removeItem(k)); } catch { /* ignore */ }
+  location.hash = "#/home"; location.reload();
+}
+
+// ---------- give parents access to many students at once ----------
+async function bulkParentAccess(list) {
+  const famIds = [...new Set(list.map(s => s.family_id).filter(Boolean))];
+  const [fams, existing] = await Promise.all([
+    famIds.length ? q(sb.from("families").select("id,name,payer_email,payer_phone").in("id", famIds)) : [],
+    q(sb.from("guardians").select("email,phone,family_id,student_id"))]);
+  const F = new Map(fams.map(f => [f.id, f])), plan = [], seen = new Set();
+  for (const s of list) {
+    const fam = s.family_id ? F.get(s.family_id) : null;
+    const rawEmail = String((fam ? fam.payer_email : null) || s.email || "").trim().toLowerCase();
+    const email = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(rawEmail) ? rawEmail : null;
+    const phone = email ? null : normPhone((fam ? fam.payer_phone : null) || s.phone);
+    const key = fam ? "f" + fam.id : "s" + s.id;
+    if (seen.has(key)) continue; seen.add(key);
+    const has = existing.some(g => (fam ? g.family_id === fam.id : g.student_id === s.id) && ((email && g.email === email) || (phone && g.phone === phone)));
+    plan.push({ s, fam, email, phone, status: !email && !phone ? "none" : has ? "has" : "add" });
+  }
+  const add = plan.filter(p => p.status === "add");
+  const f = sheet("Give parents access", `<p class="note" style="margin-top:0">Each parent can then sign in on the members page with their email or mobile (no password). Families share one login.</p>
+    <div class="list ba-list">${plan.map(p => `<div class="row"><span>${esc(p.fam ? p.fam.name : fullName(p.s))}<span class="sub">${p.status === "none" ? "⚠️ No parent email or mobile on file. Add one on their page first."
+      : p.status === "has" ? `Already has access (${esc(p.email || showPhone(p.phone))})` : `Will add ${esc(p.email || showPhone(p.phone))}`}</span></span></div>`).join("")}</div>
+    ${add.length ? `<label class="inline-check"><input type="checkbox" name="tell">Email them the sign-in steps now</label>` : ""}`, async f => {
+    if (!add.length) return;
+    let n = 0;
+    for (const p of add) {
+      const { error } = await sb.from("guardians").insert({ email: p.email, phone: p.email ? null : p.phone, family_id: p.fam?.id || null, student_id: p.fam ? null : p.s.id });
+      if (!error) n++;
+    }
+    if (f.tell?.checked) {
+      const ids = add.filter(p => p.email).map(p => p.s.id);
+      if (ids.length) reportSend(await sendMessage(ids, `Your ${ctx.school.name} members page`,
+        `Hi {first},\n\nYou can now see {student}'s progress, attendance, timetable and invoices online.\n\n1. Open ${appUrl()}\n2. Tap "Parents" and enter this email address\n3. We'll email you a code to sign in. No password needed.\n\n${ctx.school.name}`));
+    } else toast(`Access added for ${n} ${n === 1 ? "family" : "families"}`);
+  }, add.length ? `Give access to ${add.length}` : "Close");
+  if (!add.length) f.querySelector("[type=submit]").textContent = "Close";
+}
+
+// ---------- saved certificate designs ----------
+let certDesignsCache = null;
+async function listCertDesigns(force) {
+  if (certDesignsCache && !force) return certDesignsCache;
+  const { data, error } = await sb.from("cert_designs").select("id,name,is_default,updated_at").order("is_default", { ascending: false }).order("name");
+  certDesignsCache = error ? null : (data || []);
+  return certDesignsCache;
+}
+// A design by id (or the default one). Falls back to the older single design.
+async function loadCertTemplate(id) {
+  const list = await listCertDesigns();
+  if (list) {
+    const pick = id ? list.find(d => d.id === id) : list.find(d => d.is_default) || list[0];
+    if (pick) {
+      const { data } = await sb.from("cert_designs").select("id,name,layout,image,is_default").eq("id", pick.id).maybeSingle();
+      if (data) return { id: data.id, name: data.name, layout: certLayout(data.layout), image: data.image || "", list };
+    }
+    return { id: null, name: "Standard design", layout: certLayout(null), image: "", list };
+  }
+  const { data } = await sb.from("certificate_templates").select("layout,image").maybeSingle();
+  return { id: null, name: "My design", layout: certLayout(data?.layout), image: data?.image || "", list: null };
+}
 
 /* ---------- public pages (no login) ---------- */
 async function publicPage(schoolId, build) {

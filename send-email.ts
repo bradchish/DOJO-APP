@@ -142,7 +142,7 @@ Deno.serve(async (req) => {
       const sids = ids_(body.student_ids);
       if (!subject || !text) return reply({ error: "Write a subject and a message" }, 400);
       if (!sids.length) return reply({ error: "Nobody chosen" }, 400);
-      const kind = ["messages", "progress"].includes(body.kind) ? body.kind : "messages";   // respects each parent's email choices
+      const kind = ["messages", "progress", "cancel"].includes(body.kind) ? body.kind : "messages";   // respects each parent's email choices
       const { data: rec, error: rErr } = await admin.rpc("kc_contacts", { p_school: school.id, p_ids: sids, p_kind: kind });
       if (rErr) return reply({ error: "Database error: " + rErr.message }, 500);
       const items = (rec ?? []).map((r: Row) => ({ id: r.email, email: buildMessage(school, r, subject, text), school, replyTo }));
@@ -233,6 +233,7 @@ async function notifyMessage(user: Row, id: string) {
     if (sent.length) await admin.from("threads").update({ parent_notified_at: new Date().toISOString() }).eq("id", t.id);
     return reply({ sent: sent.length });
   }
+  if (school.email_parent_messages === false) return reply({ sent: 0 });   // the owner turned these emails off (Settings › Notifications)
   if (recent(t.staff_notified_at)) return reply({ sent: 0 });
   let to: string[] = school.reply_email ? [school.reply_email] : [];
   if (!to.length) {
