@@ -732,3 +732,19 @@ button.badge:hover{border-color:var(--accent)}
 .pick-list{max-height:50vh;overflow:auto}
 .pick-row{display:flex;gap:10px;align-items:center;cursor:pointer}
 .pick-row input{width:auto;margin:0}
+
+/* ---- build 17: certificate text boxes ---- */
+.cd-h.cd-ht{background:rgba(46,160,90,.88);border-color:#2ea05a;max-width:46%;overflow:hidden;text-overflow:ellipsis}
+.cd-h.cd-ht.on{background:#e76624;border-color:#e76624}
+.cd-text{border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:8px}
+.cd-text.on{border-color:#e76624;background:color-mix(in srgb,#e76624 8%,transparent)}
+.cd-text textarea{margin-top:0}
+.cd-text-row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:6px}
+.cd-text-row select{margin-top:0;flex:1 1 140px;min-width:0}
+.cd-text-row .cd-size{flex:1 1 140px;display:flex;align-items:center;gap:6px;margin:0}
+.cd-text-row .cd-col{display:flex;align-items:center;gap:6px;margin:0}
+.cd-text-row .cd-col input{width:44px;height:32px;padding:2px;margin:0}
+.cd-text-row .inline-check{margin:0}
+.linkbtn.danger{color:var(--warn)}
+.cd-h.cd-ht.al-left{transform:translate(0,-80%)}
+.cd-h.cd-ht.al-right{transform:translate(-100%,-80%)}

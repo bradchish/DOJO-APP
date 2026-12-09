@@ -49,10 +49,14 @@ Deno.serve(async (req) => {
       if (body.action === "connect") {
         if (!back) return reply({ error: "Bad return address" }, 400);
         if (!acct) {
-          const a = await stripe.accounts.create({ type: "express", country: "AU", email: user.email ?? undefined,
+          // Express Dashboard for the dojo, Stripe's own pricing, and Stripe (not KyuConnect) liable for losses.
+          // This combination needs a newer Stripe API version than the rest of this file, so it's set for this call only.
+          const a = await stripe.accounts.create({
+            controller: { stripe_dashboard: { type: "express" }, fees: { payer: "account" }, losses: { payments: "stripe" }, requirement_collection: "stripe" },
+            country: "AU", email: user.email ?? undefined,
             business_profile: { name: school.name, product_description: "Martial arts classes and memberships", mcc: "7941" },
             capabilities: { card_payments: { requested: true }, transfers: { requested: true }, au_becs_debit_payments: { requested: true } },
-            metadata: { school_id: school.id } });
+            metadata: { school_id: school.id } }, { apiVersion: "2026-11-18.endive" });
           acct = a.id;
           await admin.from("schools").update({ stripe_account: acct }).eq("id", school.id);
         }
