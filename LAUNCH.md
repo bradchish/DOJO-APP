@@ -20,12 +20,8 @@ Your existing project becomes the shared one. Your own dojo is marked **comped**
 5. **Custom email sending (SMTP)**: Supabase's built-in email is for testing only and is heavily rate-limited. Connect an email service (e.g. Resend, Postmark, Amazon SES) under Authentication > Emails > SMTP settings, sending from your domain.
 6. **Plan**: move to a paid Supabase plan before charging customers. Free projects can be paused when inactive and don't include daily backups.
 
-## 1b. Text-message sign-in for parents (optional)
-Parents can sign in with a code sent to their mobile. Supabase needs an SMS provider to send the texts (Twilio is the most common; you pay the provider per text).
-1. Create an account with an SMS provider Supabase supports (e.g. Twilio) and buy or verify a sending number or sender ID that works in Australia.
-2. Supabase › Authentication › Sign In / Providers › **Phone**: turn it on, choose the provider, paste its credentials, and save.
-3. Test it: on the login screen tap Parents › Mobile, enter your number, and check the code arrives.
-Until this is set up, choosing Mobile shows "Text message sign-in isn't switched on yet" and parents can use email instead.
+## 1b. Parent sign-in
+Parents sign in with a code sent to their **email** only (mobile sign-in was removed in Build 21). Supabase › Authentication › Sign In / Providers › Phone can stay off.
 
 ## 1c. Remove the "Powered by Netlify" badge
 Netlify › your project › Project configuration › General › **Powered by Netlify badge** › turn it off › Save. No redeploy needed.
@@ -175,6 +171,11 @@ Text-message codes use the SMS template (`{{ .Code }}`) and work the same way, o
 Run `upgrade.sql` again (Supabase › SQL Editor). Nothing else to set up: no new functions or secrets.
 - **School holiday dates.** "School terms only" classes skip the dates in the `school_holidays` table for the dojo's state (NSW or QLD). Add each new year's holidays to `upgrade.sql` (section 8c) and run it again, before the year starts.
 - **Stripe key for Connect.** The restricted key in Supabase Secrets (`STRIPE_SECRET_KEY`) needs **Write** for *Accounts*, *Account Links* and *Login Links* (Stripe › Developers › API keys › edit the key), or "Connect with Stripe" fails with "Permission denied".
+
+## 1i. Version 18 (Build 21): organisations
+1. Run `upgrade.sql` again (Supabase › SQL Editor).
+2. Update the **push** Edge Function with the new `push.ts` (it adds sending to every club in an organisation).
+A head club starts an organisation in Settings › Organisation and gives other club owners the join code. Members see the head club's announcements on Home; parents see the ones for them on their members page.
 
 ## What's not built yet
 - **iPhone App Store.** Apple doesn't accept web apps as-is; that needs a native wrapper. Meanwhile, iPhone users can use Safari › Share › Add to Home Screen.

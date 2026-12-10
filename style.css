@@ -781,3 +781,9 @@ button.badge:hover{border-color:var(--accent)}
 .ev-eoi-f input{flex:1 1 180px;margin:0;min-width:0}
 .ev-files{margin:8px 0}
 .up-prog{margin:8px 0 0;color:var(--muted)}
+
+/* Build 21: organisations */
+.org-code{font-size:1.3em;letter-spacing:2px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.org-club .sub{display:block}
+.org-ann{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+.org-ann:first-of-type{border-top:0;margin-top:0;padding-top:0}

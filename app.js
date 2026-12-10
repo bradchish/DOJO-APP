@@ -876,7 +876,11 @@ async function route() {
       const staffQ = () => sb.from("staff").select("school_id, role, schools(*)").eq("user_id", uid).maybeSingle();
       let { data, error } = await staffQ();
       if (error && /role/.test(error.message)) ({ data, error } = await sb.from("staff").select("school_id, schools(*)").maybeSingle());   // database not upgraded yet
-      if (error) { toast(error.message, true); return viewAuth("staff", "Could not load your account. Has the database been set up (schema.sql and upgrade.sql)?"); }
+      if (error) {
+        if (isAuthError(error)) return signInAgain();
+        if (isNetError(error)) throw new Error("Failed to fetch");
+        return viewAuth(undefined, "Could not load your account: " + error.message);
+      }
       if (!data) {
         // Invited as an instructor? Join that dojo now.
         const inv = await sb.rpc("accept_staff_invite");
@@ -887,7 +891,12 @@ async function route() {
       else {
         // Not dojo staff: a parent, or someone about to set up a dojo.
         const pd = await loadOverview();   // falls back to older versions if the database isn't upgraded yet
-        if (pd.error) return viewNeedUpgrade();
+        if (pd.error) {
+          if (isAuthError(pd.error)) return signInAgain("parent");
+          if (isNetError(pd.error)) throw new Error("Failed to fetch");
+          if (/PGRST202|Could not find the function/i.test((pd.error.code || "") + " " + pd.error.message)) return viewNeedUpgrade();
+          return viewLoadProblem(pd.error.message);
+        }
         ctx = { uid, email: who, parent: pd.data }; parentClub = (pd.data?.students || []).find(k => k.school?.club_type)?.school?.club_type || "dojo";
       }
     }
@@ -899,7 +908,7 @@ async function route() {
       if (page === "join") return viewWelcome("join");
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent, page === "p" ? id : page === "here" ? "home" : null, extra) : viewWelcome();
     }
-    if ((ctx.school.schema_version || 0) < 17) return viewNeedUpgrade();
+    if ((ctx.school.schema_version || 0) < 18) return viewNeedUpgrade();
     await ensureHols().catch(() => { kcHols = kcHols || []; });
     if (page === "members") return viewParent(null, id);
     if (!schoolActive(ctx.school)) return viewPaywall();
@@ -911,7 +920,7 @@ async function route() {
     // Instructors don't see money.
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
-      forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments", shop: "payments", homework: "classes", events: "classes",
+      forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments", shop: "payments", homework: "classes", events: "classes", org: "settings",
       grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings", alerts: "home", setup: "home" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
@@ -920,7 +929,7 @@ async function route() {
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
        bill: viewBill, library: () => viewLibrary(id), inbox: () => viewInbox(id), import: viewImport,
-       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide, homework: viewHomework, shop: viewShop, events: viewEvents }[page] || viewHome)();
+       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide, homework: viewHomework, shop: viewShop, events: viewEvents, org: viewOrg }[page] || viewHome)();
   } catch (e) {
     console.error(e);
     const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
@@ -957,9 +966,41 @@ function viewNeedUpgrade() {
   document.getElementById("out").onclick = signOutNow;
 }
 
+// Sign-in problems, in plain words.
+const isAuthError = e => /jwt|token|session|not authenticated|401|PGRST301|PGRST303/i.test(`${e?.code || ""} ${e?.message || ""} ${e?.status || ""}`);
+const isNetError = e => !navigator.onLine || /failed to fetch|networkerror|network request|load failed/i.test(String(e?.message || e));
+function otpMessage(e, step) {
+  const t = String(e?.message || e || ""), secs = (t.match(/after (\d+) seconds?/i) || [])[1];
+  if (isNetError(e)) return "You seem to be offline. Check your internet connection and try again.";
+  if (secs || /security purposes|rate limit|too many/i.test(t)) return secs
+    ? `We've just sent you a code. You can ask for another in ${secs} seconds. Check your spam folder too.`
+    : "Too many tries for now. Please wait a few minutes and try again.";
+  if (/invalid.*email|unable to validate email|email address.*invalid/i.test(t)) return "That email address doesn't look right. Check it and try again.";
+  if (/signups? not allowed|not allowed for otp/i.test(t)) return `That email isn't set up yet. Ask your ${clubWord()} to add it under Parent access.`;
+  if (step === "verify") return /expired/i.test(t) ? "That code has expired. Tap Start again to get a new one." : "That code didn't work. Check it (it's the newest email), or tap Start again for a new one.";
+  return "We couldn't send the code just now. Please try again in a minute.";
+}
+// A saved sign-in that no longer works: clear it and ask to sign in again (no scary error).
+var authNotice = null;
+async function signInAgain(mode) {
+  authNotice = { mode, msg: "For your security, please sign in again.", until: Date.now() + 8000 };
+  if (mode) { try { localStorage.setItem("login-mode", mode); } catch { /* ignore */ } }
+  try { await Promise.race([sb.auth.signOut({ scope: "local" }), new Promise(r => setTimeout(r, 3000))]); } catch { /* ignore */ }
+  try { Object.keys(localStorage).filter(k => /^sb-.*-auth-token/.test(k)).forEach(k => localStorage.removeItem(k)); } catch { /* ignore */ }
+  ctx = null; uid = null;
+  viewAuth(mode);
+}
+function viewLoadProblem(detail) {
+  root.innerHTML = `<div class="auth"><h1>We couldn't load your page</h1><p class="muted">Please try again in a moment. If it keeps happening, let your ${clubWord()} know.</p>
+    <p class="note">${esc(detail || "")}</p>
+    <div class="actions" style="margin-top:16px"><button class="btn" onclick="location.reload()">Try again</button><button class="btn ghost" id="out">Sign out</button></div></div>`;
+  document.getElementById("out").onclick = signOutNow;
+}
+
 /* ---------- sign in ---------- */
 // Two doors: dojo staff (email + password) and parents (emailed 6-digit code, no password).
 function viewAuth(mode, msg) {
+  if (authNotice && Date.now() < authNotice.until) { mode = mode || authNotice.mode; msg = msg || authNotice.msg; }
   try { mode = mode || localStorage.getItem("login-mode") || "staff"; } catch { mode = mode || "staff"; }
   const trialLine = IN_ANDROID_APP ? `<p class="note">🎁 Switching from another app? Setup is free: we'll bring your members across.</p>`
     : `<p class="note">${cfg.TRIAL_DAYS || 14} days free, then from ${esc(PLANS[0].price)} a month. No card needed to start.<br>🎁 <b>Free setup:</b> switching from Gymdesk, Revolutionise Sport, Clubworx or a spreadsheet? We'll bring your members across for you.</p>`;
@@ -1001,39 +1042,36 @@ function viewAuth(mode, msg) {
       m.textContent = error ? error.message : `If ${email} has an account, we've emailed a link to set a new password.`;
     });
   } else {
-    let via = "email";
-    try { via = localStorage.getItem("parent-via") || "email"; } catch { /* ignore */ }
-    body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance, invoices and forms. Use the email or mobile your ${clubWord()} has on file. No password needed.</p>
-      <div class="seg small-seg" role="tablist" aria-label="Sign in with"><button type="button" data-via="email" class="${via === "email" ? "on" : ""}">Email</button><button type="button" data-via="phone" class="${via === "phone" ? "on" : ""}">Mobile</button></div>
-      <form id="pf">${via === "email" ? `<label>Your email<input type="email" name="who" required autocomplete="email"></label>`
-        : `<label>Your mobile number<input type="tel" name="who" required autocomplete="tel" placeholder="04xx xxx xxx"></label>`}
-      <button class="btn" type="submit">${via === "email" ? "Email me a code" : "Text me a code"}</button></form>
+    body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance, invoices and forms. Use the email address your ${clubWord()} has on file. No password needed.</p>
+      <form id="pf"><label>Your email<input type="email" name="who" required autocomplete="email" autocapitalize="off"></label>
+      <button class="btn" type="submit">Email me a code</button></form>
       <form id="cf" hidden><label>The code we sent you<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,12}" maxlength="12" placeholder="6 or 8 digits"></label>
-      <p class="note cf-link">${via === "email" ? "If the email has a sign-in link instead of a code, open the link on this phone or computer." : ""}</p>
+      <p class="note cf-link">If the email has a sign-in link instead of a code, open the link on this phone or computer.</p>
       <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="again">Start again</button></div></form>`;
-    body.querySelectorAll("[data-via]").forEach(b => b.onclick = () => { try { localStorage.setItem("parent-via", b.dataset.via); } catch { /* ignore */ } viewAuth("parent"); });
     const pf = document.getElementById("pf"), cf = document.getElementById("cf");
     let target = null;
     pf.onsubmit = guard(async e => {
       e.preventDefault(); m.style.color = ""; m.textContent = "";
       const raw = pf.who.value.trim();
-      if (via === "email") target = { email: raw.toLowerCase() };
-      else { const d = normPhone(raw); if (!d) { m.textContent = "Please enter a valid mobile number, e.g. 0412 345 678."; return; } target = { phone: "+" + d }; }
+      target = { email: raw.toLowerCase() };
       const btn = pf.querySelector("button"); btn.disabled = true;
-      const { error } = await sb.auth.signInWithOtp({ ...target, options: { shouldCreateUser: true } });
+      let error;
+      try { ({ error } = await sb.auth.signInWithOtp({ ...target, options: { shouldCreateUser: true } })); }
+      catch (x) { error = x; }
       btn.disabled = false;
-      if (error) {
-        m.textContent = via === "phone" && /provider|sms|phone/i.test(error.message) ? "Text message sign-in isn't switched on yet. Please use your email for now." : error.message;
-        return;
-      }
+      if (error) { m.textContent = otpMessage(error, "send"); return; }
       pf.hidden = true; cf.hidden = false; cf.code.focus();
       m.style.color = "var(--ok)";
-      m.textContent = via === "email" ? `We've emailed a code to ${raw}. It can take a minute; check your spam folder too.` : `We've texted a code to ${raw}.`;
+      m.textContent = `We've emailed a code to ${raw}. It can take a minute; check your spam folder too.`;
     });
     cf.onsubmit = guard(async e => {
       e.preventDefault(); m.style.color = ""; m.textContent = "";
-      const { error } = await sb.auth.verifyOtp({ ...target, token: cf.code.value.replace(/\D/g, ""), type: target.phone ? "sms" : "email" });
-      if (error) m.textContent = "That code didn't work. Check it, or ask for a new one.";
+      const code = cf.code.value.replace(/\D/g, "");
+      if (code.length < 6) { m.textContent = "The code is 6 or 8 numbers long. Check the email and try again."; return; }
+      let error;
+      try { ({ error } = await sb.auth.verifyOtp({ ...target, token: code, type: "email" })); }
+      catch (x) { error = x; }
+      if (error) m.textContent = otpMessage(error, "verify");
       else { ctx = null; await route(); }
     });
     document.getElementById("again").onclick = () => viewAuth("parent");
@@ -1623,6 +1661,7 @@ async function pHome(main, data, { refresh, base, kids, prof, isStaff }) {
       <a class="ptile" href="${base}library"><span aria-hidden="true">📚</span><b>Library</b><small>${fresh ? fresh + " new" : "Syllabus and videos"}</small></a>
       <a class="ptile ${owing ? "warn" : ""}" href="${base}me"><span aria-hidden="true">💳</span><b>${owing ? money(owing) : "Paid up"}</b><small>${owing ? "owing" : "Thank you!"}</small></a></div>
     ${todo.length ? `<section class="card notice"><h2>Forms to fill in</h2>${todo.map(x => `<div class="hist" style="align-items:center"><span>${esc(x.title)}<span class="sub muted">for ${esc(x.student)}</span></span><a class="btn small" href="#/form/${x.token}">Fill in</a></div>`).join("")}</section>` : ""}
+    <div id="org-anns"></div>
     ${anns.map(a => { const af = files.filter(f => f.announcement_id === a.id);
       return `<section class="card ann-card"><p class="eyebrow">📣 ${esc(a.school || "")} · ${fmtDate(a.created_at)}</p><h2>${esc(a.title)}</h2>${a.body ? `<p class="ann-body">${esc(a.body)}</p>` : ""}${mediaTiles(af)}</section>`; }).join("")}
     ${kids.map(k => { const g = gradingProgress(k, k.stats || {}, k.school, k.skills?.length ? { total: k.skills.length, done: k.skills.filter(x => x.done).length } : null);
@@ -1633,6 +1672,8 @@ async function pHome(main, data, { refresh, base, kids, prof, isStaff }) {
         <div class="kid-stats"><span><b>${k.stats?.total_classes || 0}</b> class${k.stats?.total_classes === 1 ? "" : "es"}</span><span><b>${b.streak}</b> week${b.streak === 1 ? "" : "s"} in a row</span><span>${b.earned[0] ? b.earned[0].icon + " " + esc(b.earned[0].label) : b.next ? `${b.next.togo} to ${esc(b.next.label)}` : ""}</span></div></a>`; }).join("")}`;
   fillThumbs(main);
   bindParentCommon(main, files, refresh);
+  loadParentOrgAnns().then(list => { const el = document.getElementById("org-anns"); if (!el || !list.length) return;
+    el.innerHTML = list.map(a => `<section class="card ann-card"><p class="eyebrow">🏢 ${esc(a.org)} · ${fmtDate(a.created_at)}</p><h2>${esc(a.title)}</h2>${a.body ? `<p class="ann-body">${esc(a.body)}</p>` : ""}</section>`).join(""); }).catch(() => null);
   loadParentEvents().then(ev => { const n = ev.filter(e => e.kind !== "calendar").length, t = document.getElementById("ev-teaser");
     if (t && n) t.textContent = `${n} coming up${ev[0] && ev.find(e => e.kind !== "calendar") ? ": " + ev.find(e => e.kind !== "calendar").title : ""}`; }).catch(() => null);
   const yes = document.getElementById("cons-yes"), no = document.getElementById("cons-no");
@@ -1645,7 +1686,9 @@ async function pHome(main, data, { refresh, base, kids, prof, isStaff }) {
 }
 const schools0 = data => [...new Set((data.students || []).map(k => k.school.name))].join(" & ") || "Your dojo";
 async function saveProfile(fields) {
-  await q(sb.from("parent_profiles").upsert({ user_id: (await sb.auth.getUser()).data.user.id, ...fields, updated_at: new Date().toISOString() }, { onConflict: "user_id" }));
+  const me = (await sb.auth.getSession()).data.session?.user?.id || ctx?.uid;
+  if (!me) { signInAgain(); throw new Error("Please sign in again"); }
+  await q(sb.from("parent_profiles").upsert({ user_id: me, ...fields, updated_at: new Date().toISOString() }, { onConflict: "user_id" }));
 }
 // Things every tab may have: check-in buttons and opening files.
 function bindParentCommon(main, files, refresh) {
@@ -1892,16 +1935,15 @@ async function bindParentAccess({ familyId = null, studentId = null, defaultEmai
     "3. We'll email you a code to sign in. No password needed.", "",
     "Thanks,", ctx.school.name].join("\r\n"));
   const suggest = defaultEmail && !rows.some(r => r.email === defaultEmail.toLowerCase()) ? defaultEmail : "";
-  const smsSteps = phone => smsHref(showPhone(phone), `Hi, you can now see ${who}'s progress, attendance and invoices at ${ctx.school.name} online. Open ${appUrl()}, tap Parents, then Mobile, and enter this number. We'll text you a code to sign in.`);
   box.innerHTML = `<p class="note" style="margin-top:0">Parents added here can sign in to the members page to see ${esc(who)}'s progress, attendance and invoices, and update contact details. They can't see anyone else or your notes.</p>
-    ${rows.map(r => `<div class="hist"><span>${esc(r.email || showPhone(r.phone))}<span class="sub muted">${r.last_seen ? "Last visit " + fmtDate(r.last_seen) : "Not signed in yet"}</span></span>
-      <span><a class="btn ghost small" href="${esc(r.email ? instructions(r.email) : smsSteps(r.phone))}">Send login steps</a><button type="button" class="btn ghost small" data-rmg="${r.id}">Remove</button></span></div>`).join("") || ""}
-    <form id="pa-add" class="bar" style="margin-top:12px"><input name="who" required placeholder="Parent's email or mobile" aria-label="Parent's email or mobile number" value="${esc(suggest)}" style="margin-top:0"><button class="btn small" type="submit">Give access</button></form>`;
+    ${rows.map(r => `<div class="hist"><span>${esc(r.email || showPhone(r.phone))}<span class="sub muted">${r.email ? (r.last_seen ? "Last visit " + fmtDate(r.last_seen) : "Not signed in yet") : "⚠️ Mobile sign-in has been switched off. Add this parent's email instead."}</span></span>
+      <span>${r.email ? `<a class="btn ghost small" href="${esc(instructions(r.email))}">Send login steps</a>` : ""}<button type="button" class="btn ghost small" data-rmg="${r.id}">Remove</button></span></div>`).join("") || ""}
+    <form id="pa-add" class="bar" style="margin-top:12px"><input type="email" name="who" required placeholder="Parent's email" aria-label="Parent's email address" autocapitalize="off" value="${esc(suggest)}" style="margin-top:0"><button class="btn small" type="submit">Give access</button></form>`;
   box.querySelector("#pa-add").onsubmit = guard(async e => {
     e.preventDefault();
-    const raw = e.target.who.value.trim(), isEmail = raw.includes("@"), phone = isEmail ? null : normPhone(raw);
-    if (!isEmail && !phone) { toast("Enter an email address or a mobile number like 0412 345 678", true); return; }
-    const { error } = await sb.from("guardians").insert({ email: isEmail ? raw.toLowerCase() : null, phone, family_id: familyId, student_id: familyId ? null : studentId });
+    const raw = e.target.who.value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(raw)) { toast("Enter the parent's email address. They sign in with a code sent to it.", true); return; }
+    const { error } = await sb.from("guardians").insert({ email: raw, phone: null, family_id: familyId, student_id: familyId ? null : studentId });
     if (error) { toast(/duplicate/i.test(error.message) ? "That parent already has access" : error.message, true); return; }
     toast("Access added. Now tap Send login steps."); bindParentAccess({ familyId, studentId, defaultEmail, names });
   });
@@ -2052,7 +2094,7 @@ async function viewFillForm(token, previewId) {
     data = r.data;
     if (r.error || !data) { box.innerHTML = `<h1>Form not found</h1><p class="muted">This link may be incomplete. Please check it with your ${clubWord()}.</p>`; return; }
     if (data.completed_at && !data.can_update) { box.innerHTML = `<h1>Already done, thank you!</h1><p class="muted">${esc(data.title)} for ${esc(data.student.first_name)} was filled in on ${fmtDate(data.completed_at)}.</p>
-      <p class="muted">To view or update it, sign in to the members page (tap <b>Parents</b>) with the email or mobile the ${clubWord()} has for you, then open <b>Me › Forms</b>.</p><a class="btn" href="#/p/me">Sign in</a>`; return; }
+      <p class="muted">To view or update it, sign in to the members page (tap <b>Parents</b>) with the email address the ${clubWord()} has for you, then open <b>Me › Forms</b>.</p><a class="btn" href="#/p/me">Sign in</a>`; return; }
   }
   const updating = !!(data.completed_at && data.can_update), prev = data.answers || {};
   const fields = data.form.fields || [];
@@ -2347,6 +2389,7 @@ async function viewHome() {
       ${bdays.length || reached.length || soon.length ? "" : `<p class="muted">No birthdays or milestones this week.</p>`}
     </section>
 
+    <div id="org-home"></div>
     <section class="card">
       ${head("h3", "Announcements", "announce", "Shown on the parents' members page, and emailed if you choose.")}
       ${current.map(annRow).join("") || `<p class="muted">Nothing posted right now.</p>`}
@@ -2360,6 +2403,7 @@ async function viewHome() {
       <a class="btn ghost small" href="#/reports" style="margin-top:12px">Full report</a></section>` : ""}
     <p class="note" style="text-align:center">Tap any ${helpBtn("home")} for help. <a href="${esc(mailHref(SUPPORT, `${APP} support – ${school}`, ""))}">Contact support</a></p>`;
   setupCard(v).catch(() => {});
+  fillOrgHome(document.getElementById("org-home")).catch(() => null);
 
   const gc = document.getElementById("go-checkin");
   if (gc) gc.onclick = () => { ci.classId = next.id; ci.date = addDays(today, inDays); location.hash = "#/checkin"; };
@@ -2869,7 +2913,7 @@ function pGuide(main, data, { kids }) {
     <section class="card guide-sec"><h2><span aria-hidden="true">📱</span> Tips</h2><ul>
       <li><b>Add it to your phone:</b> on iPhone tap Share › Add to Home Screen; on Android install it from Google Play or tap the Chrome menu › Install app.</li>
       <li><b>Checking in:</b> scan the QR code poster at the ${clubWord()}, or tap Check in on Home when a class is on.</li>
-      <li><b>Signing in:</b> use the email or mobile number the ${clubWord()} has for you. We'll send you a code each time, so there's no password to remember.</li>
+      <li><b>Signing in:</b> use the email address the ${clubWord()} has for you. We'll email you a code each time, so there's no password to remember.</li>
       <li><b>Something not right?</b> Message the ${clubWord()}, or tap Send feedback on the Me tab to tell the app team.</li></ul></section>`;
   try { localStorage.setItem("kc-pguide-seen", "1"); } catch { /* ignore */ }
 }
@@ -5712,13 +5756,16 @@ async function viewSettings(id) {
       <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(trialUrl)}">Copy link</button><a class="btn ghost small" href="${esc(trialUrl)}" target="_blank" rel="noopener">Open</a><button type="button" class="btn ghost small" data-copy="${esc(embed)}">Copy embed code</button><button type="button" class="btn ghost small" id="post-trial2">📣 Post to socials</button></div>
       ${sub("f-waiver", "Waiver", `<label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>`)}`)]
     : [];
-  const members = `<p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email or mobile. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
+  const members = `<p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
       <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div>
       ${owner ? sub("chat-f", "Dojo chat", `<div class="checks"><label><input type="radio" name="chat_mode" value="off" ${(school.chat_mode || "off") === "off" ? "checked" : ""}>Off (parents can still message the ${clubWord()} privately)</label>
         <label><input type="radio" name="chat_mode" value="staff" ${school.chat_mode === "staff" ? "checked" : ""}>Only staff can post (a noticeboard parents can read)</label>
         <label><input type="radio" name="chat_mode" value="everyone" ${school.chat_mode === "everyone" ? "checked" : ""}>Everyone can chat (you can remove messages)</label></div>`, "messages") : ""}`;
   groups.push(
     grp("members", "👨‍👩‍👧", "Parents and dojo chat", owner ? "How parents sign in, and whether they can chat" : "How parents sign in", members, "notify"),
+    grp("org", "🏢", "Organisation", school.org_id ? "Your linked clubs, locations and shared announcements" : "Link branches or affiliated clubs under one head club",
+      `${desc("A head club can link other clubs (its own branches, or affiliated clubs), see every club and location, and post announcements to all of them.")}
+      <div class="actions"><a class="btn${school.org_id ? "" : " ghost"}" href="#/org">${school.org_id ? "Open the organisation" : owner ? "Start or join an organisation" : "See more"}</a></div>`),
     ...(owner ? [grp("social", "📣", "Social media", "Your pages, for Post to socials", sub("f-social", "", `
       ${desc("Add your pages and every \"Post to socials\" button gets a shortcut to them. Posts are copied for you: open the app and paste.")}
       ${SOCIALS.map(([k, l, ph]) => `<label>${l}<input name="so_${k}" maxlength="200" value="${esc((school.socials || {})[k] || "")}" placeholder="${esc(ph)}"></label>`).join("")}
@@ -5759,7 +5806,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 20</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 21</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -6879,15 +6926,15 @@ async function bulkParentAccess(list) {
     const fam = s.family_id ? F.get(s.family_id) : null;
     const rawEmail = String((fam ? fam.payer_email : null) || s.email || "").trim().toLowerCase();
     const email = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(rawEmail) ? rawEmail : null;
-    const phone = email ? null : normPhone((fam ? fam.payer_phone : null) || s.phone);
+    const phone = null;
     const key = fam ? "f" + fam.id : "s" + s.id;
     if (seen.has(key)) continue; seen.add(key);
     const has = existing.some(g => (fam ? g.family_id === fam.id : g.student_id === s.id) && ((email && g.email === email) || (phone && g.phone === phone)));
     plan.push({ s, fam, email, phone, status: !email && !phone ? "none" : has ? "has" : "add" });
   }
   const add = plan.filter(p => p.status === "add");
-  const f = sheet("Give parents access", `<p class="note" style="margin-top:0">Each parent can then sign in on the members page with their email or mobile (no password). Families share one login.</p>
-    <div class="list ba-list">${plan.map(p => `<div class="row"><span>${esc(p.fam ? p.fam.name : fullName(p.s))}<span class="sub">${p.status === "none" ? "⚠️ No parent email or mobile on file. Add one on their page first."
+  const f = sheet("Give parents access", `<p class="note" style="margin-top:0">Each parent can then sign in on the members page with a code sent to their email (no password). Families share one login.</p>
+    <div class="list ba-list">${plan.map(p => `<div class="row"><span>${esc(p.fam ? p.fam.name : fullName(p.s))}<span class="sub">${p.status === "none" ? "⚠️ No parent email on file. Add one on their page first."
       : p.status === "has" ? `Already has access (${esc(p.email || showPhone(p.phone))})` : `Will add ${esc(p.email || showPhone(p.phone))}`}</span></span></div>`).join("")}</div>
     ${add.length ? `<label class="inline-check"><input type="checkbox" name="tell">Email them the sign-in steps now</label>` : ""}`, async f => {
     if (!add.length) return;
@@ -7250,6 +7297,107 @@ async function pEvents(main, data, { schools }) {
     toast(`Thanks! The ${clubWord()} knows ${k?.first_name || "you"} ${k ? "is" : "are"} interested.`); await load(); draw();
   });
   draw();
+}
+
+/* =====================================================================
+   Build 21: organisations. A head club links other clubs (or its own
+   branches), lists every club and location, and posts announcements to
+   all of them.
+   ===================================================================== */
+const ORG_AUD = [["everyone", "Everyone (parents and staff)"], ["parents", "Parents only"], ["staff", "Staff only (owners and instructors)"]];
+const orgAudLabel = a => ({ everyone: "Everyone", parents: "Parents", staff: "Staff" }[a] || "Everyone");
+const orgAnnCard = (a, del) => `<div class="ann org-ann"><div class="inv-top"><strong>${esc(a.title)}</strong>${del ? `<span><button type="button" class="btn ghost small" data-org-del="${a.id}">Delete</button></span>` : ""}</div>
+  ${a.body ? `<p class="ann-body">${esc(a.body)}</p>` : ""}<p class="note">${esc(fmtDate(a.created_at))} · for ${esc(orgAudLabel(a.audience))}${a.expires_on ? ` · until ${esc(fmtDate(a.expires_on))}` : ""}</p></div>`;
+
+async function viewOrg() {
+  shell("settings"); const v = document.getElementById("view"); v.innerHTML = `<p class="muted">Loading…</p>`;
+  const owner = isOwner();
+  const draw = async () => {
+    const org = await q(sb.rpc("org_overview"));
+    if (!org) {
+      v.innerHTML = `<a class="link backlink" href="#/settings/org">‹ Settings</a><h1>Organisation</h1>
+        ${desc(`Link clubs under one head ${clubWord()}: branches of your own, or affiliated clubs. The head ${clubWord()} sees every club and location, and can post announcements to all of them at once.`)}
+        ${owner ? `<section class="card"><h2>Start an organisation</h2><p class="note">You'll be the head ${clubWord()}. You'll get a code to give the other clubs.</p>
+            <form id="org-new" class="bar"><input name="name" required maxlength="80" placeholder="e.g. Kyokushin Karate NSW" aria-label="Organisation name" style="margin-top:0"><button class="btn small" type="submit">Start</button></form></section>
+          <section class="card"><h2>Join an organisation</h2><p class="note">Ask the head ${clubWord()} for their code. They'll see your ${clubWord()}'s name and locations, and their announcements will reach your staff and parents. They can't see your students or money.</p>
+            <form id="org-join" class="bar"><input name="code" required maxlength="12" placeholder="e.g. ABCD-2345" aria-label="Join code" autocapitalize="characters" style="margin-top:0"><button class="btn small" type="submit">Join</button></form></section>`
+          : `<p class="muted">Your ${clubWord()} isn't part of an organisation. The owner can set one up here.</p>`}`;
+      return;
+    }
+    const anns = await q(sb.from("org_announcements").select("*").order("created_at", { ascending: false }).limit(50));
+    const live = anns.filter(a => !a.expires_on || a.expires_on >= todayIso()), old = anns.filter(a => a.expires_on && a.expires_on < todayIso());
+    const others = org.clubs.filter(c => !c.is_head).length;
+    v.innerHTML = `<a class="link backlink" href="#/settings/org">‹ Settings</a><h1>${esc(org.name)}</h1>
+      <p class="muted">${org.is_head ? `Your ${clubWord()} is the head ${clubWord()}.` : `Head ${clubWord()}: ${esc(org.head)}`} · ${org.clubs.length} club${org.clubs.length === 1 ? "" : "s"}</p>
+      <section class="card"><h2>Announcements</h2>
+        ${org.is_head ? desc(`Goes to the members page of every club in ${org.name}${others ? "" : " (once other clubs have joined)"}, and to phones with notifications on.`) : desc(`From ${org.head}. Your parents see the ones meant for them on their members page.`)}
+        ${live.map(a => orgAnnCard(a, org.is_head)).join("") || `<p class="muted">Nothing posted right now.</p>`}
+        ${old.length ? `<details><summary class="note">Ended (${old.length})</summary>${old.map(a => orgAnnCard(a, org.is_head)).join("")}</details>` : ""}
+        ${org.is_head ? `<button type="button" class="btn small" id="org-ann-new" style="margin-top:12px">New announcement to all clubs</button>` : ""}</section>
+      ${org.join_code ? `<section class="card"><h2>Add a club</h2><p class="note">Give the other club's owner this code. They enter it in Settings › Organisation › Join.</p>
+        <div class="code-box"><b class="org-code">${esc(org.join_code)}</b><button type="button" class="btn ghost small" data-copy="${esc(org.join_code)}">Copy</button><button type="button" class="btn ghost small" id="org-code-new">New code</button></div>
+        <p class="note">A new code stops the old one working. Clubs already in stay in.</p></section>` : ""}
+      <section class="card"><h2>Clubs and locations</h2><div class="list">${org.clubs.map(c => `<div class="row org-club"><span><strong>${esc(c.name)}</strong>${c.is_head ? ` <span class="tag">Head</span>` : ""}
+          <span class="sub">${[c.state, c.joined_at && !c.is_head ? "joined " + fmtDate(c.joined_at) : ""].filter(Boolean).map(esc).join(" · ")}</span>
+          ${(c.locations || []).length ? c.locations.map(l => `<span class="sub">📍 ${esc(l.name)}${l.address ? `, ${esc(l.address)}` : ""}</span>`).join("") : `<span class="sub muted">No locations added</span>`}</span>
+          ${org.is_head && owner && !c.is_head ? `<button type="button" class="btn ghost small" data-org-rm="${c.id}" data-name="${esc(c.name)}">Remove</button>` : ""}</div>`).join("")}</div>
+        <p class="note">Each club adds its own locations in Settings › Locations.</p></section>
+      ${owner ? `<section class="card"><h2>${org.is_head ? "Organisation settings" : `Leave ${esc(org.name)}`}</h2>
+        ${org.is_head ? `<form id="org-rename" class="bar"><input name="name" required maxlength="80" value="${esc(org.name)}" aria-label="Organisation name" style="margin-top:0"><button class="btn small" type="submit">Rename</button></form>
+          <div class="actions"><button type="button" class="btn danger small" id="org-close">Close the organisation</button></div><p class="note">Closing unlinks every club and deletes the organisation's announcements. Each club keeps all its own records.</p>`
+        : `<p class="note">Your staff and parents will stop getting ${esc(org.head)}'s announcements.</p><div class="actions"><button type="button" class="btn danger small" id="org-leave">Leave</button></div>`}</section>` : ""}`;
+  };
+  const done = async (msg) => { toast(msg); ctx.school = (await q(sb.from("schools").select("*").eq("id", ctx.school.id).single())) || ctx.school; await draw(); };
+  v.onsubmit = guard(async e => {
+    const f = e.target; e.preventDefault();
+    if (f.id === "org-new") { await q(sb.rpc("org_create", { p_name: f.name.value.trim() })); return done(`${f.name.value.trim()} is set up. Give the other clubs your code.`); }
+    if (f.id === "org-join") { const r = await q(sb.rpc("org_join", { p_code: f.code.value })); return done(`You've joined ${r.name}`); }
+    if (f.id === "org-rename") { await q(sb.rpc("org_manage", { p_action: "rename", p_name: f.name.value.trim() })); return done("Renamed"); }
+  });
+  v.onclick = guard(async e => {
+    const t = e.target;
+    const cp = t.closest("[data-copy]"); if (cp) return copy(cp.dataset.copy);
+    if (t.closest("#org-ann-new")) return orgAnnouncementSheet(draw);
+    if (t.closest("#org-code-new")) { if (!confirm("Make a new code? The old one will stop working.")) return; await q(sb.rpc("org_manage", { p_action: "new_code" })); return done("New code ready"); }
+    const rm = t.closest("[data-org-rm]"); if (rm) { if (!confirm(`Remove ${rm.dataset.name} from the organisation? Their staff and parents stop getting your announcements.`)) return; await q(sb.rpc("org_manage", { p_action: "remove", p_school: rm.dataset.orgRm })); return done(`${rm.dataset.name} removed`); }
+    const del = t.closest("[data-org-del]"); if (del) { if (!confirm("Delete this announcement? It disappears for every club.")) return; await q(sb.from("org_announcements").delete().eq("id", del.dataset.orgDel)); return done("Announcement deleted"); }
+    if (t.closest("#org-leave")) { if (!confirm("Leave the organisation?")) return; await q(sb.rpc("org_leave")); return done("You've left the organisation"); }
+    if (t.closest("#org-close")) { if (!confirm("Close the organisation? Every club is unlinked and its announcements are deleted.")) return; await q(sb.rpc("org_manage", { p_action: "close" })); return done("Organisation closed"); }
+  });
+  await draw();
+}
+
+function orgAnnouncementSheet(after) {
+  sheet("Announcement to all clubs", `
+    <label>Title<input name="title" required maxlength="120" placeholder="e.g. State titles entries now open"></label>
+    <label>Message<textarea name="body" rows="5" maxlength="4000" placeholder="e.g. Entries close 1 March. Ask your instructor for the form."></textarea></label>
+    <label>Who it's for<select name="audience">${ORG_AUD.map(([k, l]) => opt(k, l, "everyone")).join("")}</select></label>
+    <label>Show until<input type="date" name="expires_on" value="${addDays(todayIso(), 14)}"></label>
+    <label class="inline-check"><input type="checkbox" name="push" checked>Send a phone notification</label>
+    <p class="note">Goes to every club in your organisation, including yours. Emails aren't sent.</p>`, async f => {
+    const org = await q(sb.rpc("org_overview"));
+    if (!org?.is_head) throw new Error("Only the head club can post to all clubs");
+    const r = { org_id: org.id, title: f.title.value.trim(), body: f.body.value.trim(), audience: f.audience.value, expires_on: nullIfEmpty(f.expires_on.value) };
+    await q(sb.from("org_announcements").insert(r));
+    if (f.push.checked) pushFn({ action: "send_org", audience: r.audience, title: `📣 ${org.name}: ${r.title}`, body: r.body.slice(0, 160), url: "#/home" });
+    toast("Posted to every club"); await after?.();
+  }, "Post");
+}
+
+// Staff home: the latest from the organisation (for every club in it).
+async function fillOrgHome(el) {
+  if (!el || !ctx?.school?.org_id) return;
+  const [org, anns] = await Promise.all([sb.rpc("org_overview").then(r => r.data), sb.from("org_announcements").select("*").order("created_at", { ascending: false }).limit(5).then(r => r.data || [])]);
+  const live = anns.filter(a => (!a.expires_on || a.expires_on >= todayIso()) && daysAgo(a.created_at) <= 30);
+  if (!org || (!live.length && !org.is_head)) return;
+  el.innerHTML = `<section class="card"><h3 style="margin-top:0">🏢 ${esc(org.name)}</h3>
+    ${live.map(a => orgAnnCard(a, false)).join("") || `<p class="muted">No announcements to your clubs right now.</p>`}
+    <div class="actions"><a class="btn ghost small" href="#/org">${org.is_head ? "Post to all clubs" : "See the organisation"}</a></div></section>`;
+}
+// Members page home: announcements from the organisation the club belongs to.
+async function loadParentOrgAnns() {
+  const { data, error } = await sb.rpc("guardian_org_announcements");
+  return error ? [] : (data || []);
 }
 
 init();

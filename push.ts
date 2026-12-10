@@ -10,6 +10,7 @@
 // POST { action: "send_person", email, kind, title, body, url }         -> { sent }  (staff: to one parent, e.g. a message reply)
 // POST { action: "send_staff", school_id, kind, title, body, url }      -> { sent }  (a parent: to the dojo's staff, e.g. a new message)
 // POST { action: "promoted", class_id, class_date, student_id }         -> { sent }  (a waitlisted student just got a place)
+// POST { action: "send_org", audience, title, body, url }               -> { sent }  (head club staff: to every club in their organisation)
 
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import webpush from "npm:web-push@3.6.7";
@@ -98,6 +99,16 @@ Deno.serve(async (req) => {
       const email = String(body.email ?? "").trim().toLowerCase();
       const { data: subs } = await admin.rpc("kc_push_email", { p_school: staff.school_id, p_email: email, p_kind: kind });
       return reply({ sent: await pushTo(subs ?? [], msg) });
+    }
+    if (body.action === "send_org") {
+      const { data: org } = await admin.from("organisations").select("id").eq("head_school_id", staff.school_id).maybeSingle();
+      if (!org) return reply({ error: "Only the head club can do that" }, 403);
+      const audience = ["everyone", "parents", "staff"].includes(body.audience) ? body.audience : "everyone";
+      const { data: subs, error } = await admin.rpc("kc_push_org", { p_org: org.id, p_audience: audience });
+      if (error) return reply({ error: error.message }, 500);
+      const seen = new Set<string>();
+      const uniq = (subs ?? []).filter((x: { endpoint: string }) => !seen.has(x.endpoint) && !!seen.add(x.endpoint));
+      return reply({ sent: await pushTo(uniq, msg) });
     }
     return reply({ error: "Unknown action" }, 400);
   } catch (e) {

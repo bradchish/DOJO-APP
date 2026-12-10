@@ -2615,5 +2615,181 @@ revoke all on function public.guardian_event_interest(uuid, uuid, boolean, text)
 grant execute on function public.guardian_events() to authenticated;
 grant execute on function public.guardian_event_interest(uuid, uuid, boolean, text) to authenticated;
 
-alter table public.schools alter column schema_version set default 17;
-update public.schools set schema_version = 17 where schema_version < 17;
+
+
+-- ===================================================================
+-- 18. Build 21: organisations. A head club links other clubs (or its own branches)
+--     and posts announcements to all of them.
+-- ===================================================================
+create table if not exists public.organisations (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(name) between 1 and 80),
+  head_school_id uuid not null unique references public.schools(id) on delete cascade,
+  join_code text not null unique,
+  created_at timestamptz not null default now());
+alter table public.organisations enable row level security;   -- read and changed only through the functions below
+alter table public.schools add column if not exists org_id uuid references public.organisations(id) on delete set null;
+alter table public.schools add column if not exists org_joined_at timestamptz;
+
+create table if not exists public.org_announcements (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organisations(id) on delete cascade,
+  school_id uuid not null default public.my_school() references public.schools(id) on delete cascade,
+  title text not null check (length(title) between 1 and 120),
+  body text not null default '' check (length(body) <= 4000),
+  audience text not null default 'everyone' check (audience in ('everyone', 'parents', 'staff')),
+  expires_on date,
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now());
+create index if not exists org_announcements_org on public.org_announcements (org_id, created_at desc);
+
+create or replace function public.kc_my_org() returns uuid
+language sql stable security definer set search_path = public as $$
+  select org_id from public.schools where id = public.my_school()
+$$;
+create or replace function public.kc_is_head() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.organisations o where o.head_school_id = public.my_school())
+$$;
+
+alter table public.org_announcements enable row level security;
+drop policy if exists "org read" on public.org_announcements;
+drop policy if exists "head write" on public.org_announcements;
+drop policy if exists "head delete" on public.org_announcements;
+create policy "org read" on public.org_announcements for select to authenticated using (org_id = public.kc_my_org());
+create policy "head write" on public.org_announcements for insert to authenticated
+  with check (org_id = public.kc_my_org() and public.kc_is_head() and school_id = public.my_school() and public.school_active());
+create policy "head delete" on public.org_announcements for delete to authenticated using (org_id = public.kc_my_org() and public.kc_is_head());
+grant select, insert, delete on public.org_announcements to authenticated;
+
+-- A short code other clubs type in to join (no 0/O or 1/I so it's easy to read out).
+create or replace function public.kc_org_code() returns text
+language plpgsql volatile set search_path = public as $$
+declare a text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; c text;
+begin
+  loop
+    c := '';
+    for i in 1..8 loop c := c || substr(a, 1 + floor(random() * length(a))::int, 1); if i = 4 then c := c || '-'; end if; end loop;
+    exit when not exists (select 1 from public.organisations where join_code = c);
+  end loop;
+  return c;
+end $$;
+
+create or replace function public.org_create(p_name text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_school uuid := public.my_school(); v_org uuid; v_name text := trim(coalesce(p_name, ''));
+begin
+  if v_school is null or not public.is_owner() then raise exception 'Only the owner can set up an organisation'; end if;
+  if (select org_id from public.schools where id = v_school) is not null then raise exception 'Your club is already in an organisation. Leave it first.'; end if;
+  if length(v_name) < 1 or length(v_name) > 80 then raise exception 'Give the organisation a name (up to 80 characters)'; end if;
+  insert into public.organisations (name, head_school_id, join_code) values (v_name, v_school, public.kc_org_code()) returning id into v_org;
+  update public.schools set org_id = v_org, org_joined_at = now() where id = v_school;
+  return jsonb_build_object('id', v_org);
+end $$;
+
+create or replace function public.org_join(p_code text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_school uuid := public.my_school(); o public.organisations;
+begin
+  if v_school is null or not public.is_owner() then raise exception 'Only the owner can join an organisation'; end if;
+  if (select org_id from public.schools where id = v_school) is not null then raise exception 'Your club is already in an organisation. Leave it first.'; end if;
+  select * into o from public.organisations where join_code = upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
+  if o.id is null then
+    select * into o from public.organisations where replace(join_code, '-', '') = upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
+  end if;
+  if o.id is null then raise exception 'That code didn''t match an organisation. Check it with the head club.'; end if;
+  update public.schools set org_id = o.id, org_joined_at = now() where id = v_school;
+  return jsonb_build_object('id', o.id, 'name', o.name);
+end $$;
+
+create or replace function public.org_leave() returns void
+language plpgsql security definer set search_path = public as $$
+declare v_school uuid := public.my_school();
+begin
+  if v_school is null or not public.is_owner() then raise exception 'Only the owner can leave the organisation'; end if;
+  if public.kc_is_head() then raise exception 'You''re the head club. Close the organisation instead.'; end if;
+  update public.schools set org_id = null, org_joined_at = null where id = v_school;
+end $$;
+
+-- Head club only: remove a club, rename, new join code, or close the organisation.
+create or replace function public.org_manage(p_action text, p_school uuid default null, p_name text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare o public.organisations;
+begin
+  select * into o from public.organisations where head_school_id = public.my_school();
+  if o.id is null or not public.is_owner() then raise exception 'Only the head club''s owner can do that'; end if;
+  if p_action = 'remove' then
+    if p_school = o.head_school_id then raise exception 'You can''t remove the head club'; end if;
+    update public.schools set org_id = null, org_joined_at = null where id = p_school and org_id = o.id;
+  elsif p_action = 'rename' then
+    if length(trim(coalesce(p_name, ''))) not between 1 and 80 then raise exception 'Give the organisation a name (up to 80 characters)'; end if;
+    update public.organisations set name = trim(p_name) where id = o.id;
+  elsif p_action = 'new_code' then
+    update public.organisations set join_code = public.kc_org_code() where id = o.id;
+  elsif p_action = 'close' then
+    update public.schools set org_id = null, org_joined_at = null where org_id = o.id;
+    delete from public.organisations where id = o.id;
+  else raise exception 'Unknown action'; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Staff: the organisation, its clubs and their locations.
+create or replace function public.org_overview() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when o.id is null then null else jsonb_build_object('id', o.id, 'name', o.name,
+    'is_head', o.head_school_id = public.my_school(),
+    'join_code', case when o.head_school_id = public.my_school() and public.is_owner() then o.join_code end,
+    'head', (select name from public.schools where id = o.head_school_id),
+    'clubs', coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'state', s.state, 'club_type', s.club_type,
+        'is_head', s.id = o.head_school_id, 'joined_at', s.org_joined_at,
+        'locations', coalesce((select jsonb_agg(jsonb_build_object('name', l.name, 'address', l.address) order by l.name)
+          from public.locations l where l.school_id = s.id and l.active), '[]'::jsonb))
+      order by s.id <> o.head_school_id, s.name) from public.schools s where s.org_id = o.id), '[]'::jsonb)) end
+  from (select 1) x left join public.organisations o on o.id = public.kc_my_org()
+$$;
+
+-- Parents: announcements from the organisations their clubs belong to.
+create or replace function public.guardian_org_announcements() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'title', a.title, 'body', a.body, 'created_at', a.created_at,
+      'org', o.name, 'from', hs.name) order by a.created_at desc), '[]'::jsonb)
+  from public.org_announcements a join public.organisations o on o.id = a.org_id join public.schools hs on hs.id = a.school_id
+  where a.audience in ('everyone', 'parents') and (a.expires_on is null or a.expires_on >= current_date) and a.created_at > now() - interval '120 days'
+    and a.org_id in (select s.org_id from public.schools s where s.org_id is not null
+      and s.id in (select g.school_id from public.guardians g where public.is_me(g)))
+$$;
+
+-- For the push function: everyone to notify at every club in an organisation.
+create or replace function public.kc_push_org(p_org uuid, p_audience text)
+returns table (user_id uuid, endpoint text, p256dh text, auth text)
+language sql stable security definer set search_path = public as $$
+  select distinct x.user_id, x.endpoint, x.p256dh, x.auth from public.schools s
+  cross join lateral (
+    select * from public.kc_push_parents(s.id, null, 'announcements') where p_audience in ('everyone', 'parents')
+    union all
+    select * from public.kc_push_staff(s.id, 'general') where p_audience in ('everyone', 'staff')) x
+  where s.org_id = p_org
+$$;
+
+revoke all on function public.kc_my_org() from public, anon;
+revoke all on function public.kc_is_head() from public, anon;
+revoke all on function public.kc_org_code() from public, anon, authenticated;
+revoke all on function public.org_create(text) from public, anon;
+revoke all on function public.org_join(text) from public, anon;
+revoke all on function public.org_leave() from public, anon;
+revoke all on function public.org_manage(text, uuid, text) from public, anon;
+revoke all on function public.org_overview() from public, anon;
+revoke all on function public.guardian_org_announcements() from public, anon;
+revoke all on function public.kc_push_org(uuid, text) from public, anon, authenticated;
+grant execute on function public.kc_my_org() to authenticated;
+grant execute on function public.kc_is_head() to authenticated;
+grant execute on function public.org_create(text) to authenticated;
+grant execute on function public.org_join(text) to authenticated;
+grant execute on function public.org_leave() to authenticated;
+grant execute on function public.org_manage(text, uuid, text) to authenticated;
+grant execute on function public.org_overview() to authenticated;
+grant execute on function public.guardian_org_announcements() to authenticated;
+grant execute on function public.kc_push_org(uuid, text) to service_role;
+
+alter table public.schools alter column schema_version set default 18;
+update public.schools set schema_version = 18 where schema_version < 18;
