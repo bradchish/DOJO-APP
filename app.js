@@ -1010,7 +1010,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 9</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 22</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1023,7 +1023,8 @@ function viewAuth(mode, msg) {
     f.onsubmit = guard(async e => {
       e.preventDefault(); m.textContent = "";
       const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
-      if (error) m.textContent = error.message === "Email not confirmed" ? "Please confirm your email first: check your inbox for our link." : error.message;
+      if (error && /not confirmed/i.test(error.message)) viewConfirmCode(f.email.value.trim(), "#/new-dojo", "staff", true);
+      else if (error) m.textContent = error.message;
       else { ctx = null; await route(); }
     });
     document.getElementById("up").onclick = guard(async () => {
@@ -1031,7 +1032,7 @@ function viewAuth(mode, msg) {
       if (!f.reportValidity()) { m.textContent = "Enter your email and choose a password (8+ characters), then tap Start a free trial."; return; }
       const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value, options: { emailRedirectTo: appUrl() + "#/new-dojo" } });
       if (error) m.textContent = error.message;
-      else if (!data.session) { m.style.color = "var(--ok)"; m.textContent = `Nearly there! We've emailed ${f.email.value.trim()} a link. Tap it to confirm your email, then you'll name your ${clubWord()}.`; }
+      else if (!data.session) viewConfirmCode(f.email.value.trim(), "#/new-dojo", "staff");
       else { ctx = null; location.hash = "#/new-dojo"; await route(); }
     });
     document.getElementById("forgot").onclick = guard(async () => {
@@ -1103,15 +1104,54 @@ function viewJoin() {
     e.preventDefault(); m.textContent = "";
     const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value, options: { emailRedirectTo: appUrl() + "#/join" } });
     if (error) { m.textContent = error.message; return; }
-    if (!data.session) { m.style.color = "var(--ok)"; m.textContent = `Nearly there! We've emailed ${f.email.value.trim()} a link. Tap it to confirm your email and you'll be in.`; }
+    if (!data.session) viewConfirmCode(f.email.value.trim(), "#/join", "join");
     else { ctx = null; route(); }
   });
   document.getElementById("have").onclick = guard(async () => {
     m.textContent = "";
     if (!f.reportValidity()) return;
     const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
-    if (error) m.textContent = error.message; else { ctx = null; route(); }
+    if (error && /not confirmed/i.test(error.message)) viewConfirmCode(f.email.value.trim(), "#/join", "join", true);
+    else if (error) m.textContent = error.message; else { ctx = null; route(); }
   });
+}
+
+// After signing up with email + password, Supabase emails a confirmation code (and a link).
+// Typing the code here confirms the email and signs in, so nobody gets stuck waiting on a link.
+function viewConfirmCode(email, nextHash, back, notYetConfirmed) {
+  root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>Check your email</h1>
+    <p class="muted">${notYetConfirmed ? "Your email isn't confirmed yet. " : ""}We've emailed a code to <b>${esc(email)}</b>. Type it in below. It can take a minute, so check your spam folder too.</p>
+    <form id="cf" style="margin-top:16px"><label>Your code<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,12}" maxlength="12" placeholder="6 or 8 digits"></label>
+      <div class="actions"><button class="btn" type="submit">Confirm and continue</button><button class="btn ghost" type="button" id="resend">Send a new code</button></div>
+      <p class="note">If the email has a link instead of a code, you can open the link on this phone or computer.</p>
+      <button type="button" class="linkbtn" id="back" style="margin-top:12px">Use a different email</button></form>
+    <p id="msg" class="form-msg" role="alert"></p></div>`;
+  const cf = document.getElementById("cf"), m = document.getElementById("msg");
+  if (notYetConfirmed) sendAgain(true);
+  cf.code.focus();
+  cf.onsubmit = guard(async e => {
+    e.preventDefault(); m.style.color = ""; m.textContent = "";
+    const code = cf.code.value.replace(/\D/g, "");
+    if (code.length < 6) { m.textContent = "The code is 6 or 8 numbers long. Check the email and try again."; return; }
+    const btn = cf.querySelector("button[type=submit]"); btn.disabled = true;
+    let error;
+    try { ({ error } = await sb.auth.verifyOtp({ email, token: code, type: "signup" })); }
+    catch (x) { error = x; }
+    if (error) { try { ({ error } = await sb.auth.verifyOtp({ email, token: code, type: "email" })); } catch (x) { error = x; } }
+    btn.disabled = false;
+    if (error) { m.textContent = /expired/i.test(String(error.message || error)) ? "That code has expired. Tap Send a new code." : otpMessage(error, "verify").replace("tap Start again", "tap Send a new code").replace("Tap Start again", "Tap Send a new code"); return; }
+    ctx = null; location.hash = nextHash; await route();
+  });
+  async function sendAgain(quiet) {
+    let error;
+    try { ({ error } = await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: appUrl() + nextHash } })); }
+    catch (x) { error = x; }
+    if (quiet && !error) return;
+    m.style.color = error ? "" : "var(--ok)";
+    m.textContent = error ? otpMessage(error, "send") : `We've sent a new code to ${email}. Use the newest email.`;
+  }
+  document.getElementById("resend").onclick = guard(() => sendAgain(false));
+  document.getElementById("back").onclick = () => back === "join" ? viewJoin() : viewAuth("staff");
 }
 
 // Signed in, but not dojo staff and no children linked yet.
@@ -5806,7 +5846,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 21</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 22</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
