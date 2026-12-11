@@ -3,8 +3,11 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "REPLACE_WITH_YOUR_PACKAGE_ID",
-      "sha256_cert_fingerprints": ["REPLACE_WITH_THE_SHA256_FINGERPRINT_FROM_PLAY_CONSOLE"]
+      "package_name": "com.kyuconnect.myapp",
+      "sha256_cert_fingerprints": [
+        "D2:1E:A6:35:E6:49:21:EC:11:D0:9F:CB:2B:15:4E:0C:AB:2E:90:A1:B2:B8:97:3B:F7:87:BD:79:31:EC:5F:38",
+        "1D:6C:B3:D2:19:09:41:D1:AB:E1:C7:4A:6D:27:8E:C2:6E:ED:C4:9F:3E:94:33:90:D6:53:F8:0E:FC:19:5D:BB"
+      ]
     }
   }
 ]
