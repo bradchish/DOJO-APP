@@ -2793,3 +2793,175 @@ grant execute on function public.kc_push_org(uuid, text) to service_role;
 
 alter table public.schools alter column schema_version set default 18;
 update public.schools set schema_version = 18 where schema_version < 18;
+
+-- ===================================================================
+-- 19. Build 23: school holidays for every state and territory, plan
+--     counting outside the billed term, and organisation standards.
+--     Safe to run more than once.
+-- ===================================================================
+
+-- 19a. Every state and territory can be chosen.
+do $$ declare c record; begin
+  for c in select conname from pg_constraint where conrelid = 'public.schools'::regclass and contype = 'c'
+    and pg_get_constraintdef(oid) ~ '\mstate\M' loop
+    execute format('alter table public.schools drop constraint %I', c.conname);
+  end loop;
+end $$;
+alter table public.schools add constraint schools_state_check check (state in ('NSW', 'VIC', 'QLD', 'SA', 'WA', 'TAS', 'ACT', 'NT'));
+
+-- Government school terms for 2027 (students' first and last days), from each education department.
+insert into public.school_terms values
+  ('VIC', 2027, 1, '2027-01-27', '2027-03-25'), ('VIC', 2027, 2, '2027-04-12', '2027-06-25'),
+  ('VIC', 2027, 3, '2027-07-12', '2027-09-17'), ('VIC', 2027, 4, '2027-10-04', '2027-12-17'),
+  ('SA', 2027, 1, '2027-01-27', '2027-04-09'), ('SA', 2027, 2, '2027-04-26', '2027-07-02'),
+  ('SA', 2027, 3, '2027-07-19', '2027-09-24'), ('SA', 2027, 4, '2027-10-11', '2027-12-10'),
+  ('WA', 2027, 1, '2027-02-01', '2027-04-09'), ('WA', 2027, 2, '2027-04-27', '2027-07-02'),
+  ('WA', 2027, 3, '2027-07-19', '2027-09-24'), ('WA', 2027, 4, '2027-10-11', '2027-12-16'),
+  ('TAS', 2027, 1, '2027-02-04', '2027-04-09'), ('TAS', 2027, 2, '2027-04-26', '2027-07-02'),
+  ('TAS', 2027, 3, '2027-07-19', '2027-09-24'), ('TAS', 2027, 4, '2027-10-11', '2027-12-16'),
+  ('ACT', 2027, 1, '2027-02-01', '2027-04-09'), ('ACT', 2027, 2, '2027-04-28', '2027-07-02'),
+  ('ACT', 2027, 3, '2027-07-20', '2027-09-24'), ('ACT', 2027, 4, '2027-10-12', '2027-12-17'),
+  ('NT', 2027, 1, '2027-01-27', '2027-04-02'), ('NT', 2027, 2, '2027-04-13', '2027-06-18'),
+  ('NT', 2027, 3, '2027-07-13', '2027-09-17'), ('NT', 2027, 4, '2027-10-05', '2027-12-09')
+on conflict (state, year, term) do update set starts = excluded.starts, ends = excluded.ends;
+
+-- The holidays between those terms (the summer after 2027 runs to the end of January until 2028 dates are added).
+insert into public.school_holidays values
+  ('VIC', '2026-12-19', '2027-01-26', 'Summer holidays'), ('VIC', '2027-03-26', '2027-04-11', 'Autumn holidays'),
+  ('VIC', '2027-06-26', '2027-07-11', 'Winter holidays'), ('VIC', '2027-09-18', '2027-10-03', 'Spring holidays'),
+  ('VIC', '2027-12-18', '2028-01-26', 'Summer holidays'),
+  ('SA', '2026-12-12', '2027-01-26', 'Summer holidays'), ('SA', '2027-04-10', '2027-04-25', 'Autumn holidays'),
+  ('SA', '2027-07-03', '2027-07-18', 'Winter holidays'), ('SA', '2027-09-25', '2027-10-10', 'Spring holidays'),
+  ('SA', '2027-12-11', '2028-01-30', 'Summer holidays'),
+  ('WA', '2026-12-18', '2027-01-31', 'Summer holidays'), ('WA', '2027-04-10', '2027-04-26', 'Autumn holidays'),
+  ('WA', '2027-07-03', '2027-07-18', 'Winter holidays'), ('WA', '2027-09-25', '2027-10-10', 'Spring holidays'),
+  ('WA', '2027-12-17', '2028-01-31', 'Summer holidays'),
+  ('TAS', '2026-12-19', '2027-02-03', 'Summer holidays'), ('TAS', '2027-04-10', '2027-04-25', 'Autumn holidays'),
+  ('TAS', '2027-07-03', '2027-07-18', 'Winter holidays'), ('TAS', '2027-09-25', '2027-10-10', 'Spring holidays'),
+  ('TAS', '2027-12-17', '2028-02-02', 'Summer holidays'),
+  ('ACT', '2026-12-19', '2027-01-31', 'Summer holidays'), ('ACT', '2027-04-10', '2027-04-27', 'Autumn holidays'),
+  ('ACT', '2027-07-03', '2027-07-19', 'Winter holidays'), ('ACT', '2027-09-25', '2027-10-11', 'Spring holidays'),
+  ('ACT', '2027-12-18', '2028-01-31', 'Summer holidays'),
+  ('NT', '2026-12-11', '2027-01-26', 'Summer holidays'), ('NT', '2027-04-03', '2027-04-12', 'Easter holidays'),
+  ('NT', '2027-06-19', '2027-07-12', 'Dry season holidays'), ('NT', '2027-09-18', '2027-10-04', 'Spring holidays'),
+  ('NT', '2027-12-10', '2028-01-26', 'Summer holidays')
+on conflict (state, starts) do update set ends = excluded.ends, name = excluded.name;
+
+-- National public holidays for the new states (their own state-only days can be added later).
+insert into public.public_holidays
+select s, d::date, n from unnest(array['VIC', 'SA', 'WA', 'TAS', 'ACT', 'NT']) s,
+  (values ('2027-01-01', 'New Year''s Day'), ('2027-01-26', 'Australia Day'), ('2027-03-26', 'Good Friday'), ('2027-03-29', 'Easter Monday'),
+          ('2027-04-25', 'Anzac Day'), ('2027-12-25', 'Christmas Day'), ('2027-12-26', 'Boxing Day'),
+          ('2027-12-27', 'Christmas Day (additional day)'), ('2027-12-28', 'Boxing Day (additional day)')) v(d, n)
+on conflict (state, day) do update set name = excluded.name;
+insert into public.public_holidays values
+  ('VIC', '2027-06-14', 'King''s Birthday'), ('SA', '2027-06-14', 'King''s Birthday'), ('TAS', '2027-06-14', 'King''s Birthday'),
+  ('ACT', '2027-06-14', 'King''s Birthday'), ('NT', '2027-06-14', 'King''s Birthday'),
+  ('WA', '2027-04-26', 'Anzac Day (additional day)'), ('ACT', '2027-04-26', 'Anzac Day (additional day)')
+on conflict (state, day) do update set name = excluded.name;
+
+-- 19b. Class plans: a class can be left out of plans (open mats, holiday sessions, gradings),
+--      and a term plan can say what happens to classes in the school holidays.
+alter table public.classes add column if not exists counts_to_plan boolean not null default true;
+alter table public.plans add column if not exists holiday_classes text not null default 'free';
+do $$ begin
+  alter table public.plans add constraint plans_holiday_chk check (holiday_classes in ('free', 'prev', 'next'));
+exception when duplicate_object then null; end $$;
+
+-- How many classes a student may come to in the period around p_day, and how many they've used.
+-- Term plans: 'free' = holidays aren't counted, 'prev' = the holidays count towards the term just finished,
+-- 'next' = towards the term coming up. Classes marked "doesn't count" are never counted.
+create or replace function public.kc_allowance_calc(p_student uuid, p_day date) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare s record; v_lim int; v_per text; v_from date; v_to date; v_start date; v_end date; v_label text; v_used int;
+  v_tn int; v_ts date; v_te date; v_o date; v_hol text := 'free';
+begin
+  select st.*, sc.state as sc_state into s from public.students st join public.schools sc on sc.id = st.school_id where st.id = p_student;
+  if not found then return null; end if;
+  select coalesce(pl.holiday_classes, 'free') into v_hol from public.plans pl
+    where pl.id = coalesce(s.plan_id, (select f.plan_id from public.families f where f.id = s.family_id));
+  v_hol := coalesce(v_hol, 'free');
+  if s.allow_limit is not null then
+    v_lim := s.allow_limit; v_per := coalesce(s.allow_period, 'week'); v_from := s.allow_from; v_to := s.allow_to;
+  else
+    select pl.class_limit, pl.limit_period into v_lim, v_per from public.plans pl
+      where pl.id = coalesce(s.plan_id, (select f.plan_id from public.families f where f.id = s.family_id)) and pl.active;
+    if v_lim is null then return null; end if;
+    v_per := coalesce(v_per, 'week');
+  end if;
+  if v_per = 'week' then
+    v_start := p_day - (extract(isodow from p_day)::int - 1); v_end := v_start + 6; v_label := 'this week';
+  elsif v_per = 'fortnight' then
+    v_start := p_day - ((p_day - date '2024-01-01') % 14); v_end := v_start + 13; v_label := 'this fortnight';
+  elsif v_per = 'month' then
+    v_start := date_trunc('month', p_day)::date; v_end := (date_trunc('month', p_day) + interval '1 month - 1 day')::date; v_label := 'this month';
+  elsif v_per = 'term' then
+    v_tn := null; v_ts := null; v_te := null; v_o := null;
+    if v_hol = 'prev' then
+      -- the term that started most recently, up to the day before the next one starts
+      select t.term, t.starts, t.ends into v_tn, v_ts, v_te from public.school_terms t where t.state = s.sc_state and t.starts <= p_day order by t.starts desc limit 1;
+      if v_tn is not null then
+        select t.starts into v_o from public.school_terms t where t.state = s.sc_state and t.starts > v_ts order by t.starts limit 1;
+        v_start := v_ts; v_end := coalesce(v_o - 1, v_te + 42);
+        if p_day > v_end then v_tn := null; end if;
+      end if;
+    elsif v_hol = 'next' then
+      -- the next term to finish, from the day after the one before it ended
+      select t.term, t.starts, t.ends into v_tn, v_ts, v_te from public.school_terms t where t.state = s.sc_state and t.ends >= p_day order by t.ends limit 1;
+      if v_tn is not null then
+        select t.ends into v_o from public.school_terms t where t.state = s.sc_state and t.ends < v_ts order by t.ends desc limit 1;
+        v_start := coalesce(v_o + 1, v_ts - 42); v_end := v_te;
+        if p_day < v_start then v_tn := null; end if;
+      end if;
+    else
+      select t.term, t.starts, t.ends into v_tn, v_ts, v_te from public.school_terms t where t.state = s.sc_state and p_day between t.starts and t.ends limit 1;
+      v_start := v_ts; v_end := v_te;
+    end if;
+    if v_tn is null then return jsonb_build_object('limit', v_lim, 'used', 0, 'label', 'school holidays', 'off', true, 'period', v_per); end if;
+    v_label := 'in Term ' || v_tn || case when p_day between v_ts and v_te then '' else ' (holidays)' end;
+  elsif v_per = 'dates' then
+    v_start := coalesce(v_from, date '2000-01-01'); v_end := coalesce(v_to, date '2999-12-31');
+    if p_day < v_start then return jsonb_build_object('limit', v_lim, 'used', 0, 'label', 'starts ' || to_char(v_start, 'FMDD Mon'), 'off', true, 'period', v_per); end if;
+    if p_day > v_end then return jsonb_build_object('limit', v_lim, 'used', 0, 'label', 'ended ' || to_char(v_end, 'FMDD Mon'), 'off', true, 'period', v_per); end if;
+    v_label := case when v_to is null then 'since ' || to_char(v_start, 'FMDD Mon') else 'until ' || to_char(v_end, 'FMDD Mon') end;
+  else -- 'total': a class pack
+    v_start := coalesce(v_from, date '2000-01-01'); v_end := coalesce(v_to, date '2999-12-31'); v_label := 'in pack';
+  end if;
+  select count(*) into v_used from public.attendance a left join public.classes c on c.id = a.class_id
+    where a.student_id = p_student and a.class_date between v_start and v_end and coalesce(c.counts_to_plan, true);
+  return jsonb_build_object('limit', v_lim, 'used', v_used, 'label', v_label, 'starts', v_start, 'ends', v_end, 'period', v_per);
+end $$;
+revoke all on function public.kc_allowance_calc(uuid, date) from public, anon, authenticated;
+
+-- 19c. Organisation standards: the head club shares its belt ranks, membership plans and certificate
+--      designs; each club in the organisation can copy one in and then change its copy however it likes.
+create table if not exists public.org_standards (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organisations(id) on delete cascade,
+  kind text not null check (kind in ('ranks', 'plan', 'certificate')),
+  name text not null check (length(name) between 1 and 80),
+  note text check (note is null or length(note) <= 300),
+  data jsonb not null default '{}'::jsonb check (pg_column_size(data) <= 4500000),
+  source_id uuid,                      -- the head club's own plan or certificate design it came from
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now());
+create index if not exists org_standards_org on public.org_standards (org_id, kind);
+alter table public.org_standards enable row level security;
+drop policy if exists "org read" on public.org_standards;
+drop policy if exists "head write" on public.org_standards;
+create policy "org read" on public.org_standards for select to authenticated using (org_id = public.kc_my_org());
+create policy "head write" on public.org_standards for all to authenticated
+  using (org_id = public.kc_my_org() and public.kc_is_head() and public.is_owner())
+  with check (org_id = public.kc_my_org() and public.kc_is_head() and public.is_owner() and public.school_active());
+grant select, insert, update, delete on public.org_standards to authenticated;
+
+-- Which standard a club's own copy came from (so it can show "the head club has updated this").
+alter table public.plans add column if not exists org_standard_id uuid;
+alter table public.plans add column if not exists org_copied_at timestamptz;
+alter table public.cert_designs add column if not exists org_standard_id uuid;
+alter table public.cert_designs add column if not exists org_copied_at timestamptz;
+alter table public.schools add column if not exists ranks_standard_id uuid;
+alter table public.schools add column if not exists ranks_copied_at timestamptz;
+
+notify pgrst, 'reload schema';

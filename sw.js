@@ -1,6 +1,6 @@
 // KyuConnect service worker: lets the app open (and show a friendly message) without a connection.
 // It always tries the network first, so updates you push to GitHub show up straight away.
-const CACHE = "kyuconnect-shell-v18";
+const CACHE = "kyuconnect-shell-v19";
 const SHELL = ["./", "index.html", "style.css", "app.js", "qr.js", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
 // The Supabase library from the CDN never changes for a given version, so keep a copy: the app opens faster and works on a weak connection.
 const CDN = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js";

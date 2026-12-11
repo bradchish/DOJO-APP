@@ -25,7 +25,12 @@ const todayLocal = () => new Date().toLocaleDateString("en-CA", { timeZone: TZ }
 // ---- shared: builds and sends emails through Resend (same code in send-email.ts and daily-billing.ts) ----
 const RESEND_KEY = Deno.env.get("RESEND_API_KEY") ?? "";
 const FROM_EMAIL = Deno.env.get("FROM_EMAIL") || "hello@kyuconnect.com.au";
-const APP_URL = (Deno.env.get("APP_URL") || "https://app.kyuconnect.com.au").replace(/\/$/, "");
+// APP_URL must be a proper https:// address; anything else (a typo like "hhtps://") falls back to the default.
+const APP_URL = (() => {
+  const raw = String(Deno.env.get("APP_URL") || "").trim().replace(/\/+$/, "");
+  return /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(raw) ? raw : "https://app.kyuconnect.com.au";
+})();
+const APP_HOST = APP_URL.replace(/^https:\/\//, "");
 
 // deno-lint-ignore no-explicit-any
 type Row = any;
@@ -33,6 +38,45 @@ const h = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp
 const money = (n: unknown) => new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(Number(n) || 0);
 const invNo = (i: Row) => "INV-" + String(i.number).padStart(4, "0");
 const fmtDate = (d: string) => new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" });
+
+// Email layout built from tables with fixed widths, so it looks the same in Outlook (desktop and web), Gmail and Apple Mail.
+const FONT = "font-family:Arial,Helvetica,sans-serif";
+const para = (html: string, extra = "") => `<p style="margin:0 0 14px;${FONT};font-size:15px;line-height:22px;color:#16181d;${extra}">${html}</p>`;
+// Plain text to HTML paragraphs: blank lines split paragraphs, single line breaks stay, and web addresses become links.
+const textToHtml = (t: string) => String(t).trim().split(/\n{2,}/).map(p =>
+  para(h(p).replace(/(https:\/\/[^\s<]+[^\s<.,;:!?)])/g, '<a href="$1" style="color:#c1121f;text-decoration:underline">$1</a>').replace(/\n/g, "<br>"))).join("");
+const button = (url: string, label: string) => `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 18px"><tr>
+<td bgcolor="#e63946" style="background:#e63946;border-radius:6px;padding:12px 22px"><a href="${h(url)}" style="${FONT};font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;display:inline-block">${h(label)}</a></td></tr></table>`;
+function frame(school: Row, heading: string, inner: string, footNote: string) {
+  return `<!doctype html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting"><title>${h(heading || school.name)}</title>
+<!--[if mso]><style>table,td,p,a,h1{font-family:Arial,Helvetica,sans-serif !important}</style><![endif]--></head>
+<body style="margin:0;padding:0;background:#f4f5f7">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f4f5f7" style="background:#f4f5f7"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:560px">
+<tr><td bgcolor="#ffffff" style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:26px 28px">
+<p style="margin:0 0 6px;${FONT};font-size:13px;line-height:18px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px">${h(school.name)}</p>
+${heading ? `<h1 style="margin:0 0 18px;${FONT};font-size:22px;line-height:28px;font-weight:bold;color:#16181d">${h(heading)}</h1>` : ""}
+${inner}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:1px solid #e5e7eb;padding-top:14px">
+<p style="margin:0;${FONT};font-size:13px;line-height:19px;color:#6b7280">${footNote} <a href="${h(APP_URL)}" style="color:#c1121f;text-decoration:underline">${h(APP_HOST)}</a> (tap Parents). Questions? Just reply to this email.</p>
+</td></tr></table>
+</td></tr>
+<tr><td align="center" style="padding:14px 0 0"><p style="margin:0;${FONT};font-size:12px;line-height:16px;color:#9ca3af">Sent for ${h(school.name)} by KyuConnect</p></td></tr>
+</table></td></tr></table></body></html>`;
+}
+
+// Messages and announcements look like an ordinary personal email (white page, no banner, no button, one small link),
+// which is what Gmail sorts into Primary rather than Promotions.
+function plainFrame(school: Row, inner: string) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h(school.name)}</title></head>
+<body style="margin:0;padding:0;background:#ffffff">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding:16px 14px">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px"><tr><td>
+${inner}
+<p style="margin:22px 0 0;${FONT};font-size:12px;line-height:18px;color:#6b7280">${h(school.name)} · Parents: <a href="${h(APP_URL)}" style="color:#6b7280">${h(APP_HOST)}</a> · Just reply to this email with any questions.</p>
+</td></tr></table></td></tr></table></body></html>`;
+}
 
 // Who the invoice goes to: the family's paying parent, or the student.
 export function payerOf(i: Row): { name: string; first: string; email: string | null } {
@@ -67,20 +111,14 @@ export function buildEmail(school: Row, i: Row, reminder: boolean) {
   const text = [`Hi ${p.first},`, "", intro, "", `Invoice: ${no}`, `For: ${i.description}`, `Amount: ${money(i.amount)}`, `Due: ${fmtDate(i.due_on)}`,
     ...(i.notes ? [`Note: ${i.notes}`] : []), "", ...(pay.lines.length ? ["How to pay:", ...pay.lines, ""] : []),
     `Please use ${no} as your payment reference.`, "", `You can also see your invoices online: ${APP_URL} (tap Parents).`, "", "Thank you,", school.name].join("\n");
-  const row = (k: string, v: string) => `<tr><td style="padding:6px 12px 6px 0;color:#6b7280">${k}</td><td style="padding:6px 0"><strong>${v}</strong></td></tr>`;
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#16181d">
-<div style="max-width:560px;margin:0 auto;padding:24px 16px"><div style="background:#fff;border-radius:12px;padding:24px">
-<p style="margin:0 0 4px;color:#6b7280;font-size:14px">${h(school.name)}</p>
-<h1 style="margin:0 0 16px;font-size:22px">${reminder ? "Payment reminder" : "Invoice " + h(no)}</h1>
-<p>Hi ${h(p.first)},</p><p>${h(intro)}</p>
-<table style="border-collapse:collapse;margin:12px 0 18px;font-size:15px">${row("Invoice", h(no))}${row("For", h(i.description))}${row("Amount", h(money(i.amount)))}${row("Due", h(fmtDate(i.due_on)))}</table>
-${i.notes ? `<p>${h(i.notes)}</p>` : ""}
-${pay.link ? `<p style="margin:18px 0"><a href="${h(pay.link)}" style="background:#e63946;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:700;display:inline-block">${h(school.payment_methods?.link?.label || "Pay online")}</a></p>` : ""}
-${pay.lines.length ? `<h2 style="font-size:16px;margin:18px 0 6px">How to pay</h2><p style="white-space:pre-line;margin:0">${pay.lines.map(h).join("<br>")}</p>` : ""}
-<p style="margin-top:14px">Please use <strong>${h(no)}</strong> as your payment reference.</p>
-<p style="color:#6b7280;font-size:14px">See your invoices any time at <a href="${h(APP_URL)}">${h(APP_URL.replace(/^https:\/\//, ""))}</a> (tap Parents). Questions? Just reply to this email.</p>
-</div><p style="text-align:center;color:#9ca3af;font-size:12px">Sent for ${h(school.name)} by KyuConnect</p></div></body></html>`;
-  return { to: p.email, subject, html, text };
+  const row = (k: string, v: string) => `<tr><td style="padding:7px 16px 7px 0;${FONT};font-size:15px;color:#6b7280;border-bottom:1px solid #f0f1f3" width="90">${k}</td><td style="padding:7px 0;${FONT};font-size:15px;font-weight:bold;color:#16181d;border-bottom:1px solid #f0f1f3">${v}</td></tr>`;
+  const inner = para(`Hi ${h(p.first)},`) + para(h(intro))
+    + `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 18px">${row("Invoice", h(no))}${row("For", h(i.description))}${row("Amount", h(money(i.amount)))}${row("Due", h(fmtDate(i.due_on)))}</table>`
+    + (i.notes ? para(h(i.notes)) : "")
+    + (pay.link ? button(pay.link, school.payment_methods?.link?.label || "Pay online") : "")
+    + (pay.lines.length ? `<p style="margin:0 0 6px;${FONT};font-size:16px;font-weight:bold;color:#16181d">How to pay</p>` + para(pay.lines.map(h).join("<br>")) : "")
+    + para(`Please use <strong>${h(no)}</strong> as your payment reference.`);
+  return { to: p.email, subject, html: frame(school, reminder ? "Payment reminder" : "Invoice " + no, inner, "See your invoices any time at"), text };
 }
 
 // A plain message from the dojo (we miss you, grading invitation, announcement...).
@@ -88,14 +126,9 @@ ${pay.lines.length ? `<h2 style="font-size:16px;margin:18px 0 6px">How to pay</h
 export function buildMessage(school: Row, r: { email: string; first_name: string | null; students: string | null; self?: boolean }, subject: string, text: string, title?: string) {
   const fill = (s: string) => s.replace(/\{first\}/g, r.first_name || "there").replace(/\{student\}/g, r.self ? "you" : (r.students || ""));
   const body = fill(text), subj = fill(subject).slice(0, 150);
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#16181d">
-<div style="max-width:560px;margin:0 auto;padding:24px 16px"><div style="background:#fff;border-radius:12px;padding:24px">
-<p style="margin:0 0 4px;color:#6b7280;font-size:14px">${h(school.name)}</p>
-${title ? `<h1 style="margin:0 0 16px;font-size:22px">${h(fill(title))}</h1>` : ""}
-<div style="white-space:pre-line;font-size:15px;line-height:1.5">${h(body)}</div>
-<p style="color:#6b7280;font-size:14px;margin-top:18px">See progress, invoices and notices at <a href="${h(APP_URL)}">${h(APP_URL.replace(/^https:\/\//, ""))}</a> (tap Parents). Questions? Just reply to this email.</p>
-</div><p style="text-align:center;color:#9ca3af;font-size:12px">Sent for ${h(school.name)} by KyuConnect</p></div></body></html>`;
-  return { to: r.email, subject: subj, html, text: body + `\n\n${APP_URL} (tap Parents)` };
+  void title;   // the subject already says it; a big heading makes it look like a newsletter
+  return { to: r.email, subject: subj, html: plainFrame(school, textToHtml(body)),
+    text: body + `\n\n--\n${school.name} · Parents: ${APP_URL}` };
 }
 
 // Sends up to 100 emails per request with Resend's batch API. Returns which invoice ids were sent.
@@ -104,7 +137,7 @@ export async function sendAll(items: { id: string; email: ReturnType<typeof buil
   for (let k = 0; k < items.length; k += 100) {
     const chunk = items.slice(k, k + 100);
     const body = chunk.map(x => ({
-      from: `${String(x.school.name).replace(/[<>"\r\n]/g, "").slice(0, 60)} via KyuConnect <${FROM_EMAIL}>`,
+      from: `${String(x.school.name).replace(/[<>"\r\n,;]/g, "").slice(0, 60)} <${FROM_EMAIL}>`,
       to: [x.email.to], subject: x.email.subject, html: x.email.html, text: x.email.text,
       ...(x.replyTo ? { reply_to: x.replyTo } : {}),
     }));

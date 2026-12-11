@@ -1010,7 +1010,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 22</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 23</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1405,13 +1405,14 @@ function readPaymentSettings(f) {
 // Settings › Automatic billing: invoices created (and emailed) for each new month or school term.
 function automationSettingsHtml(sc) {
   const b = sc.billing || {}, mode = b.mode || "off", cycle = b.cycle || "month";
-  return `<div class="checks ab-modes">
+  return `<label>Your state or territory (for school terms and holidays)<select name="school_state">${AU_STATES.map(([k, l]) => opt(k, l, sc.state || "NSW")).join("")}</select></label>
+    <p class="note" style="margin-top:-4px">Used by "school terms only" classes, term plans and term billing.</p>
+    <div class="checks ab-modes">
       <label><input type="radio" name="ab_mode" value="off" ${mode === "off" ? "checked" : ""}>Off: I'll create invoices myself in Payments</label>
       <label><input type="radio" name="ab_mode" value="review" ${mode === "review" ? "checked" : ""}>Prepare them for me to check and send (drafts)</label>
       <label><input type="radio" name="ab_mode" value="auto" ${mode === "auto" ? "checked" : ""}>Fully automatic: create and email them</label></div>
     <div class="ab-more">
-    <div class="grid2"><label>Bill every<select name="ab_cycle">${opt("month", "Month", cycle)}${opt("term", "School term", cycle)}</select></label>
-      <label>State (for school terms and holidays)<select name="school_state">${opt("NSW", "NSW", sc.state)}${opt("QLD", "Queensland", sc.state)}</select></label></div>
+    <label>Bill every<select name="ab_cycle">${opt("month", "Month", cycle)}${opt("term", "School term", cycle)}</select></label>
     <div class="grid2"><label>Day of the month to bill<input name="ab_day" type="number" min="1" max="28" value="${b.day ?? 1}"></label>
       <label>For terms: days before the term starts<input name="ab_days_before" type="number" min="0" max="60" value="${b.days_before ?? 14}"></label></div>
     <div class="grid2"><label>Invoices are due after (days)<input name="ab_due_days" type="number" min="0" max="90" value="${b.due_days ?? 14}"></label>
@@ -1591,6 +1592,8 @@ async function loadProfiles(force) {
 }
 
 /* ---------- class allowances (e.g. 1 class a week, 5 classes in Term 1) ---------- */
+// States and territories (school terms, school holidays and public holidays are loaded for each).
+const AU_STATES = [["NSW", "New South Wales"], ["VIC", "Victoria"], ["QLD", "Queensland"], ["SA", "South Australia"], ["WA", "Western Australia"], ["TAS", "Tasmania"], ["ACT", "ACT"], ["NT", "Northern Territory"]];
 const PERIODS = [["week", "a week"], ["fortnight", "a fortnight"], ["month", "a month"], ["term", "a school term"]];
 const ALLOW_PERIODS = [...PERIODS, ["dates", "between two dates"], ["total", "in total (class pack)"]];
 const allowText = a => !a ? "" : a.off ? `${a.limit} class${a.limit === 1 ? "" : "es"} · ${a.label}`
@@ -2572,7 +2575,7 @@ async function viewCheckin() {
     overdueCheck(), loadStats(),
     q(sb.from("leads").select("id,name,student_name").eq("trial_date", today).in("status", ["new", "booked"])),
     sb.from("students").select("id", { count: "exact", head: true }).eq("needs_review", true).then(r => r.count || 0),
-    loadProfiles(true).catch(() => new Map())
+    loadProfiles(true).catch(() => new Map()), ensureHols().catch(() => null)
   ]);
   let allow = {};
   if (!classes.length) {
@@ -2587,7 +2590,7 @@ async function viewCheckin() {
   if (!ci.date) ci.date = classDay(sorted.find(c => c.id === ci.classId));
   ci.touched = false;
   const present = new Map(), regular = new Map(), bk = new Map();
-  let cx = null;
+  let cx = null, cover = null;
   await loadClassExtras().catch(() => null);
   const total = new Map(students.map(s => [s.id, stats.get(s.id)?.total_classes || 0]));
   let search = "";
@@ -2605,9 +2608,10 @@ async function viewCheckin() {
   void reviewCount; void overdueN;
 
   v.innerHTML = `${chips.length ? `<div class="chips" aria-label="Today">${chips.join("")}</div>` : ""}
-    <div class="card controls">
-      <label>Class<select id="ci-class">${sorted.map(c => `<option value="${c.id}" ${c.id===ci.classId?"selected":""}>${runsOn(c, tday)?"Today: ":""}${classWhen(c)} ${esc(c.name)}</option>`).join("")}</select></label>
-      <label>Date<input type="date" id="ci-date" value="${ci.date}"></label></div>
+    <div class="card ci-pick">
+      <div class="ci-pick-top"><label class="ci-date-l">Date<input type="date" id="ci-date" value="${ci.date}"></label>
+        <button type="button" class="btn ghost small" id="ci-tt">📅 Timetable</button></div>
+      <div class="ci-day" id="ci-day" role="group" aria-label="Classes on this day"></div></div>
     <div class="bar"><input type="search" id="ci-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost fbtn" id="ci-filt" aria-haspopup="dialog"></button><span class="pill" id="ci-count">0</span></div>
     <p class="stat fsum" id="ci-fsum" hidden></p>
     <div id="ci-extra"></div>
@@ -2615,13 +2619,46 @@ async function viewCheckin() {
     <div class="actions" style="margin-top:14px"><a class="btn ghost small" href="#/student/new">+ New student</a><a class="btn ghost small" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`;
 
   const list = document.getElementById("ci-list");
+  // The classes on the chosen day, as tiles: tap one to check people in to it.
+  function drawPick() {
+    const day = sorted.filter(c => runsOn(c, ci.date)).sort((a, b) => a.start_time.localeCompare(b.start_time));
+    const cur = classes.find(c => c.id === ci.classId);
+    const extra = cur && !day.some(c => c.id === cur.id) ? [cur] : [];
+    const now = new Date(), hm = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+    const isNow = c => ci.date === todayIso() && c.start_time.slice(0, 5) <= hm && (c.end_time || "23:59").slice(0, 5) > hm;
+    document.getElementById("ci-day").innerHTML = (day.length ? "" : `<p class="muted ci-none">No classes on the timetable for ${esc(shortDay(ci.date))}. Pick a date, or open the timetable.</p>`)
+      + [...day, ...extra].map(c => { const on = c.id === ci.classId, who = on ? teacherOf(c, cover) : c.instructor;
+        return `<button type="button" class="ci-cls ${on ? "on" : ""} ${extra.includes(c) ? "off-day" : ""}" data-ccls="${c.id}" aria-pressed="${on}">
+          <span class="ci-cls-t">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}${isNow(c) ? ' <span class="tag ok">On now</span>' : ""}</span>
+          <strong>${esc(c.name)}</strong>${c.audience ? `<span class="ci-cls-s">${esc(c.audience)}</span>` : ""}${who ? `<span class="ci-cls-s">Instructor: ${esc(who)}</span>` : ""}
+          ${extra.includes(c) ? `<span class="ci-cls-s">Not usually on ${esc(DAYS[dowOf(ci.date)])}s</span>` : ""}</button>`; }).join("");
+  }
+  async function timetablePick() {
+    let ws = mondayOf(ci.date);
+    const wrap = panel("Choose a class", `<div class="ci-ttbox"></div><div class="actions" style="margin-top:12px"><button type="button" class="btn ghost small" data-close>Close</button></div>`);
+    wrap.querySelector(".sheet").classList.add("wide");
+    const box = wrap.querySelector(".ci-ttbox");
+    const show = async () => {
+      box.innerHTML = `${weekNav(ws)}<p class="muted">Loading…</p>`;
+      const ex = await loadWeekExtras(ws, addDays(ws, 6)).catch(() => ({ cancels: [], counts: [] }));
+      box.innerHTML = weekNav(ws) + timetableHtml(sorted, ws, { editable: true, cancels: ex.cancels, counts: ex.counts, locs: kc14.locs });
+      box.querySelectorAll(`[data-cls="${ci.classId}"][data-date="${ci.date}"]`).forEach(b => b.classList.add("picked"));
+    };
+    box.onclick = guard(async e => {
+      const w = e.target.closest("[data-wk]"); if (w) { ws = w.dataset.wk === "0" ? mondayOf(todayIso()) : addDays(ws, Number(w.dataset.wk)); return show(); }
+      const b = e.target.closest("[data-cls]"); if (!b) return;
+      ci.classId = b.dataset.cls; ci.date = b.dataset.date; ci.touched = true;
+      document.getElementById("ci-date").value = ci.date; wrap.remove(); await loadAtt();
+    });
+    await show();
+  }
   function draw() {
     const term = search.toLowerCase();
     let rows = students.filter(s => (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(term)).filter(CF.match);
     if (CF.sort === "regulars") rows = [...rows].sort((a, b) => (bk.get(b.id) === "booked") - (bk.get(a.id) === "booked") || (regular.get(b.id) || 0) - (regular.get(a.id) || 0));
     const cls = classes.find(c => c.id === ci.classId) || {}, nb = [...bk.values()].filter(x => x === "booked").length, nw = bk.size - nb;
     document.getElementById("ci-extra").innerHTML = cx ? `<div class="card notice"><p><strong>This class is cancelled</strong>${cx.reason ? ": " + esc(cx.reason) : ""}</p><div class="actions"><button type="button" class="btn ghost small" id="ci-opts">Class options</button></div></div>`
-      : `<div class="ci-meta">${bk.size || cls.booking ? `<span class="chip">📌 ${nb}${cls.capacity ? "/" + cls.capacity : ""} booked${nw ? `, ${nw} on the waitlist` : ""}</span>` : ""}<button type="button" class="linkbtn" id="ci-opts">Class options: bookings, cancel, who's teaching</button></div>`;
+      : `<div class="ci-meta">${teacherOf(cls, cover) ? `<span class="chip">👤 Instructor: ${esc(teacherOf(cls, cover))}</span>` : ""}${bk.size || cls.booking ? `<span class="chip">📌 ${nb}${cls.capacity ? "/" + cls.capacity : ""} booked${nw ? `, ${nw} on the waitlist` : ""}</span>` : ""}${cls.counts_to_plan === false ? `<span class="chip">Doesn't count towards plans</span>` : ""}<button type="button" class="linkbtn" id="ci-opts">Class options: bookings, cancel, who's teaching</button></div>`;
     document.getElementById("ci-filt").innerHTML = CF.label();
     const fs = document.getElementById("ci-fsum"); fs.hidden = !CF.count();
     if (CF.count()) fs.innerHTML = `${rows.length} match your filters · <button type="button" class="linkbtn" id="ci-clearf">Clear filters</button>`;
@@ -2642,26 +2679,29 @@ async function viewCheckin() {
   async function loadAtt() {
     present.clear(); regular.clear();
     bk.clear();
-    const [rows, recent, books, canc] = await Promise.all([
+    const [rows, recent, books, canc, cov] = await Promise.all([
       q(sb.from("attendance").select("id,student_id").eq("class_id", ci.classId).eq("class_date", ci.date)),
       // who usually comes to this class (last 8 weeks)
       fetchAll(() => sb.from("attendance").select("student_id").eq("class_id", ci.classId).gte("class_date", addDays(ci.date, -56)).lt("class_date", ci.date).order("class_date")),
       sb.from("class_bookings").select("student_id,status").eq("class_id", ci.classId).eq("class_date", ci.date).neq("status", "cancelled").then(r => r.data || []),
-      sb.from("class_cancellations").select("*").eq("class_id", ci.classId).eq("class_date", ci.date).maybeSingle().then(r => r.data || null)
+      sb.from("class_cancellations").select("*").eq("class_id", ci.classId).eq("class_date", ci.date).maybeSingle().then(r => r.data || null),
+      sb.from("class_covers").select("*").eq("class_id", ci.classId).eq("class_date", ci.date).maybeSingle().then(r => r.data || null, () => null)
     ]);
-    books.forEach(b => bk.set(b.student_id, b.status)); cx = canc;
+    books.forEach(b => bk.set(b.student_id, b.status)); cx = canc; cover = cov;
+    drawPick();
     rows.forEach(r => present.set(r.student_id, r.id));
     recent.forEach(r => regular.set(r.student_id, (regular.get(r.student_id) || 0) + 1));
     allow = await loadAllowances(ci.date);
     draw();
   }
+  const countsNow = () => (classes.find(c => c.id === ci.classId) || {}).counts_to_plan !== false;
   list.onclick = guard(async e => {
     const b = e.target.closest(".row.checkin"); if (!b) return;
     const sid = b.dataset.id, cur = present.get(sid);
     if (cur === "pending") return;
     if (cur) {
       present.delete(sid); total.set(sid, Math.max(0, (total.get(sid) || 1) - 1));
-      if (allow[sid] && !allow[sid].off) allow[sid].used = Math.max(0, allow[sid].used - 1);
+      if (allow[sid] && !allow[sid].off && countsNow()) allow[sid].used = Math.max(0, allow[sid].used - 1);
       draw();
       const { error } = await sb.from("attendance").delete().eq("id", cur);
       if (error) { toast(error.message, true); await loadAtt(); }
@@ -2670,7 +2710,7 @@ async function viewCheckin() {
       const { data, error } = await sb.from("attendance").insert({ student_id: sid, class_id: ci.classId, class_date: ci.date }).select("id").single();
       if (error) { present.delete(sid); draw(); toast(error.message, true); return; }
       present.set(sid, data.id); total.set(sid, (total.get(sid) || 0) + 1);
-      const a = allow[sid]; if (a && !a.off) a.used++;
+      const a = countsNow() ? allow[sid] : null; if (a && !a.off) a.used++;
       draw();
       const n = total.get(sid), st = students.find(x => x.id === sid);
       if (a && !a.off && a.used > a.limit) toast(`${st.first_name} has now used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${a.label}.`, true);
@@ -2681,13 +2721,19 @@ async function viewCheckin() {
   document.getElementById("ci-fsum").onclick = e => { if (e.target.closest("#ci-clearf")) CF.clear(); };
   document.getElementById("ci-extra").onclick = guard(async e => { if (!e.target.closest("#ci-opts")) return;
     await classDateSheet(classes.find(c => c.id === ci.classId), ci.date, loadAtt); });
-  document.getElementById("ci-class").onchange = guard(async e => {
-    ci.classId = e.target.value;
-    // Jump the date to the closest day this class runs, unless you've picked a date yourself.
-    if (!ci.touched) { ci.date = classDay(classes.find(c => c.id === ci.classId)); document.getElementById("ci-date").value = ci.date; }
+  document.getElementById("ci-day").onclick = guard(async e => {
+    const b = e.target.closest("[data-ccls]"); if (!b || b.dataset.ccls === ci.classId) return;
+    ci.classId = b.dataset.ccls; await loadAtt();
+  });
+  document.getElementById("ci-tt").onclick = guard(timetablePick);
+  document.getElementById("ci-date").onchange = guard(async e => {
+    if (!e.target.value) return;
+    ci.date = e.target.value; ci.touched = true;
+    // Keep the class if it runs that day; otherwise switch to the first class that does.
+    const cur = classes.find(c => c.id === ci.classId);
+    if (!cur || !runsOn(cur, ci.date)) { const first = sorted.filter(c => runsOn(c, ci.date)).sort((a, b) => a.start_time.localeCompare(b.start_time))[0]; if (first) ci.classId = first.id; }
     await loadAtt();
   });
-  document.getElementById("ci-date").onchange = guard(async e => { if (e.target.value) { ci.date = e.target.value; ci.touched = true; await loadAtt(); } });
   document.getElementById("ci-q").oninput = e => { search = e.target.value; draw(); };
   draw(); await loadAtt();
 }
@@ -4972,7 +5018,7 @@ function classFields(c = {}) {
       <label class="cls-times">Number of weeks<input type="number" name="repeats" min="2" max="52" value="${c.repeats >= 2 ? c.repeats : 4}"></label>
       <label class="cls-range">To<input type="date" name="ends_on" value="${esc(kind === "range" ? c.ends_on || "" : "")}"></label></div>
     <label class="inline-check cls-term"><input type="checkbox" name="term_only" ${c.term_only ? "checked" : ""}>School terms only (skip the school holidays)</label>
-    <p class="note cls-term-note">Uses the ${esc(ctx?.school?.state || "NSW")} school holiday dates, so you don't have to cancel each week of the holidays. Your state is set in Settings › Fees and payments.</p>
+    <p class="note cls-term-note">Uses the ${esc(ctx?.school?.state || "NSW")} school holiday dates, so you don't have to cancel each week of the holidays. Your state is set in Settings › Fees and payments › Automatic billing.</p>
     <div class="grid2"><label>Start time<input type="time" name="start_time" required value="${esc((c.start_time || "17:00").slice(0, 5))}"></label>
       <label>Finish time<input type="time" name="end_time" value="${esc((c.end_time || "").slice(0, 5))}"></label></div>
     <div class="grid2"><label>Who it's for (optional)<input name="audience" maxlength="60" value="${esc(c.audience)}" placeholder="e.g. Kids 5–12"></label>
@@ -4986,7 +5032,9 @@ function classFields(c = {}) {
       : `<label>Where (optional)<input name="location_text" maxlength="200" value="${esc(c.location_text || "")}" placeholder="e.g. Community hall, 12 Main St"></label>`}
     <div class="grid2"><label>Most students (optional)<input type="number" name="capacity" min="1" max="1000" value="${esc(c.capacity ?? "")}" placeholder="No limit"></label>
       <label class="inline-check" style="align-self:end"><input type="checkbox" name="booking" ${c.booking ? "checked" : ""}>Parents book a spot</label></div>
-    <p class="note">With "Parents book a spot", parents see a Book button on the timetable. When the class is full they can join the waitlist, and move up by themselves if someone cancels.</p>`;
+    <p class="note">With "Parents book a spot", parents see a Book button on the timetable. When the class is full they can join the waitlist, and move up by themselves if someone cancels.</p>
+    <label class="inline-check"><input type="checkbox" name="counts_to_plan" ${c.counts_to_plan === false ? "" : "checked"}>Counts towards class plans and packs</label>
+    <p class="note">Untick for sessions that shouldn't use up anyone's classes, like an open mat, a free holiday session or a grading.</p>`;
 }
 function bindClassFields(f) {
   const sync = () => { const k = f.kind.value;
@@ -5007,7 +5055,8 @@ function classRec(f) {
   const k = f.kind.value;
   const r = { name: f.name.value.trim(), start_time: f.start_time.value, end_time: nullIfEmpty(f.end_time.value),
     audience: nullIfEmpty(f.audience.value), instructor: nullIfEmpty(f.instructor.disabled ? "" : f.instructor.value.trim()), notes: nullIfEmpty(f.notes.value),
-    capacity: f.capacity.value ? Math.max(1, Math.min(1000, Number(f.capacity.value))) : null, booking: f.booking.checked };
+    capacity: f.capacity.value ? Math.max(1, Math.min(1000, Number(f.capacity.value))) : null, booking: f.booking.checked,
+    ...(f.counts_to_plan ? { counts_to_plan: f.counts_to_plan.checked } : {}) };
   const where = f.location_id ? f.location_id.value : "";
   r.location_id = where && where !== "__other" ? where : null;
   r.location_text = (!f.location_id || where === "__other") ? nullIfEmpty(f.location_text.value.trim()) : null;
@@ -5107,7 +5156,7 @@ async function viewClasses() {
     const special = all.filter(c => classKind(c) !== "weekly").sort((a, b) => a.starts_on.localeCompare(b.starts_on) || a.start_time.localeCompare(b.start_time));
     const upcoming = special.filter(c => classCurrent(c, today)), finished = special.filter(c => !classCurrent(c, today));
     const row = c => `<button type="button" class="row cls" data-cls="${c.id}"><span><strong>${esc(c.name)}</strong>${c.audience ? ` <span class="tag">${esc(c.audience)}</span>` : ""}
-      <span class="sub">${classKind(c) === "weekly" ? DAYS[c.weekday] : esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}${c.term_only ? " · 🏫 " + termTag(c) : ""}</span></span><span class="muted">Edit</span></button>`;
+      <span class="sub">${classKind(c) === "weekly" ? DAYS[c.weekday] : esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}${c.term_only ? " · 🏫 " + termTag(c) : ""}${c.counts_to_plan === false ? " · not counted in plans" : ""}</span></span><span class="muted">Edit</span></button>`;
     v.innerHTML = `${trainNav("classes")}
       <div class="hrow-wrap"><div class="seg" id="cls-mode" role="group" aria-label="View">${[["list", "List"], ["timetable", "Timetable"]].map(([k, l]) => `<button type="button" data-mode="${k}" class="${mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="actions" style="margin:0"><button type="button" class="btn small" id="cls-add">+ Add a class</button></div></div>
@@ -5483,7 +5532,7 @@ async function viewBill() {
 
   function drawPeriod() {
     document.querySelectorAll("#b-type button").forEach(b => b.classList.toggle("on", b.dataset.t === st.type));
-    const stateSel = `<label>State<select data-k="state">${["NSW", "QLD"].map(x => opt(x, x === "NSW" ? "NSW (Eastern division)" : "Queensland", st.state)).join("")}</select></label>`;
+    const stateSel = `<label>State<select data-k="state">${AU_STATES.map(([k, l]) => opt(k, k === "NSW" ? "NSW (Eastern division)" : l, st.state)).join("")}</select></label>`;
     const skip = (pub = true) => `<label class="inline-check"><input type="checkbox" data-k="skipSchool" ${st.skipSchool ? "checked" : ""}>Skip school holidays</label>
       ${pub ? `<label class="inline-check"><input type="checkbox" data-k="skipPublic" ${st.skipPublic ? "checked" : ""}>Skip public holidays</label>` : ""}`;
     $("b-period").innerHTML = {
@@ -5846,7 +5895,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 22</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 23</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -5994,12 +6043,15 @@ async function viewSettings(id) {
       <details class="plan"><summary><strong>+ Add a plan</strong></summary><form data-plan="new" style="margin-top:10px">${planFields({})}<button class="btn small" type="submit">Add plan</button></form></details>`;
     box.querySelectorAll("form[data-plan]").forEach(f => {
       const p = list.find(x => x.id === f.dataset.plan);
+      const holSync = () => f.querySelectorAll(".plan-hols").forEach(x => { x.hidden = f.class_limit.value === "" || f.limit_period.value !== "term"; });
+      f.class_limit.addEventListener("input", holSync); f.limit_period.addEventListener("change", holSync); holSync();
       forms.set(f, { name: p ? `Plan "${p.name}"` : "New plan", save: async () => {
         const link = f.stripe_link ? nullIfEmpty(f.stripe_link.value) : (p?.stripe_link ?? null);
         if (link && !/^https:\/\/(buy\.stripe\.com|checkout\.stripe\.com)\//.test(link)) throw new Error("That doesn't look like a Stripe payment link (https://buy.stripe.com/…)");
         if (!f.pname.value.trim() || f.amount.value === "") throw new Error("Give the plan a name and an amount");
         const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link,
-          class_limit: f.class_limit.value === "" ? null : Number(f.class_limit.value), limit_period: f.class_limit.value === "" ? null : f.limit_period.value };
+          class_limit: f.class_limit.value === "" ? null : Number(f.class_limit.value), limit_period: f.class_limit.value === "" ? null : f.limit_period.value,
+          holiday_classes: f.class_limit.value !== "" && f.limit_period.value === "term" ? f.holiday_classes.value : "free" };
         if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
         else await q(sb.from("plans").update(rec).eq("id", f.dataset.plan));
         commitForm(f);
@@ -6053,6 +6105,8 @@ function planFields(p) {
     <label><input type="checkbox" name="per_family" ${p.per_family ? "checked" : ""}>One price covers the whole family</label>
     <div class="grid2"><label>Classes allowed (leave empty for unlimited) ${helpBtn("allowance")}<input name="class_limit" type="number" min="0" max="1000" value="${p.class_limit ?? ""}" placeholder="Unlimited"></label>
       <label>Per<select name="limit_period">${PERIODS.map(([k, l]) => opt(k, l, p.limit_period || "week")).join("")}</select></label></div>
+    <label class="plan-hols">Classes in the school holidays<select name="holiday_classes">${opt("free", "Don't count (holidays are free)", p.holiday_classes || "free")}${opt("prev", "Count towards the term just finished", p.holiday_classes)}${opt("next", "Count towards the next term", p.holiday_classes)}</select></label>
+    <p class="note plan-hols">For plans billed by school term. Classes you've marked "doesn't count" never use up a student's classes.</p>
     ${cfg.MEMBER_AUTOPAY ? `<label>Stripe payment link for autopay (optional)<input name="stripe_link" type="url" value="${esc(p.stripe_link)}" placeholder="https://buy.stripe.com/…"></label>` : ""}`;
 }
 
@@ -6245,6 +6299,8 @@ async function loadClassExtras() {
   return kc14;
 }
 const locName = id => (kc14.locs.find(l => l.id === id) || {}).name || "";
+// Who's teaching a class on a date: the cover instructor if someone's covering, otherwise the usual one.
+const teacherOf = (c, cover) => (cover?.instructor_id && (kc14.ins.find(i => i.id === cover.instructor_id) || {}).name) || c?.instructor || "";
 async function loadWeekExtras(from, to) {
   const [x, b] = await Promise.all([
     sb.from("class_cancellations").select("*").gte("class_date", from).lte("class_date", to),
@@ -6517,6 +6573,7 @@ async function classDateSheet(c, d, after) {
   const row = (b, pos) => `<div class="row brow"><span>${pos ? `<b>${pos}.</b> ` : ""}${esc(nm(b.student_id))}</span>${past ? "" : `<button type="button" class="linkbtn" data-unb="${b.student_id}">Remove</button>`}</div>`;
   const wrap = panel(`${c.name} · ${shortDay(d)}`, `
     <p class="muted" style="margin-top:0">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}</p>
+    ${teacherOf(c, cover) ? `<p class="cds-ins"><b>Instructor:</b> ${esc(teacherOf(c, cover))}${cover?.instructor_id && cover.instructor_id !== c.instructor_id ? ` <span class="tag">Covering${c.instructor ? " for " + esc(c.instructor) : ""}</span>` : ""}</p>` : `<p class="cds-ins muted"><b>Instructor:</b> not set</p>`}
     ${x ? `<div class="card notice"><p><strong>Cancelled</strong>${x.reason ? ": " + esc(x.reason) : ""}</p>
         <div class="actions"><button type="button" class="btn small" data-undo>Undo: the class is on</button><button type="button" class="btn ghost small" data-postx>📣 Post the cancellation</button></div></div>`
       : `<div class="actions"><button type="button" class="btn ghost small" data-ci>✅ Check in</button>${past ? "" : `<button type="button" class="btn danger small" data-cancel>Cancel this class…</button>`}</div>`}
@@ -7352,6 +7409,7 @@ const orgAnnCard = (a, del) => `<div class="ann org-ann"><div class="inv-top"><s
 async function viewOrg() {
   shell("settings"); const v = document.getElementById("view"); v.innerHTML = `<p class="muted">Loading…</p>`;
   const owner = isOwner();
+  let stdState = null;
   const draw = async () => {
     const org = await q(sb.rpc("org_overview"));
     if (!org) {
@@ -7364,7 +7422,12 @@ async function viewOrg() {
           : `<p class="muted">Your ${clubWord()} isn't part of an organisation. The owner can set one up here.</p>`}`;
       return;
     }
-    const anns = await q(sb.from("org_announcements").select("*").order("created_at", { ascending: false }).limit(50));
+    const [anns, stds, myPlans, myCerts] = await Promise.all([
+      q(sb.from("org_announcements").select("*").order("created_at", { ascending: false }).limit(50)),
+      sb.from("org_standards").select("id,kind,name,note,source_id,created_at,updated_at").order("kind").order("name").then(r => r.data || []),
+      sb.from("plans").select("id,name,org_standard_id,org_copied_at").eq("active", true).then(r => r.data || []),
+      sb.from("cert_designs").select("id,name,org_standard_id,org_copied_at").then(r => r.data || [])]);
+    stdState = { org, stds, myPlans, myCerts };
     const live = anns.filter(a => !a.expires_on || a.expires_on >= todayIso()), old = anns.filter(a => a.expires_on && a.expires_on < todayIso());
     const others = org.clubs.filter(c => !c.is_head).length;
     v.innerHTML = `<a class="link backlink" href="#/settings/org">‹ Settings</a><h1>${esc(org.name)}</h1>
@@ -7374,6 +7437,7 @@ async function viewOrg() {
         ${live.map(a => orgAnnCard(a, org.is_head)).join("") || `<p class="muted">Nothing posted right now.</p>`}
         ${old.length ? `<details><summary class="note">Ended (${old.length})</summary>${old.map(a => orgAnnCard(a, org.is_head)).join("")}</details>` : ""}
         ${org.is_head ? `<button type="button" class="btn small" id="org-ann-new" style="margin-top:12px">New announcement to all clubs</button>` : ""}</section>
+      ${orgStandardsHtml(org, stds, myPlans, myCerts, owner)}
       ${org.join_code ? `<section class="card"><h2>Add a club</h2><p class="note">Give the other club's owner this code. They enter it in Settings › Organisation › Join.</p>
         <div class="code-box"><b class="org-code">${esc(org.join_code)}</b><button type="button" class="btn ghost small" data-copy="${esc(org.join_code)}">Copy</button><button type="button" class="btn ghost small" id="org-code-new">New code</button></div>
         <p class="note">A new code stops the old one working. Clubs already in stay in.</p></section>` : ""}
@@ -7398,6 +7462,13 @@ async function viewOrg() {
     const t = e.target;
     const cp = t.closest("[data-copy]"); if (cp) return copy(cp.dataset.copy);
     if (t.closest("#org-ann-new")) return orgAnnouncementSheet(draw);
+    const sh = t.closest("[data-std-share]"); if (sh) return orgShareSheet(sh.dataset.stdShare, stdState, draw);
+    const su = t.closest("[data-std-refresh]"); if (su) { const st = stdState.stds.find(x => x.id === su.dataset.stdRefresh);
+      if (!confirm(`Update "${st.name}" to match your ${st.kind === "ranks" ? "belt ranks" : st.kind === "plan" ? "plan" : "certificate design"} as it is now? Clubs see that there's a new version and choose whether to use it.`)) return;
+      await q(sb.from("org_standards").update({ data: await orgStdData(st.kind, st.source_id), updated_at: new Date().toISOString() }).eq("id", st.id)); return done("Updated for every club"); }
+    const sr = t.closest("[data-std-rm]"); if (sr) { if (!confirm("Stop sharing this? Clubs that already use it keep their own copy.")) return;
+      await q(sb.from("org_standards").delete().eq("id", sr.dataset.stdRm)); return done("No longer shared"); }
+    const ua = t.closest("[data-std-use]"); if (ua) { const st = stdState.stds.find(x => x.id === ua.dataset.stdUse); if (await orgUseStandard(st, stdState)) return done(`${st.name} is now in your ${clubWord()}. Change it however you like.`); return; }
     if (t.closest("#org-code-new")) { if (!confirm("Make a new code? The old one will stop working.")) return; await q(sb.rpc("org_manage", { p_action: "new_code" })); return done("New code ready"); }
     const rm = t.closest("[data-org-rm]"); if (rm) { if (!confirm(`Remove ${rm.dataset.name} from the organisation? Their staff and parents stop getting your announcements.`)) return; await q(sb.rpc("org_manage", { p_action: "remove", p_school: rm.dataset.orgRm })); return done(`${rm.dataset.name} removed`); }
     const del = t.closest("[data-org-del]"); if (del) { if (!confirm("Delete this announcement? It disappears for every club.")) return; await q(sb.from("org_announcements").delete().eq("id", del.dataset.orgDel)); return done("Announcement deleted"); }
@@ -7405,6 +7476,79 @@ async function viewOrg() {
     if (t.closest("#org-close")) { if (!confirm("Close the organisation? Every club is unlinked and its announcements are deleted.")) return; await q(sb.rpc("org_manage", { p_action: "close" })); return done("Organisation closed"); }
   });
   await draw();
+}
+
+/* ---------- organisation standards: belts, plans and certificates the head club shares ---------- */
+const STD_KINDS = { ranks: ["🥋", "Belt ranks"], plan: ["💳", "Membership plan"], certificate: ["🏅", "Certificate design"] };
+function orgStandardsHtml(org, stds, myPlans, myCerts, owner) {
+  const copyOf = st => st.kind === "plan" ? myPlans.find(p => p.org_standard_id === st.id) : st.kind === "certificate" ? myCerts.find(c => c.org_standard_id === st.id)
+    : ctx.school.ranks_standard_id === st.id ? { org_copied_at: ctx.school.ranks_copied_at } : null;
+  const row = st => { const [ic, kind] = STD_KINDS[st.kind] || ["📄", ""], mine = !org.is_head && copyOf(st);
+    const newer = !!(mine && mine.org_copied_at && st.updated_at && st.updated_at > mine.org_copied_at);
+    return `<div class="row std-row"><span><strong>${ic} ${esc(st.name)}</strong> <span class="muted">· ${esc(kind)}</span>
+      ${st.note ? `<span class="sub">${esc(st.note)}</span>` : ""}<span class="sub">Updated ${fmtDate(String(st.updated_at || st.created_at || todayIso()).slice(0, 10))}${mine ? ` · ✓ Your ${clubWord()} uses a copy${newer ? ` · <b>${esc(org.head)} has updated it</b>` : ""}` : ""}</span></span>
+      <span class="std-btns">${org.is_head ? (owner ? `<button type="button" class="btn ghost small" data-std-refresh="${st.id}">Update</button><button type="button" class="btn ghost small" data-std-rm="${st.id}">Stop sharing</button>` : "")
+        : owner ? `<button type="button" class="btn ${mine && !newer ? "ghost " : ""}small" data-std-use="${st.id}">${mine ? (newer ? "Use the new version" : "Copy again") : "Use this"}</button>` : ""}</span></div>`; };
+  if (!org.is_head && !stds.length) return "";
+  return `<section class="card"><h2>Shared standards</h2>
+    ${org.is_head ? desc(`Share your belt ranks, membership plans and certificate designs. Each club can copy one into their own ${clubWord()} and then change their copy to suit them. Changing a club's copy never changes yours, or anyone else's.`)
+      : desc(`${esc(org.head)} shares these with every club. Tap <b>Use this</b> to copy one into your ${clubWord()}, then change it however you like in Settings.`)}
+    <div class="list">${stds.map(row).join("") || `<p class="muted">Nothing shared yet.</p>`}</div>
+    ${org.is_head && owner ? `<div class="actions" style="margin-top:12px"><button type="button" class="btn small" data-std-share="ranks">+ Share our belt ranks</button><button type="button" class="btn small" data-std-share="plan">+ Share a plan</button><button type="button" class="btn small" data-std-share="certificate">+ Share a certificate design</button></div>` : ""}</section>`;
+}
+// What gets shared, read from the head club's own records as they are now.
+async function orgStdData(kind, sourceId) {
+  if (kind === "ranks") { const sc = await q(sb.from("schools").select("ranks,belts,max_stripes").eq("id", ctx.school.id).single()); if (!sc.ranks) throw new Error("Set up your belt ranks first (Settings › Grading)"); return { ranks: sc.ranks, belts: sc.belts, max_stripes: sc.max_stripes }; }
+  if (kind === "plan") { const p = await q(sb.from("plans").select("name,amount,per_family,class_limit,limit_period,holiday_classes").eq("id", sourceId).maybeSingle()); if (!p) throw new Error("That plan has been removed"); return p; }
+  const d = await q(sb.from("cert_designs").select("name,layout,image").eq("id", sourceId).maybeSingle()); if (!d) throw new Error("That design has been deleted"); return d;
+}
+async function orgShareSheet(kind, st, after) {
+  const plans = kind === "plan" ? await loadPlans() : [], certs = kind === "certificate" ? await q(sb.from("cert_designs").select("id,name").order("name")) : [];
+  if (kind === "plan" && !plans.length) return toast("Add a membership plan first (Settings › Fees and payments)", true);
+  if (kind === "certificate" && !certs.length) return toast("Make a certificate design first (Training › Certificates › Design)", true);
+  const label = kind === "ranks" ? "Belt ranks" : kind === "plan" ? "Plan" : "Certificate design";
+  sheet(`Share ${kind === "ranks" ? "your belt ranks" : kind === "plan" ? "a plan" : "a certificate design"}`, `
+    ${kind === "plan" ? `<label>${label}<select name="src">${plans.map(p => opt(p.id, planLabel(p))).join("")}</select></label>` : ""}
+    ${kind === "certificate" ? `<label>${label}<select name="src">${certs.map(c => opt(c.id, c.name)).join("")}</select></label>` : ""}
+    <label>Name clubs will see<input name="name" maxlength="80" required value="${esc(kind === "ranks" ? `${st.org.name} belt ranks` : "")}" placeholder="${kind === "ranks" ? "" : "Leave empty to use its own name"}"></label>
+    <label>Note for clubs (optional)<input name="note" maxlength="300" placeholder="e.g. The standard grading syllabus from 2027"></label>
+    <p class="note">Every club in ${esc(st.org.name)} can copy it and change their copy. ${kind === "plan" ? "Each club sets its own price after copying, if it's different." : ""}</p>`, async f => {
+    const data = await orgStdData(kind, f.src?.value);
+    const name = f.name.value.trim() || data.name || label;
+    await q(sb.from("org_standards").insert({ org_id: st.org.id, kind, name, note: nullIfEmpty(f.note.value.trim()), data, source_id: f.src?.value || null }));
+    toast("Shared with every club"); await after();
+  }, "Share");
+  const sel = document.querySelector(".sheet [name=src]"), nm = document.querySelector(".sheet [name=name]");
+  if (sel && nm) { nm.required = false; }
+}
+// A club copies a standard into its own records.
+async function orgUseStandard(st, state) {
+  const full = await q(sb.from("org_standards").select("*").eq("id", st.id).single()), d = full.data || {}, now = new Date().toISOString();
+  if (st.kind === "ranks") {
+    const names = new Set([...(d.ranks?.kids_on ? d.ranks.kids || [] : []), ...(d.ranks?.adults || [])].map(r => r.n));
+    const studs = await fetchAll(() => sb.from("students").select("id,belt").eq("active", true).order("id"));
+    const lost = studs.filter(x => x.belt && !names.has(x.belt)).length;
+    if (!confirm(`Replace your belt ranks with "${st.name}"?${lost ? `\n\n${lost} student${lost === 1 ? " has a belt" : "s have belts"} that isn't in the new list. Check them in People afterwards.` : ""}\n\nYou can change the belts afterwards in Settings › Grading.`)) return false;
+    const patch = { ranks: d.ranks, belts: d.belts || [...names], ranks_standard_id: st.id, ranks_copied_at: now, ...(d.max_stripes != null ? { max_stripes: d.max_stripes } : {}) };
+    await q(sb.from("schools").update(patch).eq("id", ctx.school.id)); Object.assign(ctx.school, patch);
+    return true;
+  }
+  if (st.kind === "plan") {
+    const have = state.myPlans.find(p => p.org_standard_id === st.id);
+    const rec = { name: d.name || st.name, amount: Number(d.amount) || 0, per_family: !!d.per_family, class_limit: d.class_limit ?? null, limit_period: d.limit_period ?? null,
+      holiday_classes: d.holiday_classes || "free", org_standard_id: st.id, org_copied_at: now };
+    if (have) { if (!confirm(`Replace your copy of "${have.name}" with ${st.name} as it is now? Any changes you made to your copy (like its price) are overwritten.`)) return false;
+      await q(sb.from("plans").update(rec).eq("id", have.id)); }
+    else await q(sb.from("plans").insert(rec));
+    return true;
+  }
+  const have = state.myCerts.find(c => c.org_standard_id === st.id);
+  const rec = { name: (d.name || st.name).slice(0, 80), layout: d.layout || {}, image: d.image || null, org_standard_id: st.id, org_copied_at: now };
+  if (have) { if (!confirm(`Replace your copy of "${have.name}" with the latest version? Changes you made to your copy are overwritten.`)) return false;
+    await q(sb.from("cert_designs").update({ ...rec, updated_at: now }).eq("id", have.id)); }
+  else await q(sb.from("cert_designs").insert(rec));
+  certDesignsCache = null;
+  return true;
 }
 
 function orgAnnouncementSheet(after) {

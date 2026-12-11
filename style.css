@@ -787,3 +787,24 @@ button.badge:hover{border-color:var(--accent)}
 .org-club .sub{display:block}
 .org-ann{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
 .org-ann:first-of-type{border-top:0;margin-top:0;padding-top:0}
+
+/* Build 23: check-in picks a class from the day's timetable */
+.ci-pick{padding:12px 14px}
+.ci-pick-top{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px}
+.ci-pick-top .ci-date-l{flex:1 1 180px;margin:0}
+.ci-pick-top .btn{margin-bottom:2px}
+.ci-day{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+.ci-cls{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit;cursor:pointer;min-height:64px}
+.ci-cls strong{font-size:15px;line-height:1.25}
+.ci-cls-t{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ci-cls-s{font-size:12px;color:var(--muted)}
+.ci-cls.on{border:2px solid var(--accent,#e63946);background:color-mix(in srgb,var(--accent,#e63946) 10%,var(--bg));padding:9px 11px}
+.ci-cls.on .ci-cls-t{color:var(--text)}
+.ci-cls.off-day{border-style:dashed}
+.ci-none{margin:4px 0;grid-column:1/-1}
+.sheet.wide{max-width:min(1100px,96vw)}
+.tt-cls.picked{border:2px solid var(--accent,#e63946)}
+.cds-ins{margin:-4px 0 10px}
+.std-row{align-items:center;gap:10px}
+.std-btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+@media (max-width:480px){.ci-day{grid-template-columns:1fr 1fr}.std-row{flex-wrap:wrap}}
