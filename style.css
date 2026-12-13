@@ -668,11 +668,11 @@ header.top>strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space
 .tt-nav .btn{min-width:44px}
 .tt-range{font-weight:700}
 .tt{display:grid;grid-template-columns:1fr;gap:10px}
-@media (min-width:900px){ .tt{grid-template-columns:repeat(7,minmax(0,1fr));align-items:start} .tt-day.tt-empty{opacity:.6} }
+@media (min-width:1100px){ .tt{grid-template-columns:repeat(7,minmax(0,1fr));align-items:start} .tt-day.tt-empty{opacity:.6} }
 .tt-day{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 12px}
 .tt-day.today{border-color:var(--ok)}
 .tt-day h3{margin:0 0 8px;font-size:15px}
-@media (max-width:899px){ .tt-day.tt-empty{padding:8px 12px} .tt-day.tt-empty h3{margin:0;display:inline} .tt-day.tt-empty .tt-none{display:inline;margin-left:8px} }
+@media (max-width:1099px){ .tt-day.tt-empty{padding:8px 12px} .tt-day.tt-empty h3{margin:0;display:inline} .tt-day.tt-empty .tt-none{display:inline;margin-left:8px} }
 .tt-none{margin:0;font-size:14px}
 .tt-cls{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;padding:10px;margin:0 0 6px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
 button.tt-cls{cursor:pointer}
@@ -1014,3 +1014,16 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .theme-pick label>input:checked+span{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--card))}
 @media (min-width:900px){ .tabs{justify-content:center} .tabs a{flex:0 1 140px} }
 .auth .logo{box-shadow:0 0 0 1px var(--line),var(--shadow);border-radius:16px}
+
+/* timetable: the week view gets room to breathe, and class cards stay compact */
+@media (min-width:1100px){
+  main:has(.tt){max-width:1240px}
+  .tt{gap:8px}
+  .tt-day{padding:10px 8px;min-width:0}
+  .tt-day h3{font-size:14px;line-height:1.25}
+  .tt-cls{padding:8px 9px;gap:3px;min-width:0}
+}
+.tt-cls{min-width:0}
+.tt-cls strong{font-size:15px;line-height:1.25;overflow-wrap:anywhere;hyphens:auto}
+.tt-time{white-space:nowrap;font-size:12.5px}
+.tt-cls .tag{font-size:11px;line-height:1.3;padding:2px 7px;border-radius:6px;white-space:nowrap}
