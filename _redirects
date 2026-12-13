@@ -1,0 +1,3 @@
+# Product page on the main domain (app stays on app.kyuconnect.com.au)
+https://www.kyuconnect.com.au/*  https://kyuconnect.com.au/:splat  301!
+https://kyuconnect.com.au/       /home.html                         200!
