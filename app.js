@@ -1229,18 +1229,75 @@ async function viewEmails() {
 }
 
 /* ---------- the More page: everything that isn't on the tab bar ---------- */
+// The More page's items, shared with the Settings search so each page can find the other's things.
+function moreItems() {
+  const owner = isOwner();
+  return [
+    owner && ["Money", "card", "#/payments", "Payments", "Invoices, who owes what, and payments in", "invoice invoices paid unpaid overdue owe owing money payments received"],
+    owner && ["Money", "invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go", "bill billing invoice invoices term fees charge"],
+    owner && ["Money", "bag", "#/shop", "Shop", "Uniforms, gear and grading fees", "shop store uniform gi gear gloves pads sell products"],
+    ["Club", "chat", "#/inbox", "Messages", "Parents' questions and the dojo chat", "messages message chat inbox parents reply"],
+    ["Club", "megaphone", "#/news", "Announcements", "News for parents on the members page", "announcements announce news post notice"],
+    ["Club", "clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones", "follow ups followups missing absent birthdays milestones retention"],
+    ["Club", "key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress", "parents parent access login invite emails members page"],
+    owner && ["Club", "mail", "#/emails", "Emails sent", "A record of invoices, reminders and messages emailed", "emails email sent log record reminders delivered bounced"],
+    owner && ["Club", "chart", "#/reports", "Reports", "Members, attendance and money over time", "reports report statistics stats attendance income revenue members growth"]
+  ].filter(Boolean).map(([grp, ic, href, t, sub, k]) => ({ grp, ic, href, t, sub, text: `${t} ${sub} ${k}`.toLowerCase() }));
+}
+// Settings sections for searching from the More page. Settings saves what it actually shows for this login; this is the fallback.
+const SET_INDEX = { school: ["Club details & statistics", "Your dojo's name and numbers at a glance"], grading: ["Grading", "When students are ready, stripes and the grading fee"],
+  certs: ["Certificates", "Your certificate design and who signs it"], locations: ["Locations", "More than one hall or dojo"], org: ["Organisation", "Linked clubs and shared announcements"],
+  social: ["Social media", "Your pages, for Post to socials"], fees: ["Fees and payments", "Usual fee, how members pay, and automatic invoices"], plans: ["Membership plans", "A price for each kind of membership"],
+  payonline: ["Online payments", "Parents pay by card or direct debit, and autopay"], subscription: ["Subscription", "Your plan and student limit"], members: ["Parents and dojo chat", "How parents sign in, and the dojo chat"],
+  online: ["Sign-up form and waiver", "Online sign-ups, free trial bookings and your waiver"], trials: ["Free trial follow-ups", "Automatic emails after someone tries a class"], checkin: ["Self check-in", "A tablet at the door, or a QR code poster"],
+  staff: ["Staff logins", "Give instructors their own login"], instructors: ["Instructors and pay", "Who teaches each class, and their rate"], look: ["Appearance", "Light or dark colours"],
+  notify: ["Notifications", "What shows under the bell, and which emails go out"], account: ["Your login", "Your name, email, password and two-step login"], data: ["Import, Xero and backups", "Bring members across, export for your accountant, download backups"],
+  support: ["Help and support", "Contact us, or read the privacy policy"] };
+const SET_KEYS = { school: "name club dojo statistics stats numbers students families ages", grading: "belts belt ranks rank kyu dan colours colors stripes kids adults grades grading fee syllabus ready",
+  fees: "fee fees payment pay bank payid cash card eftpos invoice invoices automatic billing", plans: "membership plans plan price prices classes allowed limit per week fortnight month term pass upgrade",
+  online: "signup sign-up sign up waiver trial booking form website embed link", members: "parents parent members page chat messages notifications login",
+  checkin: "self check-in checkin kiosk tablet qr poster", staff: "instructors instructor staff logins invite team roles", data: "import export xero backup backups csv gymdesk revolutionise spreadsheet accountant",
+  certs: "certificate certificates template design signature sign print download",
+  payonline: "online payments pay now card direct debit autopay automatic payments stripe connect", trials: "trial trials follow up followup emails convert conversion leads",
+  locations: "location locations hall halls venue address branch", instructors: "instructor instructors pay rate hours wages cover covers", subscription: "subscription kyuconnect plan billing stripe price limit upgrade",
+  account: "password email login name sign out signout logout delete account remove two-step 2fa authenticator", notify: "notifications notification bell alerts emails email messages",
+  social: "social media socials facebook instagram tiktok twitter x youtube post hashtags share", support: "help contact support privacy policy feedback setup guide", org: "organisation organization branches affiliated head club linked",
+  look: "appearance theme dark light colours colors mode" };
+const SET_ICONS = { school: "home", grading: "belt", certs: "trophy", locations: "pin", org: "building", social: "megaphone", fees: "card", plans: "clipboard", payonline: "invoice", subscription: "star", members: "users", online: "forms", trials: "leads", checkin: "tablet", staff: "userplus", instructors: "user", look: "moon", notify: "bell", account: "key", data: "upload", support: "help" };
+function settingsIndex() {
+  try { const c = JSON.parse(localStorage.getItem("kc-set-index") || "null"); if (c && c.sid === ctx.school.id && c.role === (ctx.role || "owner") && c.items?.length) return c.items; } catch { /* ignore */ }
+  const keys = isOwner() ? Object.keys(SET_INDEX) : ["members", "org", "notify", "look", "account", "support"];
+  return keys.map(k => ({ k, t: SET_INDEX[k][0], l: SET_INDEX[k][1], text: `${SET_INDEX[k].join(" ")} ${SET_KEYS[k] || ""}`.toLowerCase() }));
+}
+const searchHit = (text, q) => { const w = q.trim().toLowerCase().split(/\s+/).filter(Boolean); return !w.length || w.every(x => text.includes(x)); };
+const tRow = (ic, href, t, sub, extra = "") => `<a class="trow" href="${href}"${extra}><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${esc(t)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
+
 function viewMore() {
-  const v = document.getElementById("view"), owner = isOwner();
-  const row = (ic, href, t, sub, id) => `<a class="trow" href="${href}"${id ? ` id="${id}"` : ""}><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${t}</b>${sub ? `<small>${sub}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
-  const group = (title, rows) => rows.filter(Boolean).length ? `<h3 class="sec-h">${title}</h3><div class="card tlist">${rows.filter(Boolean).join("")}</div>` : "";
+  const v = document.getElementById("view"), items = moreItems();
+  const group = (title, rows) => rows.length ? `<h3 class="sec-h">${title}</h3><div class="card tlist">${rows.join("")}</div>` : "";
+  const byGrp = g => items.filter(i => i.grp === g).map(i => tRow(i.ic, i.href, i.t, i.sub));
   v.innerHTML = `<div class="page-h"><h1>More</h1></div>
-    ${owner ? group("Money", [row("card", "#/payments", "Payments", "Invoices, who owes what, and payments in"), row("invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go"), row("bag", "#/shop", "Shop", "Uniforms, gear and grading fees")]) : ""}
-    ${group("Club", [row("chat", "#/inbox", "Messages", "Parents' questions and the dojo chat"), row("megaphone", "#/news", "Announcements", "News for parents on the members page"),
-      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), row("key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress"), owner ? row("mail", "#/emails", "Emails sent", "A record of invoices, reminders and messages emailed") : "", owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
-    <div class="card tlist" style="margin-top:22px">${row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
+    <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="more-q" placeholder="Search, e.g. invoices, belts, password" aria-label="Search More and Settings" autocomplete="off"></div>
+    <div id="more-res" hidden></div>
+    <div id="more-main">
+    ${group("Money", byGrp("Money"))}
+    ${group("Club", byGrp("Club"))}
+    <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 34</p>`;
-  document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
+    <p class="note" style="text-align:center">${esc(APP)} · Build 36</p></div>`;
+  document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
+  const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
+  const run = () => {
+    const q = mq.value.trim();
+    main.hidden = !!q; res.hidden = !q;
+    if (!q) { res.innerHTML = ""; return; }
+    const m = items.filter(i => searchHit(i.text, q)), s = settingsIndex().filter(i => searchHit(i.text, q));
+    res.innerHTML = (m.length ? group("More", m.map(i => tRow(i.ic, i.href, i.t, i.sub))) : "")
+      + (s.length ? group("Settings", s.map(i => tRow(SET_ICONS[i.k] || "sliders", `#/settings/${i.k}`, i.t, i.l))) : "")
+      + (m.length || s.length ? "" : `<p class="muted set-none">Nothing matches that. Try another word, like "invoice", "belts" or "password".</p>`);
+  };
+  mq.oninput = run;
+  mq.onkeydown = e => { if (e.key === "Escape") { mq.value = ""; run(); } if (e.key === "Enter") { const r = res.querySelector(".trow"); if (r) location.hash = r.getAttribute("href"); } };
 }
 
 function shell(active) {
@@ -1314,7 +1371,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 34</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 36</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -6326,14 +6383,7 @@ async function viewSettings(id) {
   const want = id === "subscribed" ? "subscription" : id || null;
 
   // A fold-out group: icon, title and one line saying what's inside.
-  const KEYS = { school: "name club dojo statistics stats numbers students families ages", grading: "belts belt ranks rank kyu dan colours colors stripes kids adults grades grading fee syllabus ready",
-    fees: "fee fees payment pay bank payid cash card eftpos invoice invoices automatic billing", plans: "membership plans plan price prices classes allowed limit per week fortnight month term pass upgrade",
-    online: "signup sign-up sign up waiver trial booking form website embed link", members: "parents parent members page chat messages notifications login",
-    checkin: "self check-in checkin kiosk tablet qr poster", staff: "instructors instructor staff logins invite team roles", data: "import export xero backup backups csv gymdesk revolutionise spreadsheet accountant",
-    certs: "certificate certificates template design signature sign print download",
-    payonline: "online payments pay now card direct debit autopay automatic payments stripe connect", trials: "trial trials follow up followup emails convert conversion leads",
-    locations: "location locations hall halls venue address branch", instructors: "instructor instructors pay rate hours wages cover covers", subscription: "subscription kyuconnect plan billing stripe price limit upgrade",
-    account: "password email login name sign out signout logout delete account remove", notify: "notifications notification bell alerts emails email messages", social: "social media socials facebook instagram tiktok twitter x youtube post hashtags share", support: "help contact support privacy policy feedback setup guide" };
+  const KEYS = SET_KEYS;
   const grp = (k, icon, title, line, body, help = "") => `<details class="sgroup" id="set-${k}" data-sec="${k}" data-k="${KEYS[k] || ""}"${want === k ? " open" : ""}>
     <summary><span class="sg-ico" aria-hidden="true">${icon}</span><span class="sg-t"><b>${title}</b><small>${line}</small></span>
       <span class="sg-dirty" hidden>Not saved</span>${helpBtn(help)}<span class="sg-chev" aria-hidden="true"></span></summary>
@@ -6420,21 +6470,20 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 34</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 36</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
     if (i >= 0) groups[i] = groups[i].replace(/<\/div><\/details>$/, `<form id="f-push" class="sform">${pushBoxHtml(myN, STAFF_PUSH)}<div class="sform-foot"><button class="btn small" type="submit">Save</button></div></form></div></details>`); }
   // Settings is a short menu. Each section opens on its own page with only its own controls.
-  const SET_ICO = { school: "home", grading: "belt", certs: "trophy", locations: "pin", org: "building", social: "megaphone", fees: "card", plans: "clipboard", payonline: "invoice",
-    subscription: "star", members: "users", online: "forms", trials: "leads", checkin: "tablet", staff: "userplus", instructors: "user", look: "moon", notify: "bell", account: "key", data: "upload", support: "help" };
+  const SET_ICO = SET_ICONS;
   const SET_CATS = [["Your club", ["school", "grading", "certs", "locations", "org", "social"]], ["Money", ["fees", "plans", "payonline", "subscription"]],
     ["Members and sign-ups", ["members", "online", "trials", "checkin"]], ["Staff", ["staff", "instructors"]], ["You and the app", ["look", "notify", "account", "data", "support"]]];
   const solo = want && groups.some(g => g.includes(`id="set-${want}"`)) ? want : null;
   v.innerHTML = solo ? `<div class="page-h"><a class="back" href="#/settings">${ico("back")}Settings</a><h1 id="set-title"></h1><p class="muted page-sub" id="set-line"></p></div>
       <div class="sgroups solo">${groups.join("")}</div>`
     : `<div class="page-h"><h1>Settings</h1></div>
-      <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="set-q" placeholder="Search, e.g. belts, password, PayID" aria-label="Search settings" autocomplete="off"></div>
+      <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="set-q" placeholder="Search, e.g. belts, password, invoices" aria-label="Search Settings and More" autocomplete="off"></div>
       <div id="set-menu"></div>
       <p class="muted set-none" id="set-none" hidden>No settings match that. Try another word, or <a href="#" id="set-clear">show everything</a>.</p>
       <div class="sgroups" hidden>${groups.join("")}</div>`;
@@ -6453,13 +6502,18 @@ async function viewSettings(id) {
     const cats = [...SET_CATS, ["More", [...info.keys()].filter(k => !placed.has(k))]];
     document.getElementById("set-menu").innerHTML = cats.map(([title, keys]) => { const ks = keys.filter(k => info.has(k)); return ks.length ? `<section class="set-cat"><h3 class="sec-h">${title}</h3><div class="card tlist">${ks.map(k =>
       `<a class="trow" href="#/settings/${k}" data-k="${k}"><span class="trow-ic">${ico(SET_ICO[k] || "sliders")}</span><span class="trow-t"><b>${esc(info.get(k).t)}</b><small>${esc(info.get(k).l)}</small></span><span class="chev">${ico("chev")}</span></a>`).join("")}</div></section>` : ""; }).join("");
+    try { localStorage.setItem("kc-set-index", JSON.stringify({ sid: school.id, role: ctx.role || "owner", items: [...info].map(([k, x]) => ({ k, t: x.t, l: x.l, text: `${x.t} ${x.l} ${KEYS[k] || ""}`.toLowerCase() })) })); } catch { /* ignore */ }
+    const more = moreItems();
+    document.getElementById("set-menu").insertAdjacentHTML("beforeend", `<section class="set-cat set-more" hidden><h3 class="sec-h">On the More page</h3><div class="card tlist">${more.map((i, n) => tRow(i.ic, i.href, i.t, i.sub, ` data-m="${n}"`)).join("")}</div></section>`);
     const sq = document.getElementById("set-q");
     const runSearch = () => {
-      const words = sq.value.trim().toLowerCase().split(/\s+/).filter(Boolean); let shown = 0;
-      v.querySelectorAll("#set-menu .trow").forEach(r => { const hit = !words.length || words.every(w => info.get(r.dataset.k).text.includes(w)); r.hidden = !hit; if (hit) shown++; });
+      const q = sq.value.trim(), words = q.toLowerCase().split(/\s+/).filter(Boolean); let shown = 0;
+      v.querySelectorAll("#set-menu .trow[data-k]").forEach(r => { const hit = !words.length || words.every(w => info.get(r.dataset.k).text.includes(w)); r.hidden = !hit; if (hit) shown++; });
+      v.querySelectorAll("#set-menu .trow[data-m]").forEach(r => { const hit = !!q && searchHit(more[r.dataset.m].text, q); r.hidden = !hit; if (hit) shown++; });
       v.querySelectorAll(".set-cat").forEach(c => { c.hidden = !c.querySelector(".trow:not([hidden])"); });
       document.getElementById("set-none").hidden = shown > 0;
     };
+    runSearch();
     sq.oninput = runSearch;
     sq.onkeydown = e => { if (e.key === "Escape") { sq.value = ""; runSearch(); } if (e.key === "Enter") { const r = v.querySelector("#set-menu .trow:not([hidden])"); if (r) location.hash = r.getAttribute("href"); } };
     document.getElementById("set-clear").onclick = e => { e.preventDefault(); sq.value = ""; runSearch(); sq.focus(); };
