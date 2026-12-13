@@ -1036,7 +1036,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 24</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 25</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1334,7 +1334,7 @@ function bindRankEditor(form) {
       <div class="rk-cols"><label>Colour<input type="color" data-f="c1" value="${esc(r.c1)}"></label>
         <label>Second colour<span class="rk-two"><input type="checkbox" data-f="has2" ${r.c2 ? "checked" : ""} aria-label="Use a second colour"><input type="color" data-f="c2" value="${esc(r.c2 || "#ffffff")}" ${r.c2 ? "" : "disabled"} aria-label="Second colour"></span></label>
         <label>Two colours as<select data-f="p" ${r.c2 ? "" : "disabled"}>${opt("centre", "Stripe down the middle", r.p)}${opt("half", "Half and half", r.p)}</select></label></div>
-      <div class="rk-cols"><label>Stripes on this belt<select data-f="sn">${[0, 1, 2, 3, 4].map(k => opt(String(k), k ? String(k) : "None", String(r.sn))).join("")}</select></label>
+      <div class="rk-cols"><label>Stripes on this belt<select data-f="sn">${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => opt(String(k), k ? String(k) : "None", String(r.sn))).join("")}</select></label>
         <label>Stripe colour<select data-f="sm" ${r.sn ? "" : "disabled"}>${opt("next", "Same as the next belt", r.sm)}${opt("one", "One colour", r.sm)}</select></label>
         <label class="${r.sm === "one" && r.sn ? "" : "rk-hide"}">Colour<input type="color" data-f="sc" value="${esc(r.sc)}"></label></div>
       <div class="actions"><button type="button" class="btn ghost small" data-mv="-1" ${i ? "" : "disabled"}>Move up</button><button type="button" class="btn ghost small" data-mv="1" ${i < n - 1 ? "" : "disabled"}>Move down</button>
@@ -1401,7 +1401,7 @@ function bindRankEditor(form) {
       <p class="note">Only the parts you tick are changed.</p>
       <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_c1">Colour</label><input type="color" name="c1" value="#f08a24"></div>
       <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_c2">Second colour</label><select name="c2mode">${opt("none", "None")}${opt("centre", "Stripe down the middle")}${opt("half", "Half and half")}</select><input type="color" name="c2" value="#ffffff"></div>
-      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_sn">Stripes</label><select name="sn">${[0, 1, 2, 3, 4].map(k => opt(String(k), k ? String(k) : "None")).join("")}</select>
+      <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_sn">Stripes</label><select name="sn">${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => opt(String(k), k ? String(k) : "None")).join("")}</select>
         <select name="sm">${opt("next", "Same as the next belt")}${opt("one", "One colour")}</select><input type="color" name="sc" value="#111111"></div>
       <div class="bulk-opt"><label class="inline-check"><input type="checkbox" name="do_auto">Belt names match the colours</label></div>`, f => {
       const L = list();
@@ -1563,7 +1563,7 @@ const beltSwatch = (b, stripes = 0) => `<span class="belt-sw" style="--belt:${be
 //          c1, c2 (second colour or ""), p: "half" | "centre", sn: stripes on the belt, sm: "one" (one colour) | "next" (the next belt's colour), sc }
 const RANK_BLANK = { n: "", l: "", la: true, c1: "#f4f4f4", c2: "", p: "centre", sn: 0, sm: "one", sc: "#111111" };
 const normRank = x => ({ n: String(x?.n ?? "").trim().slice(0, 40), l: String(x?.l ?? "").trim().slice(0, 60), la: x?.la === undefined ? !x?.l : x.la !== false,
-  c1: x?.c1 || beltColour(x?.n), c2: x?.c2 || "", p: x?.p === "half" ? "half" : "centre", sn: Math.max(0, Math.min(4, Number(x?.sn) || 0)),
+  c1: x?.c1 || beltColour(x?.n), c2: x?.c2 || "", p: x?.p === "half" ? "half" : "centre", sn: Math.max(0, Math.min(10, Number(x?.sn) || 0)),
   sm: x?.sm === "next" ? "next" : "one", sc: x?.sc || "#111111" });
 // Stripes "the same as the next belt" take that belt's main colour.
 const resolveRanks = list => list.map((r, i) => r.sm === "next" ? { ...r, sc: (list[i + 1] || r).c1 } : r);
@@ -1622,11 +1622,13 @@ function beltSvg(rank, earned = 0, _unused, w = 46) {
   const body = !c2 ? `<rect width="${w}" height="${h}" fill="${esc(c1)}"/>`
     : rank.p === "centre" ? `<rect width="${w}" height="${h}" fill="${esc(c1)}"/><rect y="${h / 3}" width="${w}" height="${h / 3}" fill="${esc(c2)}"/>`
     : `<rect width="${w}" height="${h / 2}" fill="${esc(c1)}"/><rect y="${h / 2}" width="${w}" height="${h / 2}" fill="${esc(c2)}"/>`;
-  const bars = [];
+  const bars = [], sn = Math.min(rank.sn || 0, 10), en = Math.min(earned || 0, 10);
+  // Up to 10 stripes on the belt plus up to 10 earned: squeeze them closer together when there are a lot.
+  const step = Math.min(4.5, (w - 8) / Math.max(1, sn + en)), bw = Math.min(2.6, step * 0.62);
   let x = w - 5;
-  for (let i = 0; i < (rank.sn || 0); i++, x -= 4.5) bars.push(`<rect x="${x}" width="2.6" height="${h}" fill="${esc(rank.sc)}"/>`);
+  for (let i = 0; i < sn; i++, x -= step) bars.push(`<rect x="${x.toFixed(2)}" width="${bw.toFixed(2)}" height="${h}" fill="${esc(rank.sc)}"/>`);
   const t = earnedColour(rank);
-  for (let i = 0; i < Math.min(earned || 0, 6); i++, x -= 4.5) bars.push(`<rect x="${x}" width="2.6" height="${h}" fill="${t}"/>`);
+  for (let i = 0; i < en; i++, x -= step) bars.push(`<rect x="${x.toFixed(2)}" width="${bw.toFixed(2)}" height="${h}" fill="${t}"/>`);
   return `<svg class="belt-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><g>${body}${bars.join("")}</g><rect x=".5" y=".5" width="${w - 1}" height="${h - 1}" rx="2" fill="none" stroke="rgba(127,127,127,.55)"/></svg>`;
 }
 const beltOf = (s, sc = ctx?.school) => beltSvg(rankOf(s?.belt, s, sc), s?.stripes || 0);
@@ -4650,10 +4652,11 @@ function drawCert(cv, lay, tplImg, c, sign) {
     g.save(); g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, h * 0.15) : g.rect(x, y, w, h); g.clip();
     g.fillStyle = r.c1; g.fillRect(x, y, w, h);
     if (r.c2) { g.fillStyle = r.c2; r.p === "centre" ? g.fillRect(x, y + h / 3, w, h / 3) : g.fillRect(x, y + h / 2, w, h / 2); }
-    let bx = x + w - w * 0.08; const bw = w * 0.03;
-    for (let i = 0; i < (r.sn || 0); i++, bx -= bw * 1.9) { g.fillStyle = r.sc; g.fillRect(bx, y, bw, h); }
+    const sn = Math.min(r.sn || 0, 10), en = Math.min(c.stripes || 0, 10), gap = Math.min(w * 0.057, w * 0.84 / Math.max(1, sn + en)), bw = Math.min(w * 0.03, gap * 0.55);
+    let bx = x + w - w * 0.08;
+    for (let i = 0; i < sn; i++, bx -= gap) { g.fillStyle = r.sc; g.fillRect(bx, y, bw, h); }
     const t = earnedColour(r);
-    for (let i = 0; i < Math.min(c.stripes || 0, 6); i++, bx -= bw * 1.9) { g.fillStyle = t; g.fillRect(bx, y, bw, h); }
+    for (let i = 0; i < en; i++, bx -= gap) { g.fillStyle = t; g.fillRect(bx, y, bw, h); }
     g.restore(); g.strokeStyle = "rgba(0,0,0,.35)"; g.lineWidth = Math.max(2, w * 0.006); g.strokeRect(x, y, w, h);
   };
   const signDraw = (cx, y, px) => {
@@ -6103,7 +6106,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 24</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 25</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -6694,7 +6697,9 @@ function bindPayOnline2(main, refresh) {
 function timetableHtml(classes, weekStart, { editable = false, cancels = [], counts = [], mine = [], kids = [], locs = [], bookable = false } = {}) {
   const today = todayIso(), L = new Map(locs.map(l => [l.id, l.name]));
   const cnt = (c, d) => counts.find(x => x.class_id === c.id && x.class_date === d) || { booked: 0, waitlist: 0 };
-  return `<div class="tt">${[0, 1, 2, 3, 4, 5, 6].map(i => {
+  // Compact by default: time, name and anything you must act on. The rest is behind "View details".
+  let all = false; try { all = localStorage.getItem("kc-tt-all") === "1"; } catch { /* fine */ }
+  return `<div class="tt-wrap ${all ? "tt-all" : ""}"><div class="tt-bar"><button type="button" class="linkbtn" data-tt-all aria-pressed="${all}">${all ? "Hide details" : "Show all details"}</button></div><div class="tt">${[0, 1, 2, 3, 4, 5, 6].map(i => {
     const d = addDays(weekStart, i), list = classes.filter(c => runsOn(c, d)).sort((a, b) => a.start_time.localeCompare(b.start_time));
     return `<section class="tt-day ${d === today ? "today" : ""} ${list.length ? "" : "tt-empty"}"><h3>${esc(shortDay(d))}${d === today ? ' <span class="tag ok">Today</span>' : ""}</h3>
       ${list.map(c => {
@@ -6709,13 +6714,22 @@ function timetableHtml(classes, weekStart, { editable = false, cancels = [], cou
         return `<${tag} class="tt-cls ${classKind(c) !== "weekly" ? "special" : ""} ${x ? "cancelled" : ""}">
           <span class="tt-time">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}</span><strong>${esc(c.name)}</strong>
           ${x ? `<span class="tag warn">Cancelled</span>${x.reason ? `<span class="tt-sub">${esc(x.reason)}</span>` : ""}` : ""}
-          ${c.audience ? `<span class="tt-sub">${esc(c.audience)}</span>` : ""}${c.instructor ? `<span class="tt-sub">${esc(c.instructor)}</span>` : ""}
-          ${c.location_text ? `<span class="tt-sub">📍 ${esc(c.location_text)}</span>` : L.size > 1 && c.location_id ? `<span class="tt-sub">📍 ${esc(L.get(c.location_id) || "")}</span>` : ""}
-          ${!x && (c.booking || spots) ? `<span class="tt-sub">${c.booking ? "📌 " : "👥 "}${spots || "Booking needed"}</span>` : ""}
+          ${(() => { const more = (c.audience ? `<span class="tt-sub">${esc(c.audience)}</span>` : "") + (c.instructor ? `<span class="tt-sub">👤 ${esc(c.instructor)}</span>` : "")
+            + (c.location_text ? `<span class="tt-sub">📍 ${esc(c.location_text)}</span>` : L.size > 1 && c.location_id ? `<span class="tt-sub">📍 ${esc(L.get(c.location_id) || "")}</span>` : "")
+            + (!x && (c.booking || spots) ? `<span class="tt-sub">${c.booking ? "📌 " : "👥 "}${spots || "Booking needed"}</span>` : "")
+            + (c.notes ? `<span class="tt-sub tt-note">${esc(c.notes)}</span>` : "");
+            return more ? `<span class="tt-more">${more}</span>${editable ? "" : `<button type="button" class="linkbtn tt-dbtn" data-tt-one aria-expanded="false">View details</button>`}` : ""; })()}
           ${classKind(c) === "once" ? `<span class="tag new">One-off</span>` : classKind(c) === "times" ? `<span class="tag new">Week ${Math.round((new Date(d) - new Date(c.starts_on)) / 604800000) + 1} of ${c.repeats}</span>` : classKind(c) === "range" ? `<span class="tag new">Until ${esc(shortDay(c.ends_on))}</span>` : ""}
-          ${c.notes ? `<span class="tt-sub tt-note">${esc(c.notes)}</span>` : ""}${book}</${editable ? "button" : "div"}>`; }).join("") || `<p class="muted tt-none">No classes</p>`}</section>`; }).join("")}</div>`;
+          ${book}</${editable ? "button" : "div"}>`; }).join("") || `<p class="muted tt-none">No classes</p>`}</section>`; }).join("")}</div></div>`;
 }
 
+document.addEventListener("click", e => {
+  const all = e.target.closest("[data-tt-all]");
+  if (all) { const w = all.closest(".tt-wrap"), on = !w.classList.contains("tt-all"); w.classList.toggle("tt-all", on);
+    all.textContent = on ? "Hide details" : "Show all details"; all.setAttribute("aria-pressed", on); try { localStorage.setItem("kc-tt-all", on ? "1" : "0"); } catch { /* fine */ } return; }
+  const one = e.target.closest("[data-tt-one]");
+  if (one) { const c = one.closest(".tt-cls"), on = !c.classList.contains("open"); c.classList.toggle("open", on); one.textContent = on ? "Hide details" : "View details"; one.setAttribute("aria-expanded", on); }
+});
 // Members page › Classes, as a list: each class, when it runs, and booking for the next one.
 function classListHtml(classes, { cancels = [], counts = [], mine = [], kids = [], locs = [], bookable = false } = {}) {
   const today = todayIso(), L = new Map(locs.map(l => [l.id, l.name]));

@@ -844,3 +844,11 @@ button.badge:hover{border-color:var(--accent)}
 .hdr-help{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;border:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:700}
 /* On phones the search box gets its own row, so it isn't squeezed by the buttons next to it */
 @media (max-width:600px){.bar{flex-wrap:wrap}.bar>input[type=search]{flex:1 1 100%}}
+
+/* Build 25: compact timetable, details on request */
+.tt-bar{display:flex;justify-content:flex-end;margin:-4px 0 6px}
+.tt-more{display:none;flex-direction:column;gap:2px}
+.tt-all .tt-more,.tt-cls.open .tt-more{display:flex}
+.tt-all .tt-dbtn{display:none}
+.tt-dbtn{font-size:13px;margin-top:2px;align-self:flex-start}
+.tt-cls[data-cls] .tt-more{pointer-events:none}
