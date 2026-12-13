@@ -961,11 +961,11 @@ async function route() {
     // Instructors don't see money.
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
-      forms: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home",
+      forms: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more",
       grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
-    ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
+    ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, "parent-access": viewParentAccess, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
@@ -1049,6 +1049,56 @@ const ICONS = {
 };
 const ico = n => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ""}</svg>`;
 
+
+/* ---------- a plain-words guide to giving parents access, with live counts ---------- */
+async function viewParentAccess() {
+  const v = loading(), url = appUrl();
+  const [studs, gs] = await Promise.all([
+    fetchAll(() => sb.from("students").select("id,family_id").eq("active", true).order("id")).catch(() => []),
+    q(sb.from("guardians").select("family_id,student_id")).catch(() => [])]);
+  const famOk = new Set(gs.filter(g => g.family_id).map(g => g.family_id)), stuOk = new Set(gs.filter(g => g.student_id).map(g => g.student_id));
+  const linked = studs.filter(x => (x.family_id && famOk.has(x.family_id)) || stuOk.has(x.id)).length, total = studs.length;
+  const step = (n, t, body) => `<li class="pa-step"><span class="pa-n">${n}</span><div><b>${t}</b>${body}</div></li>`;
+  v.innerHTML = `<div class="page-h"><a class="back" href="#/more">${ico("back")}More</a><h1>Give parents access</h1></div>
+    <p class="muted page-sub">Parents get their own members page: belt progress, attendance, the timetable, invoices and messages to you. They sign in with a code sent to their email. There's no password to forget.</p>
+    ${total ? `<section class="card pa-status${linked < total ? " todo" : ""}"><span class="trow-ic${linked >= total ? " ok" : ""}">${ico(linked >= total ? "check" : "users")}</span>
+      <span><b>${linked} of ${total} active students</b> have a parent who can sign in.${linked < total ? ` <a href="#/students">Give the rest access</a>` : " Everyone's set up."}</span></section>` : ""}
+
+    <h3 class="sec-h">Fastest: many families at once</h3>
+    <ol class="card pa-steps">
+      ${step(1, "Open People", `<p>Tap <b>People</b> at the bottom of the screen.</p>`)}
+      ${step(2, "Tap Select", `<p>It's next to the search box. Tick the students whose parents should get access, or tap <b>Select all</b>.</p>`)}
+      ${step(3, "Tap 👪 Give parent access", `<p>In the bar at the bottom. It uses the parent email already on each family or student, and shows you who has no email yet.</p>`)}
+      ${step(4, "Tick “Email them the sign-in steps”", `<p>Then tap the button. Each parent gets an email explaining how to sign in.</p>`)}
+    </ol>
+    <a class="btn" href="#/students">${ico("users")}Go to People</a>
+
+    <h3 class="sec-h">One student or family</h3>
+    <ol class="card pa-steps">
+      ${step(1, "Open the student or family", `<p>Tap the student in <b>People</b>, or open their family under <b>People › Families</b>.</p>`)}
+      ${step(2, "Find Parent access near the top", `<p>Type the parent's email and tap <b>Give access</b>. To add both parents, separate the emails with a comma. A family shares one members page.</p>`)}
+      ${step(3, "Tap Send login steps", `<p>It opens an email to the parent with the steps below, ready to send.</p>`)}
+    </ol>
+    <a class="btn ghost" href="#/families">Open Families</a>
+
+    <h3 class="sec-h">What the parent does</h3>
+    <ol class="card pa-steps">
+      ${step(1, "Open the app", `<p>Go to <b>${esc(url)}</b>${cfg.ANDROID_APP_URL ? `, or install the ${esc(APP)} app from Google Play` : ""}.</p>`)}
+      ${step(2, "Tap Parents", `<p>Then enter the email address you added for them.</p>`)}
+      ${step(3, "Enter the code", `<p>We email them a 6-digit code. They type it in and they're in.</p>`)}
+    </ol>
+    <div class="actions"><button type="button" class="btn ghost" data-copy="${esc(url)}">Copy the sign-in link</button><a class="btn ghost" href="#/members">${ico("eye")}See what parents see</a></div>
+
+    <h3 class="sec-h">If something goes wrong</h3>
+    <div class="card pa-faq">
+      <p><b>“That email isn't set up”:</b> the email they typed doesn't match the one you added. Check the spelling on the family's page.</p>
+      <p><b>The code didn't arrive:</b> ask them to check junk, spam or Promotions, and wait a minute before asking for another.</p>
+      <p><b>They see the wrong children:</b> check which family the students are in. Parents see every child in their family.</p>
+      <p><b>Take access away:</b> open the student or family, then tap <b>Remove</b> next to that email under Parent access.</p>
+    </div>`;
+  v.onclick = e => { const c = e.target.closest("[data-copy]"); if (c) copy(c.dataset.copy); };
+}
+
 /* ---------- the More page: everything that isn't on the tab bar ---------- */
 function viewMore() {
   const v = document.getElementById("view"), owner = isOwner();
@@ -1057,10 +1107,10 @@ function viewMore() {
   v.innerHTML = `<div class="page-h"><h1>More</h1></div>
     ${owner ? group("Money", [row("card", "#/payments", "Payments", "Invoices, who owes what, and payments in"), row("invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go"), row("bag", "#/shop", "Shop", "Uniforms, gear and grading fees")]) : ""}
     ${group("Club", [row("chat", "#/inbox", "Messages", "Parents' questions and the dojo chat"), row("megaphone", "#/news", "Announcements", "News for parents on the members page"),
-      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
+      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), row("key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
     <div class="card tlist" style="margin-top:22px">${row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 29</p>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 30</p>`;
   document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
 }
 
@@ -1135,7 +1185,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 29</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 30</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1248,6 +1298,7 @@ const GUIDE = [
     ["💬", "Messages", "#/inbox", "Messages from parents, and your dojo group chat, in one place.", ["Tap a conversation to read and reply.", "Parents message you from their parent page."]] ] },
   { sec: "People", items: [
     ["👥", "Students", "#/students", "Everyone in your club: contact details, belt, attendance, payments and notes.", ["Tap + Add student, or import them all at once (Settings › Import).", "Tap Select to pick several people, then message, bill, archive or put them on hold together.", "Use the filters (Not seen, On hold, Overdue) to find people quickly."]],
+    ["🔑", "Give parents access", "#/parent-access", "Let parents sign in to see their child's belt, attendance, invoices and messages. Do many families at once, or one at a time.", ["People › Select › tick students › Give parent access.", "Or open a family and add the parent's email under Parent access."]],
     ["👪", "Families", "#/families", "Brothers and sisters grouped together, so the family gets one invoice and one parent login.", ["Open a student and choose their family, or create a new one."]],
     ["🙋", "Trials and enquiries", "#/leads", "People who've booked a free trial or asked about classes.", ["When they join, tap Make them a student so you don't retype anything."]],
     ["📝", "Forms and waivers", "#/forms", "Sign-up forms, waivers and surveys that parents fill in online.", ["Send a form to a student's parent, or share your sign-up link on your website."]] ] },
@@ -2172,7 +2223,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
 function parentAccessBox() {
   return `<h3>Parent access</h3><div class="card" id="pa"><p class="muted">Loading…</p></div>`;
 }
-async function bindParentAccess({ familyId = null, studentId = null, defaultEmail = "", names = [] }) {
+async function bindParentAccess({ familyId = null, studentId = null, defaultEmail = "", names = [], famName = "" }) {
   const box = document.getElementById("pa"); if (!box) return;
   const col = familyId ? "family_id" : "student_id", val = familyId || studentId;
   const rows = await q(sb.from("guardians").select("*").eq(col, val).order("created_at"));
@@ -2185,23 +2236,30 @@ async function bindParentAccess({ familyId = null, studentId = null, defaultEmai
     "3. We'll email you a code to sign in. No password needed.", "",
     "Thanks,", ctx.school.name].join("\r\n"));
   const suggest = defaultEmail && !rows.some(r => r.email === defaultEmail.toLowerCase()) ? defaultEmail : "";
-  box.innerHTML = `<p class="note" style="margin-top:0">Parents added here can sign in to the members page to see ${esc(who)}'s progress, attendance and invoices, and update contact details. They can't see anyone else or your notes.</p>
+  box.innerHTML = `<p class="note" style="margin-top:0">Parents added here can sign in to the members page to see ${esc(who)}'s progress, attendance and invoices, and update contact details. They can't see anyone else or your notes.${famName ? ` Shared with everyone in the <b>${esc(famName)}</b>${/family$/i.test(famName) ? "" : " family"}.` : ""}</p>
     ${rows.map(r => `<div class="hist"><span>${esc(r.email || showPhone(r.phone))}<span class="sub muted">${r.email ? (r.last_seen ? "Last visit " + fmtDate(r.last_seen) : "Not signed in yet") : "⚠️ Mobile sign-in has been switched off. Add this parent's email instead."}</span></span>
       <span>${r.email ? `<a class="btn ghost small" href="${esc(instructions(r.email))}">Send login steps</a>` : ""}<button type="button" class="btn ghost small" data-rmg="${r.id}">Remove</button></span></div>`).join("") || ""}
-    <form id="pa-add" class="bar" style="margin-top:12px"><input type="email" name="who" required placeholder="Parent's email" aria-label="Parent's email address" autocapitalize="off" value="${esc(suggest)}" style="margin-top:0"><button class="btn small" type="submit">Give access</button></form>`;
+    <form id="pa-add" class="bar" style="margin-top:12px"><input type="text" inputmode="email" name="who" required placeholder="Parent emails, e.g. mum@email.com, dad@email.com" aria-label="Parent email addresses (add more than one with commas)" autocapitalize="off" autocomplete="off" value="${esc(suggest)}" style="margin-top:0"><button class="btn small" type="submit">Give access</button></form>
+    <p class="note" style="margin:6px 0 0">Add as many parents or carers as you like: separate emails with commas. <a href="#/parent-access">How parent access works</a></p>`;
   box.querySelector("#pa-add").onsubmit = guard(async e => {
     e.preventDefault();
-    const raw = e.target.who.value.trim().toLowerCase();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(raw)) { toast("Enter the parent's email address. They sign in with a code sent to it.", true); return; }
-    const { error } = await sb.from("guardians").insert({ email: raw, phone: null, family_id: familyId, student_id: familyId ? null : studentId });
-    if (error) { toast(/duplicate/i.test(error.message) ? "That parent already has access" : error.message, true); return; }
-    toast("Access added. Now tap Send login steps."); bindParentAccess({ familyId, studentId, defaultEmail, names });
+    const list = [...new Set(e.target.who.value.toLowerCase().split(/[\s,;]+/).map(x => x.trim()).filter(Boolean))];
+    const bad = list.filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+    if (!list.length || bad.length) { toast(bad.length ? `Check ${bad.join(", ")}: that doesn't look like an email address.` : "Enter the parent's email address. They sign in with a code sent to it.", true); return; }
+    let added = 0, had = 0;
+    for (const raw of list) {
+      if (rows.some(r => r.email === raw)) { had++; continue; }
+      const { error } = await sb.from("guardians").insert({ email: raw, phone: null, family_id: familyId, student_id: familyId ? null : studentId });
+      if (error) { if (/duplicate/i.test(error.message)) had++; else { toast(error.message, true); return; } } else added++;
+    }
+    toast(added ? `${added === 1 ? "Access added" : added + " parents added"}. Now tap Send login steps.${had ? ` (${had} already had access)` : ""}` : "They already have access");
+    bindParentAccess({ familyId, studentId, defaultEmail, names, famName });
   });
   box.onclick = guard(async e => {
     const b = e.target.closest("[data-rmg]"); if (!b) return;
     if (!confirm("Remove this parent's access? They won't be able to see the members page any more.")) return;
     await q(sb.from("guardians").delete().eq("id", b.dataset.rmg));
-    toast("Access removed"); bindParentAccess({ familyId, studentId, defaultEmail, names });
+    toast("Access removed"); bindParentAccess({ familyId, studentId, defaultEmail, names, famName });
   });
 }
 
@@ -3482,6 +3540,7 @@ async function viewStudent(id, leadId) {
       <button class="btn small" id="reviewed" style="margin-top:10px">Mark as checked</button></div>` : ""}
     ${!isNew && s.active && awayDays > LAPSED_DAYS ? `<div class="card notice"><p><strong>Not seen for ${awayDays} days.</strong>${s.last_contacted ? ` Messaged ${fmtDate(s.last_contacted)}.` : ""}</p>
       <div class="actions" id="nudge">${nudgeButtons(s)}</div></div>` : ""}
+    ${isNew ? "" : parentAccessBox()}
     <form id="sf" class="card">
       <p class="flabel sf-h">Details</p>
       <div class="grid2"><label>First name<input name="first_name" required value="${esc(s.first_name)}"></label>
@@ -3532,7 +3591,6 @@ async function viewStudent(id, leadId) {
       ${invs.slice(0, 20).map(i => `<a class="hist" href="#/invoice/${i.id}" style="text-decoration:none"><span>${esc(i.description)} ${statusTag(i)}</span><span>${money(i.amount)}</span></a>`).join("") || `<p class="muted">No invoices yet.</p>`}
       <div class="actions" style="margin-top:12px"><a class="btn small" href="#/invoice/new/${fam ? "f_" + fam.id : "s_" + s.id}">New invoice</a>${plans.length ? `<button type="button" class="btn ghost small" id="plan-up">Upgrade or change plan</button>` : ""}</div></div>
     ${fam ? "" : autopayCard({ kind: "s", id: s.id, autopay: s.autopay, email: s.email, first_name: s.first_name, plan_id: s.plan_id }, plans)}` : ""}
-    ${fam ? `<h3>Parent access</h3><div class="card"><p class="note" style="margin:0">Parents get access through the <a href="#/family/${fam.id}">${esc(fam.name)}</a> page.</p></div>` : parentAccessBox()}
     ${head("h3", "Documents", "docs", "")}
     <div class="card">${docs.map(f => fileRow(f, `<span class="file-actions"><button type="button" class="btn ghost small" data-deldoc="${f.id}">Delete</button></span>`)).join("") || `<p class="muted" style="margin-top:0">No documents yet.</p>`}
       <form id="doc-f" class="bar" style="margin-top:12px"><input type="file" name="file" required accept="${FILE_ACCEPT}" aria-label="Choose a document" style="margin-top:0"><button class="btn small" type="submit">Upload</button></form>
@@ -3585,7 +3643,7 @@ async function viewStudent(id, leadId) {
   bindProfileCard(s, prof); bindAllowanceCard(s);
   const pu = document.getElementById("plan-up"); if (pu) pu.onclick = guard(() => planChangeSheet(s, plans));
   bindAutopay({ kind: "s", id: s.id, email: s.email, first_name: s.first_name }, plans);
-  if (!fam) bindParentAccess({ studentId: s.id, defaultEmail: s.email || "", names: [s.first_name] });
+  bindParentAccess(fam ? { familyId: fam.id, defaultEmail: fam.payer_email || "", names: [s.first_name], famName: fam.name } : { studentId: s.id, defaultEmail: s.email || "", names: [s.first_name] });
   v.querySelectorAll("[data-ungrade]").forEach(b => b.onclick = guard(() => undoGrading(grades.find(g => g.id === b.dataset.ungrade), grades, s)));
   document.getElementById("send-form").onclick = guard(() => sendFormSheet([id]));
   const more = document.getElementById("att-show");
@@ -6166,7 +6224,7 @@ async function viewSettings(id) {
       ${sub("f-waiver", "Waiver", `<label>Shown on the online sign-up form. Have it checked for your situation; this isn't legal advice.<textarea name="waiver_text" rows="8" required>${esc(school.waiver_text)}</textarea></label>`)}`)]
     : [];
   const members = `<p class="note" style="margin-top:0">Parents sign in at <b>${esc(appUrl())}</b> (tap <b>Parents</b>) with a code sent to their email. Give a parent access from their family's page (People › Families), or from a student's page if they're not in a family.</p>
-      <div class="actions" style="margin-bottom:8px"><button type="button" class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div>
+      <div class="actions" style="margin-bottom:8px"><a class="btn small" href="#/parent-access">How to give parents access</a><button type="button" class="btn ghost small" data-copy="${esc(appUrl())}">Copy sign-in link</button><a class="btn ghost small" href="#/members">Preview as a parent</a></div>
       ${owner ? sub("chat-f", "Dojo chat", `<div class="checks"><label><input type="radio" name="chat_mode" value="off" ${(school.chat_mode || "off") === "off" ? "checked" : ""}>Off (parents can still message the ${clubWord()} privately)</label>
         <label><input type="radio" name="chat_mode" value="staff" ${school.chat_mode === "staff" ? "checked" : ""}>Only staff can post (a noticeboard parents can read)</label>
         <label><input type="radio" name="chat_mode" value="everyone" ${school.chat_mode === "everyone" ? "checked" : ""}>Everyone can chat (you can remove messages)</label></div>`, "messages") : ""}`;
@@ -6216,7 +6274,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 29</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 30</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
