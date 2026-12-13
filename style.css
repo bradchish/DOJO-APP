@@ -1090,3 +1090,6 @@ header.top::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height
 .mfa-qr{display:grid;place-items:center;margin:8px 0}
 .mfa-qr img{background:#fff;padding:10px;border-radius:12px;border:1px solid var(--line)}
 .mfa-key{font-size:14px;letter-spacing:.04em;word-break:break-all;background:var(--soft);padding:2px 6px;border-radius:6px}
+.thread-card .th-ic{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent);font-size:0}
+.thread-card.direct{border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
+.thread-card[aria-disabled]{cursor:default}

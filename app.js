@@ -1191,7 +1191,7 @@ function viewMore() {
       row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), row("key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
     <div class="card tlist" style="margin-top:22px">${row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 32</p>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 33</p>`;
   document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
 }
 
@@ -1266,7 +1266,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 32</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 33</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -2142,20 +2142,32 @@ async function pLibrary(main, data, { refresh, kids }) {
 }
 
 async function pMessages(main, data, { refresh, base, extra, prof, isStaff }) {
-  if (isStaff) { main.innerHTML = `<div class="empty"><h2>Messages</h2><p>Parents message you here. You reply from Home › Messages.</p></div>`; return; }
-  const threads = await q(sb.rpc("guardian_threads"));
+  const card = (t, href) => `<a class="card thread-card ${t.unread ? "unread" : ""}${t.kind === "direct" ? " direct" : ""}" ${href ? `href="${href}"` : `aria-disabled="true"`}>
+      <span class="th-ic" aria-hidden="true">${ico(t.kind === "group" ? "users" : "chat")}</span><span class="th-main"><strong>${t.kind === "group" ? `${esc(clubWord().charAt(0).toUpperCase() + clubWord().slice(1))} chat` : "Message " + esc(t.school)}</strong>
+      <span class="sub">${t.last_body ? esc(t.last_body) : t.kind === "group" ? `Group chat with everyone at the ${clubWord()}` : `Private: ask a question, let us know about an absence. Only the ${clubWord()} sees it.`}</span></span>
+      ${t.unread ? `<span class="pill">${t.unread}</span>` : t.last_at ? `<span class="muted small">${timeAgo(t.last_at)}</span>` : `<span class="chev">${ico("chev")}</span>`}</a>`;
+  if (isStaff) {
+    // staff previewing the members page: show exactly what a parent sees
+    const sc = ctx.school, mode = sc.chat_mode || "off";
+    main.innerHTML = `<h1 class="ptitle">Messages</h1><p class="note" style="margin-top:-6px">Preview: parents tap these. Private messages arrive in <a href="#/inbox">More › Messages</a>, where you reply.</p>
+      ${card({ kind: "direct", school: sc.name })}
+      ${mode !== "off" ? card({ kind: "group", school: sc.name }) : ""}`;
+    return;
+  }
+  let threads = await q(sb.rpc("guardian_threads"));
+  // every club a parent belongs to always offers a private message, listed first
+  const schools = [...new Map(threads.map(t => [t.school_id, t.school])).entries()];
+  schools.forEach(([id, name]) => { if (!threads.some(t => t.school_id === id && t.kind === "direct")) threads.push({ school_id: id, school: name, kind: "direct", can_post: true }); });
+  threads = threads.sort((x, y) => (x.kind === "direct" ? 0 : 1) - (y.kind === "direct" ? 0 : 1) || String(x.school).localeCompare(String(y.school)));
   const open = extra ? threads.find(t => `${t.kind}.${t.school_id}` === extra) : null;
   if (!open) {
-    main.innerHTML = `<h1 class="ptitle">Messages</h1>${threads.map(t => `<a class="card thread-card ${t.unread ? "unread" : ""}" href="${base}messages/${t.kind}.${t.school_id}">
-        <span class="th-ic" aria-hidden="true">${t.kind === "group" ? "👥" : "🥋"}</span><span class="th-main"><strong>${t.kind === "group" ? "Dojo chat" : "Message " + esc(t.school)}</strong>
-        <span class="sub">${t.last_body ? esc(t.last_body) : t.kind === "group" ? "Chat with the dojo community" : "Ask a question. The dojo replies here."}</span></span>
-        ${t.unread ? `<span class="pill">${t.unread}</span>` : t.last_at ? `<span class="muted small">${timeAgo(t.last_at)}</span>` : ""}</a>`).join("")
+    main.innerHTML = `<h1 class="ptitle">Messages</h1>${threads.map(t => card(t, `${base}messages/${t.kind}.${t.school_id}`)).join("")
       || `<p class="muted">No conversations yet.</p>`}`;
     return;
   }
   const needName = !prof.display_name;
   main.innerHTML = `<a class="link" href="${base}messages" style="margin-top:0">‹ Messages</a>
-    <h1 class="ptitle">${open.kind === "group" ? "Dojo chat" : esc(open.school)}</h1>
+    <h1 class="ptitle">${open.kind === "group" ? `${esc(clubWord().charAt(0).toUpperCase() + clubWord().slice(1))} chat` : "Message " + esc(open.school)}</h1>
     ${open.kind === "group" ? `<p class="note" style="margin-top:-6px">Everyone at the ${clubWord()} can read this. Please keep it friendly; the ${clubWord()} can remove messages.</p>` : `<p class="note" style="margin-top:-6px">Private between you and the ${clubWord()}.</p>`}
     <div class="chat" id="chat" aria-live="polite"></div>
     ${open.can_post ? `<form id="send" class="chat-send">${needName ? `<input name="name" required maxlength="60" placeholder="Your first name (shown with your messages)" aria-label="Your name">` : ""}
@@ -6356,7 +6368,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 32</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 33</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
