@@ -888,7 +888,7 @@ function init() {
   route();
 }
 
-let recovering = false;
+let recovering = false, mfaPassed = null;
 async function route() {
   if (recovering) return viewNewPassword();
   try {
@@ -913,6 +913,11 @@ async function route() {
     const { data: { session } } = await sb.auth.getSession();
     uid = session?.user?.id || null;
     if (!session) return viewAuth(page === "here" ? "parent" : undefined);
+    if (mfaPassed !== uid) {
+      const a = await sb.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({ data: null }));
+      if (a.data && a.data.nextLevel === "aal2" && a.data.currentLevel !== "aal2") return viewMfaCode();
+      mfaPassed = uid;
+    }
     if (!ctx || ctx.uid !== uid) {
       const staffQ = () => sb.from("staff").select("school_id, role, schools(*)").eq("user_id", uid).maybeSingle();
       let { data, error } = await staffQ();
@@ -1004,6 +1009,82 @@ function watchForUpdates() {
   checkForUpdate();
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
   setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, 15 * 60 * 1000);
+}
+
+
+/* ---------- two-step login (authenticator app) ---------- */
+function viewMfaCode(msg = "") {
+  root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>Two-step login</h1>
+    <p class="muted">Open your authenticator app (Google Authenticator, Microsoft Authenticator, 1Password…) and enter the 6-digit code for <b>${esc(APP)}</b>.</p>
+    <form id="mfa-f"><label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required placeholder="123 456" autofocus></label>
+      <div class="actions"><button class="btn" type="submit">Continue</button><button type="button" class="btn ghost" id="mfa-out">Sign out</button></div></form>
+    <p id="msg" class="form-msg" role="alert">${esc(msg)}</p>
+    <p class="note" style="margin-top:18px">Lost your phone or changed apps? Email <a href="mailto:${esc(SUPPORT)}">${esc(SUPPORT)}</a> from your account's email address and we'll reset it after checking it's you.</p></div>`;
+  document.getElementById("mfa-out").onclick = () => signOutNow();
+  const f = document.getElementById("mfa-f");
+  f.onsubmit = guard(async e => {
+    e.preventDefault();
+    const code = f.code.value.replace(/\D/g, "");
+    if (code.length !== 6) { document.getElementById("msg").textContent = "Enter all 6 digits."; return; }
+    const { data } = await sb.auth.mfa.listFactors();
+    const factor = (data?.totp || []).find(x => x.status === "verified");
+    if (!factor) { mfaPassed = uid; return route(); }
+    const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: factor.id, code });
+    if (error) { document.getElementById("msg").textContent = /invalid|expired/i.test(error.message) ? "That code didn't work. Codes change every 30 seconds: try the newest one." : error.message; f.code.value = ""; f.code.focus(); return; }
+    mfaPassed = uid; ctx = null; route();
+  });
+}
+
+async function fillMfaBox() {
+  const box = document.getElementById("mfa-box"); if (!box) return;
+  const { data, error } = await sb.auth.mfa.listFactors();
+  if (error) { box.innerHTML = `<p class="sub-h">Two-step login</p><p class="note">Couldn't check two-step login: ${esc(error.message)}</p>`; return; }
+  const all = data?.all || [], on = all.find(x => x.factor_type === "totp" && x.status === "verified");
+  if (on) {
+    box.innerHTML = `<p class="sub-h">Two-step login <span class="tag ok">On</span></p>
+      <p class="note">Signing in needs your password <b>and</b> a code from your authenticator app. Added ${fmtDate((on.created_at || "").slice(0, 10))}.</p>
+      <div class="actions"><button type="button" class="btn ghost small" id="mfa-off">Turn off two-step login</button></div>`;
+    document.getElementById("mfa-off").onclick = guard(async () => {
+      if (!confirm("Turn off two-step login? Anyone with your password could then sign in without your phone.")) return;
+      const r = await sb.auth.mfa.unenroll({ factorId: on.id });
+      if (r.error) { toast(/aal2|AAL2/i.test(r.error.message) ? "Sign out and back in with your code first, then try again." : r.error.message, true); return; }
+      await sb.auth.refreshSession().catch(() => {});
+      toast("Two-step login is off"); fillMfaBox();
+    });
+    return;
+  }
+  box.innerHTML = `<p class="sub-h">Two-step login <span class="tag">Off</span></p>
+    <p class="note">Recommended for owners. Signing in will need your password <b>and</b> a 6-digit code from a free authenticator app on your phone, so a stolen password alone can't get into your club. Free, and takes about a minute.</p>
+    <div class="actions"><button type="button" class="btn small" id="mfa-on">Turn on two-step login</button></div>`;
+  document.getElementById("mfa-on").onclick = guard(async () => {
+    // clear any half-finished set-up first
+    for (const x of all.filter(x => x.status !== "verified")) await sb.auth.mfa.unenroll({ factorId: x.id }).catch(() => {});
+    const { data: en, error: e1 } = await sb.auth.mfa.enroll({ factorType: "totp", friendlyName: `${APP} ${new Date().toISOString().slice(0, 16)}`, issuer: APP });
+    if (e1) { toast(e1.message, true); return; }
+    box.innerHTML = `<p class="sub-h">Set up two-step login</p>
+      <ol class="mfa-steps">
+        <li>Install a free authenticator app if you don't have one: <b>Google Authenticator</b> or <b>Microsoft Authenticator</b>.</li>
+        <li>In the app, tap <b>+</b> and scan this code. On this phone? Copy the key instead and choose “Enter a setup key”.</li>
+      </ol>
+      <div class="mfa-qr"><img src="${esc(en.totp.qr_code)}" alt="QR code for your authenticator app" width="180" height="180"></div>
+      <p class="note" style="text-align:center">Setup key: <code class="mfa-key">${esc((en.totp.secret || "").replace(/(.{4})/g, "$1 ").trim())}</code> <button type="button" class="linkbtn" id="mfa-copy">Copy</button></p>
+      <p class="note" style="margin:10px 0 0">3. Type the 6-digit code the app shows to finish.</p>
+      <form id="mfa-verify" class="bar" style="margin-top:8px"><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required placeholder="6-digit code from the app" aria-label="6-digit code from your authenticator app" style="margin-top:0"><button class="btn small" type="submit">Turn on</button></form>
+      <p class="note"><button type="button" class="linkbtn" id="mfa-cancel">Cancel set-up</button></p>`;
+    document.getElementById("mfa-copy").onclick = () => copy(en.totp.secret || "");
+    document.getElementById("mfa-cancel").onclick = guard(async () => { await sb.auth.mfa.unenroll({ factorId: en.id }).catch(() => {}); fillMfaBox(); });
+    const vf = document.getElementById("mfa-verify");
+    vf.onsubmit = guard(async ev => {
+      ev.preventDefault();
+      const code = vf.code.value.replace(/\D/g, "");
+      if (code.length !== 6) { toast("Enter the 6 digits from the app.", true); return; }
+      const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: en.id, code });
+      if (error) { toast(/invalid|expired/i.test(error.message) ? "That code didn't work. Try the newest code in the app." : error.message, true); vf.code.value = ""; return; }
+      mfaPassed = uid;
+      toast("Two-step login is on. Next time you sign in, have your phone handy.");
+      fillMfaBox();
+    });
+  });
 }
 
 /* ---------- icons: simple line drawings, coloured by the text around them ---------- */
@@ -1110,7 +1191,7 @@ function viewMore() {
       row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), row("key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
     <div class="card tlist" style="margin-top:22px">${row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 31</p>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 32</p>`;
   document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
 }
 
@@ -1185,7 +1266,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 31</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 32</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -6267,14 +6348,15 @@ async function viewSettings(id) {
     grp("subscription", "⭐", "Subscription", `Your ${esc(APP)} plan and student limit`, `<div id="subcard">${subscriptionSummary(school)}</div>`));
   groups.push(
     grp("look", "🎨", "Appearance", "Light or dark colours", `${desc("Light is easiest to read in daylight. Dark is gentler at night. This is just for this phone or computer.")}${themePicker()}`),
-    grp("account", "🔑", "Your login", "Your name, email and password", `<p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
+    grp("account", "🔑", "Your login", "Your name, email, password and two-step login", `<p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
       <form id="acc-name" class="bar sform-inline"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. ${clubType().title} John)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
       <form id="acc-email" class="bar" style="margin-top:10px"><input type="email" name="email" required placeholder="New email address" aria-label="New email address" style="margin-top:0"><button class="btn small" type="submit">Change email</button></form>
       <form id="acc-pass" class="bar" style="margin-top:10px"><input type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="New password (8+ characters)" aria-label="New password" style="margin-top:0"><button class="btn small" type="submit">Change password</button></form>
+      <div class="mfa-box" id="mfa-box"><p class="sub-h">Two-step login</p><p class="note">Checking…</p></div>
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 31</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 32</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -6377,6 +6459,7 @@ async function viewSettings(id) {
   bindPushBox(document.getElementById("set-notify") || v);
   const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
   ["out", "out2", "out3"].forEach(i => { const b = document.getElementById(i); if (b) b.onclick = signOut; });
+  fillMfaBox().catch(() => {});
   v.onclick = guard(async e => {
     const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy);
     const r = e.target.closest("[data-rmplan]"); if (!r) return;

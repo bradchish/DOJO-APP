@@ -1082,3 +1082,11 @@ header.top::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height
 .allgood::after{content:"";position:absolute;right:-18px;bottom:-26px;width:110px;height:110px;pointer-events:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg fill='%231a8a4c' fill-opacity='0.1' transform='rotate(-14 50 50)'%3E%3Crect x='4' y='38' width='92' height='15' rx='3'/%3E%3Cpath d='M41 52 L52 52 L45 90 L33 87 Z'/%3E%3Cpath d='M48 52 L60 52 L70 87 L58 90 Z'/%3E%3Crect x='35' y='29' width='30' height='32' rx='7'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain}
 /* page titles sit on a soft brush underline */
 .page-h h1,.hello h1{display:inline-block;background:linear-gradient(transparent 68%, color-mix(in srgb,var(--accent) 16%,transparent) 68% 92%, transparent 92%);padding:0 4px;margin-left:-4px}
+/* two-step login */
+.mfa-box{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+.mfa-box .sub-h{display:flex;align-items:center;gap:8px}
+.mfa-steps{margin:6px 0 10px;padding-left:20px;color:var(--muted);font-size:15px}
+.mfa-steps li{margin:4px 0}
+.mfa-qr{display:grid;place-items:center;margin:8px 0}
+.mfa-qr img{background:#fff;padding:10px;border-radius:12px;border:1px solid var(--line)}
+.mfa-key{font-size:14px;letter-spacing:.04em;word-break:break-all;background:var(--soft);padding:2px 6px;border-radius:6px}

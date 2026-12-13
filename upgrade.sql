@@ -3091,3 +3091,31 @@ grant execute on function public.guardian_overview_v14() to authenticated;
 
 notify pgrst, 'reload schema';
 
+-- Build 32: two-step login (authenticator app).
+-- Anyone who has turned on two-step login must have entered their 6-digit code (aal2)
+-- before the database gives them any club data. Everyone else carries on as before.
+create or replace function public.kc_mfa_ok() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select coalesce(auth.jwt() ->> 'aal', 'aal1') = 'aal2'
+      or not exists (select 1 from auth.mfa_factors f where f.user_id = auth.uid() and f.status = 'verified')
+$$;
+revoke all on function public.kc_mfa_ok() from public, anon;
+grant execute on function public.kc_mfa_ok() to authenticated;
+
+-- staff access everywhere goes through my_school(): no code, no club
+create or replace function public.my_school() returns uuid
+language sql stable security definer set search_path = public as $$
+  select school_id from public.staff where user_id = auth.uid() and (select public.kc_mfa_ok()) limit 1
+$$;
+
+-- and a safety net on every protected table
+do $$
+declare t record;
+begin
+  for t in select tablename from pg_tables where schemaname = 'public' and rowsecurity loop
+    execute format('drop policy if exists kc_two_step on public.%I', t.tablename);
+    execute format('create policy kc_two_step on public.%I as restrictive for all to authenticated using ((select public.kc_mfa_ok())) with check ((select public.kc_mfa_ok()))', t.tablename);
+  end loop;
+end $$;
+notify pgrst, 'reload schema';
+
