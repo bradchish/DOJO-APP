@@ -1031,14 +1031,10 @@ function viewMore() {
   v.innerHTML = `<div class="page-h"><h1>More</h1></div>
     ${owner ? group("Money", [row("card", "#/payments", "Payments", "Invoices, who owes what, and payments in"), row("invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go"), row("bag", "#/shop", "Shop", "Uniforms, gear and grading fees")]) : ""}
     ${group("Club", [row("chat", "#/inbox", "Messages", "Parents' questions and the dojo chat"), row("megaphone", "#/news", "Announcements", "News for parents on the members page"),
-      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : "",
-      row("building", "#/org", "Organisation", "Linked branches and affiliated clubs")])}
-    ${group("Tools", [row("tablet", "#/kiosk", "Self check-in mode", "A tablet at the door for students to tap in"), row("eye", "#/members", "Preview the members page", "See what parents see"),
-      owner ? row("upload", "#/import", "Import members", "Bring members across from another app") : ""])}
-    ${group("App", [row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff and more"), row("help", "#/help", "How it works", "Each part of the app, in plain words"),
-      row("mail", mailHref(SUPPORT, `${APP} support – ${ctx.school.name}`, ""), "Contact support", SUPPORT)])}
+      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
+    <div class="card tlist" style="margin-top:22px">${row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 27</p>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 28</p>`;
   document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
 }
 
@@ -1113,7 +1109,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 27</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 28</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -6194,7 +6190,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 27</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 28</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
