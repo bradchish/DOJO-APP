@@ -1093,3 +1093,11 @@ header.top::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height
 .thread-card .th-ic{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent);font-size:0}
 .thread-card.direct{border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
 .thread-card[aria-disabled]{cursor:default}
+/* emails sent */
+.em-chips{flex-wrap:wrap;margin:4px 0 6px}
+.em-row{cursor:default}
+.em-row:hover{background:none}
+.em-row .trow-t b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.em-fail{color:var(--bad);font-weight:650}
+.page-h .back{display:flex;width:max-content}
+.em-row .trow-t small{white-space:normal}

@@ -126,7 +126,7 @@ export function buildMessage(school: Row, r: { email: string; first_name: string
 }
 
 // Sends up to 100 emails per request with Resend's batch API. Returns which invoice ids were sent.
-export async function sendAll(items: { id: string; email: ReturnType<typeof buildEmail>; school: Row; replyTo: string | null }[]) {
+export async function sendAll(items: { id: string; email: ReturnType<typeof buildEmail>; school: Row; replyTo: string | null }[], kind?: string) {
   const sent: string[] = [], failed: string[] = [];
   for (let k = 0; k < items.length; k += 100) {
     const chunk = items.slice(k, k + 100);
@@ -138,10 +138,23 @@ export async function sendAll(items: { id: string; email: ReturnType<typeof buil
     const res = await fetch("https://api.resend.com/emails/batch", {
       method: "POST", headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
-    if (res.ok) sent.push(...chunk.map(x => x.id));
+    let ids: string[] = [];
+    if (res.ok) { sent.push(...chunk.map(x => x.id)); try { const j = await res.json(); ids = (j?.data || []).map((d: Row) => d.id); } catch { /* no ids */ } }
     else { console.error("Resend error", res.status, await res.text()); failed.push(...chunk.map(x => x.id)); }
+    await logEmails(chunk, res.ok, ids, kind);
   }
   return { sent, failed };
+}
+
+// Every email a club sends is noted in email_log, so the club can see what went out (More › Emails sent).
+const guessKind = (s: string) => /^Reminder:/i.test(s) ? "reminder" : /^Invoice /i.test(s) ? "invoice" : /^New message from/i.test(s) ? "chat" : "message";
+export async function logEmails(chunk: { id: string; email: ReturnType<typeof buildEmail>; school: Row }[], ok: boolean, ids: string[], kind?: string) {
+  try {
+    const rows = chunk.filter(x => x.school?.id && x.email?.to).map((x, n) => ({
+      school_id: x.school.id, kind: kind || guessKind(String(x.email.subject || "")), to_email: String(x.email.to).slice(0, 320),
+      subject: String(x.email.subject || "").slice(0, 300), status: ok ? "sent" : "failed", ref_id: String(x.id).slice(0, 100), resend_id: ids[n] || null }));
+    if (rows.length) { const { error } = await admin.from("email_log").insert(rows); if (error) console.error("email log", error.message); }
+  } catch (e) { console.error("email log", e); }
 }
 // ---- end shared ----
 
@@ -179,7 +192,7 @@ Deno.serve(async (req) => {
       const { data: rec, error: rErr } = await admin.rpc("kc_contacts", { p_school: school.id, p_ids: sids, p_kind: kind });
       if (rErr) return reply({ error: "Database error: " + rErr.message }, 500);
       const items = (rec ?? []).map((r: Row) => ({ id: r.email, email: buildMessage(school, r, subject, text), school, replyTo }));
-      const { sent, failed } = await sendAll(items);
+      const { sent, failed } = await sendAll(items, kind === "progress" ? "progress" : kind === "cancel" ? "cancellation" : "message");
       if (sent.length && body.mark_contacted)
         await admin.from("students").update({ last_contacted: new Date().toISOString().slice(0, 10) }).in("id", sids).eq("school_id", school.id);
       return reply({ sent: sent.length, failed: failed.length, skipped: [] });
@@ -194,7 +207,7 @@ Deno.serve(async (req) => {
       if (rErr) return reply({ error: "Database error: " + rErr.message }, 500);
       const text = `Hi {first},\n\n${an.body || an.title}\n\n${school.name}`;
       const items = (rec ?? []).map((r: Row) => ({ id: r.email, email: buildMessage(school, r, `${an.title} – ${school.name}`, text, an.title), school, replyTo }));
-      const { sent, failed } = await sendAll(items);
+      const { sent, failed } = await sendAll(items, "announcement");
       if (sent.length) await admin.from("announcements").update({ emailed_at: new Date().toISOString() }).eq("id", an.id);
       return reply({ sent: sent.length, failed: failed.length, skipped: [] });
     }
@@ -262,7 +275,7 @@ async function notifyMessage(user: Row, id: string) {
     if (out) return reply({ sent: 0 });
     const email = buildMessage(school, { email: t.person, first_name: null, students: null }, `New message from ${school.name}`,
       `Hi {first},\n\n${school.name} sent you a message:\n\n${quote}\n\nReply in the app: ${APP_URL}#/p/messages`);
-    const { sent } = await sendAll([{ id: t.id, email, school, replyTo: school.reply_email || null }]);
+    const { sent } = await sendAll([{ id: t.id, email, school, replyTo: school.reply_email || null }], "chat");
     if (sent.length) await admin.from("threads").update({ parent_notified_at: new Date().toISOString() }).eq("id", t.id);
     return reply({ sent: sent.length });
   }
@@ -277,7 +290,7 @@ async function notifyMessage(user: Row, id: string) {
   const items = to.map((addr) => ({ id: addr, school, replyTo: null,
     email: buildMessage(school, { email: addr, first_name: null, students: null }, `New message from ${m.sender_name}`,
       `${m.sender_name} sent ${school.name} a message:\n\n${quote}\n\nReply in ${"KyuConnect"}: ${APP_URL}#/inbox`) }));
-  const { sent } = await sendAll(items);
+  const { sent } = await sendAll(items, "chat");
   if (sent.length) await admin.from("threads").update({ staff_notified_at: new Date().toISOString() }).eq("id", t.id);
   return reply({ sent: sent.length });
 }

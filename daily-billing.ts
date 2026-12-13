@@ -132,7 +132,7 @@ export function buildMessage(school: Row, r: { email: string; first_name: string
 }
 
 // Sends up to 100 emails per request with Resend's batch API. Returns which invoice ids were sent.
-export async function sendAll(items: { id: string; email: ReturnType<typeof buildEmail>; school: Row; replyTo: string | null }[]) {
+export async function sendAll(items: { id: string; email: ReturnType<typeof buildEmail>; school: Row; replyTo: string | null }[], kind?: string) {
   const sent: string[] = [], failed: string[] = [];
   for (let k = 0; k < items.length; k += 100) {
     const chunk = items.slice(k, k + 100);
@@ -144,10 +144,23 @@ export async function sendAll(items: { id: string; email: ReturnType<typeof buil
     const res = await fetch("https://api.resend.com/emails/batch", {
       method: "POST", headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
-    if (res.ok) sent.push(...chunk.map(x => x.id));
+    let ids: string[] = [];
+    if (res.ok) { sent.push(...chunk.map(x => x.id)); try { const j = await res.json(); ids = (j?.data || []).map((d: Row) => d.id); } catch { /* no ids */ } }
     else { console.error("Resend error", res.status, await res.text()); failed.push(...chunk.map(x => x.id)); }
+    await logEmails(chunk, res.ok, ids, kind);
   }
   return { sent, failed };
+}
+
+// Every email a club sends is noted in email_log, so the club can see what went out (More › Emails sent).
+const guessKind = (s: string) => /^Reminder:/i.test(s) ? "reminder" : /^Invoice /i.test(s) ? "invoice" : /^New message from/i.test(s) ? "chat" : "message";
+export async function logEmails(chunk: { id: string; email: ReturnType<typeof buildEmail>; school: Row }[], ok: boolean, ids: string[], kind?: string) {
+  try {
+    const rows = chunk.filter(x => x.school?.id && x.email?.to).map((x, n) => ({
+      school_id: x.school.id, kind: kind || guessKind(String(x.email.subject || "")), to_email: String(x.email.to).slice(0, 320),
+      subject: String(x.email.subject || "").slice(0, 300), status: ok ? "sent" : "failed", ref_id: String(x.id).slice(0, 100), resend_id: ids[n] || null }));
+    if (rows.length) { const { error } = await admin.from("email_log").insert(rows); if (error) console.error("email log", error.message); }
+  } catch (e) { console.error("email log", e); }
 }
 // ---- end shared ----
 
@@ -227,7 +240,7 @@ async function trialFollowups(today: string, replyFor: (sc: Row) => Promise<stri
       }
     }
   }
-  const r = await sendAll(items);
+  const r = await sendAll(items, "trial follow-up");
   for (const id of r.sent) (id.startsWith("1:") ? step1 : step2).push(id.slice(2));
   const now = new Date().toISOString();
   if (step1.length) await admin.from("leads").update({ followup1_at: now, status: "trialled" }).in("id", step1);
@@ -270,7 +283,7 @@ Deno.serve(async (req) => {
       const email = buildEmail(i.schools, i, false);
       if (email.to) items1.push({ id: i.id, email, school: i.schools, replyTo: await replyFor(i.schools) });
     }
-    const r1 = await sendAll(items1);
+    const r1 = await sendAll(items1, "invoice");
     if (r1.sent.length) await admin.from("invoices").update({ emailed_at: new Date().toISOString() }).in("id", r1.sent);
     for (const i of (fresh ?? []).filter(x => r1.sent.includes(x.id))) await pushInvoice(i, `New invoice from ${i.schools.name}`, `${i.description}: ${money(i.amount)}, due ${fmtDate(i.due_on)}`).catch(() => 0);
 
@@ -288,7 +301,7 @@ Deno.serve(async (req) => {
       const email = buildEmail(i.schools, i, true);
       if (email.to) items2.push({ id: i.id, email, school: i.schools, replyTo: await replyFor(i.schools) });
     }
-    const r2 = await sendAll(items2);
+    const r2 = await sendAll(items2, "reminder");
     if (r2.sent.length) await admin.from("invoices").update({ reminder_sent_at: new Date().toISOString() }).in("id", r2.sent);
     for (const i of (overdue ?? []).filter(x => r2.sent.includes(x.id))) await pushInvoice(i, "Invoice overdue", `${i.description} (${money(i.amount)}) was due ${fmtDate(i.due_on)}. Tap to pay.`).catch(() => 0);
 

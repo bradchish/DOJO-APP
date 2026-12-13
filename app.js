@@ -365,8 +365,12 @@ async function markContacted(id) {
 async function loadPlans() {
   return q(sb.from("plans").select("*").eq("active", true).order("amount"));
 }
-const PLAN_PER = { month: " a month", quarter: " a quarter", term: " a term" };
-const planLabel = p => `${p.name} – ${money(p.amount)}${PLAN_PER[p.billing_period] || ""}${p.per_family ? " (whole family)" : ""}`;
+const PLAN_PER = { month: " a month", quarter: " a quarter", term: " a term", week: " a week", fortnight: " a fortnight" };
+const planPer = p => p.billing_period === "days" ? ` every ${p.billing_days || 7} days` : PLAN_PER[p.billing_period] || "";
+const planLabel = p => `${p.name} – ${money(p.amount)}${planPer(p)}${p.per_family ? " (whole family)" : ""}`;
+// The ways a plan (or the club's usual billing) can repeat.
+const BILL_EVERY = [["month", "Month"], ["quarter", "Quarter (Jan, Apr, Jul, Oct)"], ["term", "School term"], ["week", "Week"], ["fortnight", "Fortnight"], ["days", "Custom number of days"]];
+const nextMonday = () => { const d = new Date(todayIso() + "T00:00:00"); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); return iso(d); };
 
 // Works out who gets billed and how much: one invoice per family, one per student not in a family.
 function billingRun(students, families, plans) {
@@ -966,11 +970,11 @@ async function route() {
     // Instructors don't see money.
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
-      forms: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more",
+      forms: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more", emails: "more",
       grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
-    ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, "parent-access": viewParentAccess, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
+    ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, "parent-access": viewParentAccess, emails: viewEmails, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
@@ -1180,6 +1184,50 @@ async function viewParentAccess() {
   v.onclick = e => { const c = e.target.closest("[data-copy]"); if (c) copy(c.dataset.copy); };
 }
 
+
+/* ---------- a record of every email the app has sent for the club ---------- */
+const EMAIL_KINDS = { invoice: "Invoice", reminder: "Reminder", message: "Message", announcement: "Announcement", progress: "Progress",
+  cancellation: "Cancellation", chat: "Chat alert", "trial follow-up": "Trial follow-up" };
+async function viewEmails() {
+  if (!isOwner()) { location.replace("#/more"); return; }
+  const v = loading();
+  let rows = [], done = false, kind = "", text = "";
+  const PAGE = 200;
+  async function more() {
+    let qy = sb.from("email_log").select("*").order("sent_at", { ascending: false }).order("id", { ascending: false }).range(rows.length, rows.length + PAGE - 1);
+    const got = await q(qy);
+    rows = rows.concat(got); done = got.length < PAGE;
+  }
+  try { await more(); } catch (e) {
+    v.innerHTML = `<div class="page-h"><a class="back" href="#/more">${ico("back")}More</a><h1>Emails sent</h1></div><div class="card"><p class="muted">The email record isn't set up yet${/email_log/.test(e.message || "") ? " (the database needs the Build 34 update)" : ": " + esc(e.message)}.</p></div>`;
+    return;
+  }
+  const draw = () => {
+    const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = rows.filter(r => (!kind || (kind === "failed" ? r.status === "failed" : r.kind === kind)) && words.every(w => (r.to_email + " " + r.subject).toLowerCase().includes(w)));
+    const days = new Map(); shown.forEach(r => { const d = r.sent_at.slice(0, 10); if (!days.has(d)) days.set(d, []); days.get(d).push(r); });
+    const kinds = [...new Set(rows.map(r => r.kind))];
+    const failedN = rows.filter(r => r.status === "failed").length;
+    v.querySelector("#em-chips").innerHTML = [["", "All"], ...kinds.map(k => [k, EMAIL_KINDS[k] || k]), ...(failedN ? [["failed", `Didn't send (${failedN})`]] : [])]
+      .map(([k, l]) => `<button type="button" data-k="${esc(k)}" class="${k === kind ? "on" : ""}">${esc(l)}</button>`).join("");
+    v.querySelector("#em-list").innerHTML = shown.length ? [...days.entries()].map(([d, list]) => `<h3 class="sec-h">${esc(fmtDate(d))}<span class="sec-link muted" style="color:var(--muted)">${list.length}</span></h3>
+      <div class="card tlist">${list.map(r => `<div class="trow em-row${r.status === "failed" ? " warn" : ""}"><span class="trow-ic">${ico(r.kind === "invoice" || r.kind === "reminder" ? "invoice" : r.kind === "announcement" ? "megaphone" : r.kind === "chat" ? "chat" : "mail")}</span>
+        <span class="trow-t"><b>${esc(r.subject || "(no subject)")}</b><small>${esc(r.to_email)} · ${esc(EMAIL_KINDS[r.kind] || r.kind)} · ${new Date(r.sent_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${r.status === "failed" ? ` · <span class="em-fail">Didn't send</span>` : ""}</small></span></div>`).join("")}</div>`).join("")
+      : `<div class="card"><p class="muted">${rows.length ? "No emails match." : "No emails sent yet. Invoices, reminders, messages and announcements you send by email will be listed here."}</p></div>`;
+    v.querySelector("#em-more").hidden = done || !!words.length || !!kind;
+  };
+  v.innerHTML = `<div class="page-h"><a class="back" href="#/more">${ico("back")}More</a><h1>Emails sent</h1></div>
+    <p class="muted page-sub">Every email ${esc(APP)} has sent for ${esc(ctx.school.name)}: invoices, reminders, messages, announcements and more. Emails you send from your own mail app aren't included.</p>
+    <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="em-q" placeholder="Search by email address or subject" aria-label="Search emails sent"></div>
+    <div class="seg em-chips" id="em-chips" role="group" aria-label="Show"></div>
+    <div id="em-list"></div>
+    <div class="actions" style="justify-content:center"><button type="button" class="btn ghost" id="em-more">Show older emails</button></div>`;
+  v.querySelector("#em-q").oninput = e => { text = e.target.value; draw(); };
+  v.querySelector("#em-chips").onclick = e => { const b = e.target.closest("[data-k]"); if (b) { kind = b.dataset.k; draw(); } };
+  v.querySelector("#em-more").onclick = guard(async () => { await more(); draw(); });
+  draw();
+}
+
 /* ---------- the More page: everything that isn't on the tab bar ---------- */
 function viewMore() {
   const v = document.getElementById("view"), owner = isOwner();
@@ -1188,10 +1236,10 @@ function viewMore() {
   v.innerHTML = `<div class="page-h"><h1>More</h1></div>
     ${owner ? group("Money", [row("card", "#/payments", "Payments", "Invoices, who owes what, and payments in"), row("invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go"), row("bag", "#/shop", "Shop", "Uniforms, gear and grading fees")]) : ""}
     ${group("Club", [row("chat", "#/inbox", "Messages", "Parents' questions and the dojo chat"), row("megaphone", "#/news", "Announcements", "News for parents on the members page"),
-      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), row("key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
+      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), row("key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress"), owner ? row("mail", "#/emails", "Emails sent", "A record of invoices, reminders and messages emailed") : "", owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
     <div class="card tlist" style="margin-top:22px">${row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 33</p>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 34</p>`;
   document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
 }
 
@@ -1266,7 +1314,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 33</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 34</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1747,8 +1795,11 @@ function automationSettingsHtml(sc) {
       <label><input type="radio" name="ab_mode" value="review" ${mode === "review" ? "checked" : ""}>Prepare them for me to check and send (drafts)</label>
       <label><input type="radio" name="ab_mode" value="auto" ${mode === "auto" ? "checked" : ""}>Fully automatic: create and email them</label></div>
     <div class="ab-more">
-    <label>Bill every<select name="ab_cycle">${opt("month", "Month", cycle)}${opt("quarter", "Quarter (Jan, Apr, Jul, Oct)", cycle)}${opt("term", "School term", cycle)}</select></label>
-    <p class="note" style="margin-top:-4px">This is the usual schedule. A plan can have its own (Settings › Membership plans › Billed every), e.g. a quarterly plan.</p>
+    <div class="grid2"><label>Bill every<select name="ab_cycle">${BILL_EVERY.map(([k, l]) => opt(k, l, cycle)).join("")}</select></label>
+      <label class="ab-days-only">Number of days<input name="ab_cycle_days" type="number" min="1" max="365" value="${b.cycle_days ?? 10}"></label></div>
+    <p class="note" style="margin-top:-4px">This is the usual schedule. A plan can have its own (Settings › Membership plans › Billed every), e.g. a weekly or quarterly plan.</p>
+    <label>Weekly, fortnightly and custom billing starts on<input name="ab_anchor" type="date" value="${esc(b.anchor || nextMonday())}"></label>
+    <p class="note" style="margin-top:-4px">Weekly plans bill on this day of the week, fortnightly plans every second week from it, and custom plans every so many days from it. Each invoice covers the days until the next one.</p>
     <div class="grid2"><label>Day of the month to bill<input name="ab_day" type="number" min="1" max="28" value="${b.day ?? 1}"></label>
       <label>For terms: days before the term starts<input name="ab_days_before" type="number" min="0" max="60" value="${b.days_before ?? 14}"></label></div>
     <div class="grid2"><label>Invoices are due after (days)<input name="ab_due_days" type="number" min="0" max="90" value="${b.due_days ?? 14}"></label>
@@ -1761,7 +1812,8 @@ function automationSettingsHtml(sc) {
 function readAutomationSettings(f) {
   const n = (k, d) => { const x = parseInt(f[k].value, 10); return Number.isFinite(x) ? x : d; };
   return { state: f.school_state.value, reply_email: nullIfEmpty(f.reply_email.value),
-    billing: { mode: f.ab_mode.value || "off", cycle: f.ab_cycle.value, day: Math.min(28, Math.max(1, n("ab_day", 1))), days_before: n("ab_days_before", 14),
+    billing: { mode: f.ab_mode.value || "off", cycle: f.ab_cycle.value, cycle_days: Math.min(365, Math.max(1, n("ab_cycle_days", 10))), anchor: f.ab_anchor.value || nextMonday(),
+      day: Math.min(28, Math.max(1, n("ab_day", 1))), days_before: n("ab_days_before", 14),
       due_days: n("ab_due_days", 14), description: f.ab_desc.value.trim() || "Membership fee", reminders: f.ab_reminders.checked, reminder_days: n("ab_reminder_days", 7) } };
 }
 
@@ -6368,7 +6420,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 33</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 34</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -6505,6 +6557,8 @@ async function viewSettings(id) {
   track(document.getElementById("f-fee"), "Usual fee", schoolSave(f => ({ default_fee: num(f, "default_fee") })));
   track(document.getElementById("f-pay"), "Payment methods", schoolSave(f => readPaymentSettings(f)));
   track(document.getElementById("f-auto"), "Automatic billing", schoolSave(f => readAutomationSettings(f)));
+  { const fa = document.getElementById("f-auto");
+    if (fa?.ab_cycle) { const cs = () => { const d = fa.querySelector(".ab-days-only"); if (d) d.hidden = fa.ab_cycle.value !== "days"; }; fa.ab_cycle.addEventListener("change", cs); cs(); } }
   track(document.getElementById("f-waiver"), "Waiver", schoolSave(f => ({ waiver_text: f.waiver_text.value.trim() })));
   track(document.getElementById("f-social"), "Social media", schoolSave(f => ({ socials: { ...Object.fromEntries(SOCIALS.map(([k]) => [k, f["so_" + k].value.trim()])),
     hashtags: f.so_hashtags.value.trim(), add_trial: f.so_add_trial.checked } })));
@@ -6527,6 +6581,7 @@ async function viewSettings(id) {
       const p = list.find(x => x.id === f.dataset.plan);
       const holSync = () => f.querySelectorAll(".plan-hols").forEach(x => { x.hidden = f.class_limit.value === "" || f.limit_period.value !== "term"; });
       f.class_limit.addEventListener("input", holSync); f.limit_period.addEventListener("change", holSync); holSync();
+      if (f.billing_period) { const dSync = () => { const d = f.querySelector(".plan-days-only"); if (d) d.hidden = f.billing_period.value !== "days"; }; f.billing_period.addEventListener("change", dSync); dSync(); }
       forms.set(f, { name: p ? `Plan "${p.name}"` : "New plan", save: async () => {
         const link = f.stripe_link ? nullIfEmpty(f.stripe_link.value) : (p?.stripe_link ?? null);
         if (link && !/^https:\/\/(buy\.stripe\.com|checkout\.stripe\.com)\//.test(link)) throw new Error("That doesn't look like a Stripe payment link (https://buy.stripe.com/…)");
@@ -6534,7 +6589,7 @@ async function viewSettings(id) {
         const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link,
           class_limit: f.class_limit.value === "" ? null : Number(f.class_limit.value), limit_period: f.class_limit.value === "" ? null : f.limit_period.value,
           holiday_classes: f.class_limit.value !== "" && f.limit_period.value === "term" ? f.holiday_classes.value : "free",
-          ...(f.billing_period ? { billing_period: f.billing_period.value || null } : {}) };
+          ...(f.billing_period ? { billing_period: f.billing_period.value || null, billing_days: f.billing_period.value === "days" ? Math.min(365, Math.max(1, parseInt(f.billing_days.value, 10) || 10)) : null } : {}) };
         if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
         else await q(sb.from("plans").update(rec).eq("id", f.dataset.plan));
         commitForm(f);
@@ -6585,8 +6640,9 @@ async function viewSettings(id) {
 function planFields(p) {
   return `<div class="grid2"><label>Name<input name="pname" required maxlength="60" value="${esc(p.name)}" placeholder="e.g. Kids 2x week"></label>
     <label>Amount per invoice<input name="amount" type="number" min="0" step="0.01" required value="${p.amount ?? ""}"></label></div>
-    <label>Billed every<select name="billing_period">${opt("", "Same as your automatic billing", p.billing_period || "")}${opt("month", "Month", p.billing_period)}${opt("quarter", "Quarter (Jan, Apr, Jul, Oct)", p.billing_period)}${opt("term", "School term", p.billing_period)}</select></label>
-    <p class="note" style="margin-top:-4px">The amount is for one ${p.billing_period === "quarter" ? "quarter" : p.billing_period === "term" ? "term" : p.billing_period === "month" ? "month" : "invoice"}. Automatic billing sends each plan's invoices on its own schedule, so monthly and quarterly members can be in the same ${clubWord()}.</p>
+    <div class="grid2"><label>Billed every<select name="billing_period">${opt("", "Same as your automatic billing", p.billing_period || "")}${BILL_EVERY.map(([k, l]) => opt(k, l, p.billing_period)).join("")}</select></label>
+      <label class="plan-days-only"${p.billing_period === "days" ? "" : " hidden"}>Number of days<input name="billing_days" type="number" min="1" max="365" value="${p.billing_days ?? 10}"></label></div>
+    <p class="note" style="margin-top:-4px">The amount is for one ${p.billing_period === "days" ? `${p.billing_days || 10}-day period` : ["quarter", "term", "month", "week", "fortnight"].includes(p.billing_period) ? p.billing_period : "invoice"}. Automatic billing sends each plan's invoices on its own schedule, so monthly and quarterly members can be in the same ${clubWord()}.</p>
     <label><input type="checkbox" name="per_family" ${p.per_family ? "checked" : ""}>One price covers the whole family</label>
     <div class="grid2"><label>Classes allowed (leave empty for unlimited) ${helpBtn("allowance")}<input name="class_limit" type="number" min="0" max="1000" value="${p.class_limit ?? ""}" placeholder="Unlimited"></label>
       <label>Per<select name="limit_period">${PERIODS.map(([k, l]) => opt(k, l, p.limit_period || "week")).join("")}</select></label></div>
@@ -7995,7 +8051,7 @@ function orgStandardsHtml(org, stds, myPlans, myCerts, owner) {
 // What gets shared, read from the head club's own records as they are now.
 async function orgStdData(kind, sourceId) {
   if (kind === "ranks") { const sc = await q(sb.from("schools").select("ranks,belts,max_stripes").eq("id", ctx.school.id).single()); if (!sc.ranks) throw new Error("Set up your belt ranks first (Settings › Grading)"); return { ranks: sc.ranks, belts: sc.belts, max_stripes: sc.max_stripes }; }
-  if (kind === "plan") { const p = await q(sb.from("plans").select("name,amount,per_family,class_limit,limit_period,holiday_classes,billing_period").eq("id", sourceId).maybeSingle()); if (!p) throw new Error("That plan has been removed"); return p; }
+  if (kind === "plan") { const p = await q(sb.from("plans").select("name,amount,per_family,class_limit,limit_period,holiday_classes,billing_period,billing_days").eq("id", sourceId).maybeSingle()); if (!p) throw new Error("That plan has been removed"); return p; }
   const d = await q(sb.from("cert_designs").select("name,layout,image").eq("id", sourceId).maybeSingle()); if (!d) throw new Error("That design has been deleted"); return d;
 }
 async function orgShareSheet(kind, st, after) {
@@ -8032,7 +8088,7 @@ async function orgUseStandard(st, state) {
   if (st.kind === "plan") {
     const have = state.myPlans.find(p => p.org_standard_id === st.id);
     const rec = { name: d.name || st.name, amount: Number(d.amount) || 0, per_family: !!d.per_family, class_limit: d.class_limit ?? null, limit_period: d.limit_period ?? null,
-      holiday_classes: d.holiday_classes || "free", billing_period: d.billing_period || null, org_standard_id: st.id, org_copied_at: now };
+      holiday_classes: d.holiday_classes || "free", billing_period: d.billing_period || null, billing_days: d.billing_days || null, org_standard_id: st.id, org_copied_at: now };
     if (have) { if (!confirm(`Replace your copy of "${have.name}" with ${st.name} as it is now? Any changes you made to your copy (like its price) are overwritten.`)) return false;
       await q(sb.from("plans").update(rec).eq("id", have.id)); }
     else await q(sb.from("plans").insert(rec));
