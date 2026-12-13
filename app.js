@@ -884,6 +884,7 @@ function init() {
   try { new ResizeObserver(syncTopH).observe(document.body); } catch { /* old browsers: things just scroll */ }
   window.addEventListener("hashchange", () => setTimeout(syncTopH, 50));
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => { /* optional */ });
+  watchForUpdates();
   route();
 }
 
@@ -980,6 +981,31 @@ async function route() {
 }
 
 
+
+// ---------- updates: an app left open in the background picks up a new build when it's opened again ----------
+let kcBuild = null, kcBuildChecked = 0;
+async function currentBuild() {
+  try { const t = await fetch("sw.js?check=" + Date.now(), { cache: "no-store" }).then(r => r.ok ? r.text() : ""); return (t.match(/kyuconnect-shell-v\d+/) || [])[0] || null; } catch { return null; }
+}
+async function checkForUpdate() {
+  if (Date.now() - kcBuildChecked < 60000) return;
+  kcBuildChecked = Date.now();
+  const b = await currentBuild();
+  if (!b) return;
+  if (!kcBuild) { kcBuild = b; return; }
+  if (b === kcBuild) return;
+  kcBuild = b;
+  let dirty = []; try { dirty = typeof unsaved === "function" ? unsaved() : []; } catch { dirty = []; }
+  if (!dirty.length) { location.reload(); return; }
+  toast("A new version of " + APP + " is ready. Save your changes, then pull down or reopen the app to get it.");
+}
+function watchForUpdates() {
+  if (location.protocol !== "https:") return;
+  checkForUpdate();
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
+  setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, 15 * 60 * 1000);
+}
+
 /* ---------- icons: simple line drawings, coloured by the text around them ---------- */
 const ICONS = {
   home: '<path d="M3.5 10.5 12 3.5l8.5 7V20a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z"/>',
@@ -1034,7 +1060,7 @@ function viewMore() {
       row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : ""])}
     <div class="card tlist" style="margin-top:22px">${row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 28</p>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 29</p>`;
   document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
 }
 
@@ -1109,7 +1135,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 28</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 29</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -6190,7 +6216,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 28</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 29</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
