@@ -3061,3 +3061,33 @@ revoke all on function public.kc_create_due_invoices(date) from public, anon, au
 grant execute on function public.kc_create_due_invoices(date) to service_role;
 
 notify pgrst, 'reload schema';
+-- ===================================================================
+-- 21. Build 26: fixes found by the full check.
+--     Safe to run more than once.
+-- ===================================================================
+
+-- 21a. Club owners can record which shared belt ranks they copied from their organisation.
+grant update (ranks_standard_id, ranks_copied_at) on public.schools to authenticated;
+
+-- 21b. Parents' page: the main version failed with 'record "s" has no field "club_type"', so the app fell back to an
+--      older version without online payment, autopay and homework comments. It now reads club_type too.
+create or replace function public.guardian_overview_v14() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v jsonb := public.guardian_overview_v11(); k jsonb; kids jsonb := '[]'::jsonb; s record;
+begin
+  for k in select * from jsonb_array_elements(coalesce(v->'students', '[]'::jsonb)) loop
+    select st.autopay_on, st.pay_method_label, f.autopay_on as fam_autopay, f.pay_method_label as fam_label,
+           sc.online_pay and sc.stripe_ready as pay_ready, sc.club_type
+      into s from public.students st join public.schools sc on sc.id = st.school_id left join public.families f on f.id = st.family_id where st.id = (k->>'id')::uuid;
+    kids := kids || jsonb_build_array(k || jsonb_build_object(
+      'school', coalesce(k->'school', '{}'::jsonb) || jsonb_build_object('pay_ready', coalesce(s.pay_ready, false), 'club_type', coalesce(s.club_type, 'dojo')),
+      'autopay_on', case when k->>'family_id' is not null then s.fam_autopay else s.autopay_on end,
+      'pay_method_label', case when k->>'family_id' is not null then s.fam_label else s.pay_method_label end));
+  end loop;
+  return v || jsonb_build_object('students', kids, 'comments', public.guardian_comments());
+end $$;
+revoke all on function public.guardian_overview_v14() from public, anon;
+grant execute on function public.guardian_overview_v14() to authenticated;
+
+notify pgrst, 'reload schema';
+

@@ -1036,14 +1036,14 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 25</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 26</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
   if (mode === "staff") {
     body.innerHTML = `<form id="f"><label>Email<input type="email" name="email" required autocomplete="email"></label>
       <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
-      <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="up">Start a free trial</button></div>
+      <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="up">Create new account</button></div>
       <button type="button" class="linkbtn" id="forgot" style="margin-top:12px">Forgot password?</button>${trialLine}</form>`;
     const f = document.getElementById("f");
     f.onsubmit = guard(async e => {
@@ -1055,7 +1055,7 @@ function viewAuth(mode, msg) {
     });
     document.getElementById("up").onclick = guard(async () => {
       m.textContent = "";
-      if (!f.reportValidity()) { m.textContent = "Enter your email and choose a password (8+ characters), then tap Start a free trial."; return; }
+      if (!f.reportValidity()) { m.textContent = "Enter your email and choose a password (8+ characters), then tap Create new account."; return; }
       const { data, error } = await sb.auth.signUp({ email: f.email.value.trim(), password: f.password.value, options: { emailRedirectTo: appUrl() + "#/new-dojo" } });
       if (error) m.textContent = error.message;
       else if (!data.session) viewConfirmCode(f.email.value.trim(), "#/new-dojo", "staff");
@@ -6106,7 +6106,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 25</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 26</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
