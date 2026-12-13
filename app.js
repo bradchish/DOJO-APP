@@ -351,7 +351,8 @@ async function markContacted(id) {
 async function loadPlans() {
   return q(sb.from("plans").select("*").eq("active", true).order("amount"));
 }
-const planLabel = p => `${p.name} – ${money(p.amount)}${p.per_family ? " (whole family)" : ""}`;
+const PLAN_PER = { month: " a month", quarter: " a quarter", term: " a term" };
+const planLabel = p => `${p.name} – ${money(p.amount)}${PLAN_PER[p.billing_period] || ""}${p.per_family ? " (whole family)" : ""}`;
 
 // Works out who gets billed and how much: one invoice per family, one per student not in a family.
 function billingRun(students, families, plans) {
@@ -498,6 +499,11 @@ function bulkBar(count, actions, onAction) {
   el.innerHTML = `<span class="bulk-count"><b>${count}</b> selected</span>${actions.map(([k, l]) => `<button type="button" class="btn small ${k === "clear" ? "ghost" : ""}" data-bulk="${k}">${l}</button>`).join("")}`;
   el.onclick = e => { const b = e.target.closest("[data-bulk]"); if (b) onAction(b.dataset.bulk); };
 }
+// Tips: a short hint about a feature that's easy to miss. Tap × and it doesn't come back (Help › Show the tips again).
+const tipSeen = k => { try { return localStorage.getItem("kc-tip-" + k) === "1"; } catch { return false; } };
+const tipHtml = (k, html) => tipSeen(k) ? "" : `<div class="tip" data-tip="${k}"><span class="tip-i" aria-hidden="true">💡</span><span class="tip-t">${html}</span><button type="button" class="tip-x" data-tip-x="${k}" aria-label="Hide this tip">×</button></div>`;
+document.addEventListener("click", e => { const b = e.target.closest("[data-tip-x]"); if (!b) return;
+  try { localStorage.setItem("kc-tip-" + b.dataset.tipX, "1"); } catch { /* fine */ } b.closest(".tip")?.remove(); });
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
@@ -725,8 +731,8 @@ const trialDaysLeft = sc => sc && !sc.comped && sc.subscription_status === "tria
 // until it loads. Prices show on the web only.
 let PLANS = [
   { id: "starter", name: "Starter", limit: 50, locations: 1, price: "$29", priceYear: "$290", active: true },
-  { id: "club", name: "Club", limit: 150, locations: 2, price: "$49", priceYear: "$490", active: true },
-  { id: "academy", name: "Academy", limit: null, locations: null, price: "$79", priceYear: "$790", active: true }];
+  { id: "club", name: "Club", limit: 150, locations: 2, price: "$69", priceYear: "$690", active: true },
+  { id: "academy", name: "Academy", limit: null, locations: null, price: "$119", priceYear: "$1,190", active: true }];
 let subPlansLoaded = null;
 const loadSubPlans = () => subPlansLoaded || (subPlansLoaded = sb.from("subscription_plans").select("*").order("sort").then(r => {
   if (!r.error && r.data?.length) PLANS = r.data.map(p => ({ id: p.id, name: p.name, limit: p.students, locations: p.locations, price: p.price_month, priceYear: p.price_year, active: p.active }));
@@ -831,10 +837,14 @@ function init() {
     root.innerHTML = `<div class="auth"><h1>Almost there</h1><p class="muted">Open <b>config.js</b> and paste in your Supabase project URL and anon key, then upload it again.</p></div>`;
     return;
   }
+  // A password reset link lands here with "type=recovery" (or our own ?reset=1). Show "Choose a new password"
+  // straight away, even if you were logged out, instead of the login screen.
+  recovering = /type=recovery/.test(location.hash + location.search) || /[?&]reset=1/.test(location.search);
   sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
   sb.auth.onAuthStateChange((event, session) => {
-    if (event === "PASSWORD_RECOVERY") { setTimeout(viewNewPassword, 0); return; }
     const id = session?.user?.id || null;
+    if (event === "PASSWORD_RECOVERY") recovering = true;
+    if (recovering) { uid = id; ctx = null; setTimeout(viewNewPassword, 0); return; }
     if (id !== uid) { uid = id; ctx = null; setTimeout(route, 0); }
   });
   window.addEventListener("hashchange", route);
@@ -845,11 +855,27 @@ function init() {
     const i = e.target.closest('input[type="date"], input[type="time"]');
     if (i && !i.disabled && !i.readOnly && typeof i.showPicker === "function") { try { i.showPicker(); } catch { /* some browsers only allow it on direct taps */ } }
   });
+  // Every password box gets a "Show" button so people can check what they typed before signing up.
+  const addEyes = () => document.querySelectorAll('input[type="password"]:not([data-eye]), input[data-eye-shown]:not([data-eye])').forEach(i => {
+    if (i.id === "k-pin") return;   // the kiosk exit PIN stays hidden
+    i.setAttribute("data-eye", "1");
+    const w = document.createElement("span"); w.className = "pw-wrap"; i.parentNode.insertBefore(w, i); w.appendChild(i);
+    const b = document.createElement("button"); b.type = "button"; b.className = "pw-eye"; b.textContent = "Show"; b.setAttribute("aria-label", "Show password");
+    b.onclick = () => { const show = i.type === "password"; i.type = show ? "text" : "password"; b.textContent = show ? "Hide" : "Show"; b.setAttribute("aria-label", show ? "Hide password" : "Show password"); i.focus(); };
+    w.appendChild(b);
+  });
+  try { new MutationObserver(addEyes).observe(document.body, { childList: true, subtree: true }); } catch { /* ignore */ }
+  // Things pinned under the top bar (settings search, page contents) sit just below it, whatever its height.
+  const syncTopH = () => { const t = document.querySelector("header.top"); document.documentElement.style.setProperty("--top-h", (t ? Math.round(t.getBoundingClientRect().height) : 0) + "px"); };
+  try { new ResizeObserver(syncTopH).observe(document.body); } catch { /* old browsers: things just scroll */ }
+  window.addEventListener("hashchange", () => setTimeout(syncTopH, 50));
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => { /* optional */ });
   route();
 }
 
+let recovering = false;
 async function route() {
+  if (recovering) return viewNewPassword();
   try {
     if (leaveGuard && location.hash !== leaveGuard.hash) {
       // Leaving a page with changes not saved: stay put and ask first.
@@ -921,7 +947,7 @@ async function route() {
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
       forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments", shop: "payments", homework: "classes", events: "classes", org: "settings",
-      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings", alerts: "home", setup: "home" }[page] || page;
+      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings", alerts: "home", setup: "home", help: "home" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ home: viewHome, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
@@ -929,7 +955,7 @@ async function route() {
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
        bill: viewBill, library: () => viewLibrary(id), inbox: () => viewInbox(id), import: viewImport,
-       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide, homework: viewHomework, shop: viewShop, events: viewEvents, org: viewOrg }[page] || viewHome)();
+       invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide, help: viewHelp, homework: viewHomework, shop: viewShop, events: viewEvents, org: viewOrg }[page] || viewHome)();
   } catch (e) {
     console.error(e);
     const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
@@ -945,7 +971,7 @@ function shell(active) {
   const banner = left == null ? "" : `<div class="trialbar">Free trial: <b>${left} day${left === 1 ? "" : "s"} left</b>${IN_ANDROID_APP ? "" : ` · <a href="#/settings">Subscribe</a>`}</div>`;
   const pastDue = ctx.school.subscription_status === "past_due" && !ctx.school.comped
     ? `<div class="trialbar warn">Your last subscription payment didn't go through.${IN_ANDROID_APP ? "" : ` <a href="#/settings">Update billing</a>`}</div>` : "";
-  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong>${bellHtml("#/alerts")}</header>${banner}${pastDue}
+  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong><span class="hdr-r"><a class="hdr-help" href="#/help" aria-label="How ${esc(APP)} works" title="How it works">?</a>${bellHtml("#/alerts")}</span></header>${banner}${pastDue}
     <main id="view"></main>
     <nav class="tabs t${tabs.length}" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
 }
@@ -1010,7 +1036,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 23</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 24</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1038,7 +1064,7 @@ function viewAuth(mode, msg) {
     document.getElementById("forgot").onclick = guard(async () => {
       const email = f.email.value.trim();
       if (!email) { m.textContent = "Type your email above first, then tap Forgot password."; return; }
-      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: appUrl() });
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: appUrl() + "?reset=1" });
       m.style.color = error ? "" : "var(--ok)";
       m.textContent = error ? error.message : `If ${email} has an account, we've emailed a link to set a new password.`;
     });
@@ -1046,7 +1072,7 @@ function viewAuth(mode, msg) {
     body.innerHTML = `<p class="note" style="margin:0 0 12px">See your child's belt progress, attendance, invoices and forms. Use the email address your ${clubWord()} has on file. No password needed.</p>
       <form id="pf"><label>Your email<input type="email" name="who" required autocomplete="email" autocapitalize="off"></label>
       <button class="btn" type="submit">Email me a code</button></form>
-      <form id="cf" hidden><label>The code we sent you<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,12}" maxlength="12" placeholder="6 or 8 digits"></label>
+      <form id="cf" hidden><label>The code we sent you<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" maxlength="8" placeholder="6 digits"></label>
       <p class="note cf-link">If the email has a sign-in link instead of a code, open the link on this phone or computer.</p>
       <div class="actions"><button class="btn" type="submit">Sign in</button><button class="btn ghost" type="button" id="again">Start again</button></div></form>`;
     const pf = document.getElementById("pf"), cf = document.getElementById("cf");
@@ -1068,7 +1094,7 @@ function viewAuth(mode, msg) {
     cf.onsubmit = guard(async e => {
       e.preventDefault(); m.style.color = ""; m.textContent = "";
       const code = cf.code.value.replace(/\D/g, "");
-      if (code.length < 6) { m.textContent = "The code is 6 or 8 numbers long. Check the email and try again."; return; }
+      if (code.length < 6) { m.textContent = "The code is 6 numbers long. Check the email and try again."; return; }
       let error;
       try { ({ error } = await sb.auth.verifyOtp({ ...target, token: code, type: "email" })); }
       catch (x) { error = x; }
@@ -1080,15 +1106,93 @@ function viewAuth(mode, msg) {
 }
 
 function viewNewPassword() {
-  root.innerHTML = `<div class="auth"><h1>Choose a new password</h1>
-    <form id="f"><label>New password<input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
-    <button class="btn" type="submit">Save password</button></form><p id="msg" class="form-msg"></p></div>`;
-  document.getElementById("f").onsubmit = guard(async e => {
-    e.preventDefault();
-    const { error } = await sb.auth.updateUser({ password: e.target.password.value });
-    if (error) { document.getElementById("msg").textContent = error.message; return; }
-    toast("Password updated"); ctx = null; location.hash = "#/checkin"; route();
+  if (document.getElementById("np-f")) return;   // already showing
+  root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>Choose a new password</h1>
+    <p class="muted" id="np-wait">Checking your reset link…</p>
+    <form id="np-f" hidden><label>New password (8 or more characters)<input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+    <button class="btn" type="submit">Save new password</button></form>
+    <div id="np-bad" hidden><p>This reset link has expired or has already been used. Type your email and we'll send a new one.</p>
+      <form id="np-again"><label>Email<input type="email" name="email" required autocomplete="email"></label><button class="btn" type="submit">Email me a new link</button></form></div>
+    <p id="msg" class="form-msg"></p><p><button type="button" class="linkbtn" id="np-cancel">Back to sign in</button></p></div>`;
+  const msg = document.getElementById("msg"), f = document.getElementById("np-f");
+  const leave = () => { recovering = false; history.replaceState(null, "", appUrl() + "#/checkin"); ctx = null; route(); };
+  document.getElementById("np-cancel").onclick = () => { recovering = false; history.replaceState(null, "", appUrl()); sb.auth.signOut().finally(() => { uid = null; ctx = null; route(); }); };
+  // The link signs you in for a moment so you can set the password; wait for that (up to ~8 seconds).
+  (async () => {
+    for (let i = 0; i < 16; i++) {
+      const { data } = await sb.auth.getSession();
+      if (data.session) { document.getElementById("np-wait").hidden = true; f.hidden = false; f.password.focus(); return; }
+      await new Promise(r => setTimeout(r, 500));
+    }
+    document.getElementById("np-wait").hidden = true; document.getElementById("np-bad").hidden = false;
+  })();
+  f.onsubmit = guard(async e => {
+    e.preventDefault(); msg.textContent = "";
+    const { error } = await sb.auth.updateUser({ password: f.password.value });
+    if (error) { msg.textContent = error.message; return; }
+    toast("Password updated. You're signed in."); leave();
   });
+  document.getElementById("np-again").onsubmit = guard(async e => {
+    e.preventDefault();
+    const email = e.target.email.value.trim();
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: appUrl() + "?reset=1" });
+    msg.style.color = error ? "" : "var(--ok)";
+    msg.textContent = error ? error.message : `If ${email} has an account, we've emailed a new link. Open it on this phone or computer.`;
+  });
+}
+
+/* ---------- How it works: every part of the app in plain words ---------- */
+const GUIDE = [
+  { sec: "Every day", items: [
+    ["🏠", "Home", "#/home", "Your day at a glance: the next class, trials booked today, new sign-ups, overdue payments and students who haven't been in for a while.", ["Tap Check in on the next class to start.", "Missing students: tap Email or Text to send a \"we miss you\" message."]],
+    ["✅", "Check-in", "#/checkin", "Mark who came to class. This builds each student's attendance, which is used for grading readiness and class plans.", ["Pick the class from the tiles (or 📅 Timetable for another day).", "Tap a name to check them in. Tap again to undo.", "Self check-in mode lets students tap their own name on a tablet at the door."]],
+    ["💬", "Messages", "#/inbox", "Messages from parents, and your dojo group chat, in one place.", ["Tap a conversation to read and reply.", "Parents message you from their parent page."]] ] },
+  { sec: "People", items: [
+    ["👥", "Students", "#/students", "Everyone in your club: contact details, belt, attendance, payments and notes.", ["Tap + Add student, or import them all at once (Settings › Import).", "Tap Select to pick several people, then message, bill, archive or put them on hold together.", "Use the filters (Not seen, On hold, Overdue) to find people quickly."]],
+    ["👪", "Families", "#/families", "Brothers and sisters grouped together, so the family gets one invoice and one parent login.", ["Open a student and choose their family, or create a new one."]],
+    ["🙋", "Trials and enquiries", "#/leads", "People who've booked a free trial or asked about classes.", ["When they join, tap Make them a student so you don't retype anything."]],
+    ["📝", "Forms and waivers", "#/forms", "Sign-up forms, waivers and surveys that parents fill in online.", ["Send a form to a student's parent, or share your sign-up link on your website."]] ] },
+  { sec: "Classes and training", items: [
+    ["📅", "Classes and timetable", "#/classes", "Your weekly timetable. A class can run on several days (e.g. Mon, Wed and Fri).", ["Tap + Add class and tick the days it runs.", "Tap a class on the timetable to cancel one date, see bookings or set who's teaching."]],
+    ["🥋", "Grading", "#/grading", "Who's ready for their next belt, based on classes attended and time since their last grading.", ["Tap Select to record a grading for several students at once.", "Print certificates straight after."]],
+    ["🗓️", "Grading days", "#/gradings", "Plan a grading event: invite students, take payment and record results on the day."],
+    ["📚", "Syllabus", "#/syllabus", "What each belt needs to know, so students and parents can see their progress."],
+    ["🏅", "Certificates", "#/certificate/pick", "Belt certificates with your logo and signature, ready to print or email."] ] },
+  { sec: "Money", owner: true, items: [
+    ["💳", "Payments", "#/payments", "Every invoice: unpaid, overdue and paid.", ["Tap Select to email, remind or mark several invoices paid at once.", "Tap an invoice to see it or record a payment."]],
+    ["🧾", "Create invoices", "#/bill", "Bill everyone for a month, a term, a quarter or a number of classes, in one go."],
+    ["📋", "Membership plans", "#/settings/plans", "Your prices: e.g. Kids 2 classes a week, Family, Quarterly. Each plan can be billed every month, quarter or term."],
+    ["🔁", "Automatic billing", "#/settings/fees", "Let invoices go out by themselves each month, quarter or term."],
+    ["📈", "Reports", "#/reports", "Students joining and leaving, attendance and income over time."] ] },
+  { sec: "Setting up", owner: true, items: [
+    ["📦", "Import your students", "#/import", "Bring everyone across from another app or a spreadsheet. There's a ready-made Excel template to fill in.", ["Or email us your list and we'll set it up for free."]],
+    ["⚙️", "Settings", "#/settings", "Your club details, belts, fees, staff logins, locations and more.", ["Use the search box at the top, e.g. type \"password\" or \"belts\"."]],
+    ["🏢", "Organisation", "#/org", "Link branches or affiliated clubs: shared announcements, and shared belts, plans and certificates."] ] },
+  { sec: "For parents", items: [
+    ["👨‍👩‍👧", "The parent page", "#/settings/members", "Parents log in with their email (no password) to see belts, attendance, invoices and forms, book classes and message you."] ] }];
+async function viewHelp() {
+  const v = loading(), owner = isOwner();
+  const secs = GUIDE.filter(g => owner || !g.owner);
+  v.innerHTML = `<h2>How ${esc(APP)} works</h2>
+    <p class="muted">Each part of the app in plain words. Tap <b>Open</b> to go there. On any page, a <b>?</b> button explains that part.</p>
+    <div class="set-search"><input type="search" id="help-q" placeholder="What do you want to do? e.g. invoice, belts, check in" aria-label="Search the guide" autocomplete="off"></div>
+    <div class="card help-start"><h3 style="margin-top:0">Getting started, in order</h3><ol>
+      <li><a href="#/settings">Settings</a>: your club name and belts.</li><li><a href="#/classes">Classes</a>: add your weekly timetable.</li>
+      <li><a href="#/import">Import</a> or <a href="#/student/new">add</a> your students.</li><li><a href="#/checkin">Check in</a> at your next class.</li>
+      ${owner ? `<li><a href="#/settings/plans">Membership plans</a>, then <a href="#/bill">create invoices</a>.</li>` : ""}</ol></div>
+    <div id="help-list">${secs.map(g => `<section class="help-sec"><h3>${esc(g.sec)}</h3>${g.items.map(([ic, name, href, what, how]) => `
+      <div class="card help-item" data-words="${esc((name + " " + what + " " + (how || []).join(" ")).toLowerCase())}">
+        <div class="help-top"><span class="help-ic" aria-hidden="true">${ic}</span><div><strong>${esc(name)}</strong><p>${esc(what)}</p></div><a class="btn ghost small" href="${href}">Open</a></div>
+        ${how?.length ? `<ul class="help-how">${how.map(h => `<li>${esc(h)}</li>`).join("")}</ul>` : ""}</div>`).join("")}</section>`).join("")}</div>
+    <p class="muted" id="help-none" hidden>Nothing matches that. Try another word, or <a href="${esc(mailHref(SUPPORT, `${APP} question`, ""))}">ask us</a>.</p>
+    <div class="card"><h3 style="margin-top:0">Still stuck?</h3><p>Email <a href="${esc(mailHref(SUPPORT, `${APP} question`, ""))}">${esc(SUPPORT)}</a> and we'll help, or set things up for you.</p>
+      <div class="actions"><button type="button" class="btn ghost small" id="help-tips">💡 Show the tips again</button></div></div>`;
+  const qbox = document.getElementById("help-q");
+  qbox.oninput = () => { const w = qbox.value.trim().toLowerCase().split(/\s+/).filter(Boolean); let any = 0;
+    v.querySelectorAll(".help-item").forEach(el => { const on = w.every(x => el.dataset.words.includes(x)); el.hidden = !on; any += on; });
+    v.querySelectorAll(".help-sec").forEach(sc => { sc.hidden = ![...sc.querySelectorAll(".help-item")].some(x => !x.hidden); });
+    document.getElementById("help-none").hidden = !!any; };
+  document.getElementById("help-tips").onclick = () => { try { Object.keys(localStorage).filter(k => k.startsWith("kc-tip-")).forEach(k => localStorage.removeItem(k)); } catch { /* fine */ } toast("Tips will show again"); };
 }
 
 // Instructors invited by a dojo: create a login with the invited email (or sign in), then they join automatically.
@@ -1121,7 +1225,7 @@ function viewJoin() {
 function viewConfirmCode(email, nextHash, back, notYetConfirmed) {
   root.innerHTML = `<div class="auth"><img src="icon-192.png" alt="" width="64" height="64" class="logo"><h1>Check your email</h1>
     <p class="muted">${notYetConfirmed ? "Your email isn't confirmed yet. " : ""}We've emailed a code to <b>${esc(email)}</b>. Type it in below. It can take a minute, so check your spam folder too.</p>
-    <form id="cf" style="margin-top:16px"><label>Your code<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,12}" maxlength="12" placeholder="6 or 8 digits"></label>
+    <form id="cf" style="margin-top:16px"><label>Your code<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" maxlength="8" placeholder="6 digits"></label>
       <div class="actions"><button class="btn" type="submit">Confirm and continue</button><button class="btn ghost" type="button" id="resend">Send a new code</button></div>
       <p class="note">If the email has a link instead of a code, you can open the link on this phone or computer.</p>
       <button type="button" class="linkbtn" id="back" style="margin-top:12px">Use a different email</button></form>
@@ -1132,7 +1236,7 @@ function viewConfirmCode(email, nextHash, back, notYetConfirmed) {
   cf.onsubmit = guard(async e => {
     e.preventDefault(); m.style.color = ""; m.textContent = "";
     const code = cf.code.value.replace(/\D/g, "");
-    if (code.length < 6) { m.textContent = "The code is 6 or 8 numbers long. Check the email and try again."; return; }
+    if (code.length < 6) { m.textContent = "The code is 6 numbers long. Check the email and try again."; return; }
     const btn = cf.querySelector("button[type=submit]"); btn.disabled = true;
     let error;
     try { ({ error } = await sb.auth.verifyOtp({ email, token: code, type: "signup" })); }
@@ -1412,7 +1516,8 @@ function automationSettingsHtml(sc) {
       <label><input type="radio" name="ab_mode" value="review" ${mode === "review" ? "checked" : ""}>Prepare them for me to check and send (drafts)</label>
       <label><input type="radio" name="ab_mode" value="auto" ${mode === "auto" ? "checked" : ""}>Fully automatic: create and email them</label></div>
     <div class="ab-more">
-    <label>Bill every<select name="ab_cycle">${opt("month", "Month", cycle)}${opt("term", "School term", cycle)}</select></label>
+    <label>Bill every<select name="ab_cycle">${opt("month", "Month", cycle)}${opt("quarter", "Quarter (Jan, Apr, Jul, Oct)", cycle)}${opt("term", "School term", cycle)}</select></label>
+    <p class="note" style="margin-top:-4px">This is the usual schedule. A plan can have its own (Settings › Membership plans › Billed every), e.g. a quarterly plan.</p>
     <div class="grid2"><label>Day of the month to bill<input name="ab_day" type="number" min="1" max="28" value="${b.day ?? 1}"></label>
       <label>For terms: days before the term starts<input name="ab_days_before" type="number" min="0" max="60" value="${b.days_before ?? 14}"></label></div>
     <div class="grid2"><label>Invoices are due after (days)<input name="ab_due_days" type="number" min="0" max="90" value="${b.due_days ?? 14}"></label>
@@ -2402,9 +2507,10 @@ async function viewHome() {
       <p class="sub">${a.class_id ? esc(a.classes?.name || "One class") : "Everyone"} · ${a.expires_on ? `shows until ${fmtDate(a.expires_on)}` : "no end date"} · ${a.emailed_at ? `emailed ${fmtDate(a.emailed_at)}` : `<button type="button" class="linkbtn" data-ann-mail="${a.id}">Email it now</button>`}</p></div>`;
 
   v.innerHTML = `${planBanner(usage)}
+    ${tipHtml("home-guide", `New to ${esc(APP)}? <a href="#/help">See what each part does</a>, in plain words. The <b>?</b> buttons explain things where you are.`)}
     ${owner && students.length < 5 ? `<section class="card notice free-setup"><h2 style="margin-top:0">Moving from another app?</h2>
       <p>Bring your students, families, belts and attendance across from Gymdesk, Revolutionise Sport, Clubworx, Spark, a spreadsheet and more.</p>
-      <div class="actions"><a class="btn" href="#/import">Import members</a><a class="btn ghost" href="${esc(freeSetupMail())}">🎁 Free setup: we'll do it</a></div></section>` : ""}
+      <div class="actions"><a class="btn" href="#/import">Import members</a><button type="button" class="btn ghost" data-setup-tpl>⬇ Excel template</button><a class="btn ghost" href="${esc(freeSetupMail())}">🎁 Free setup: we'll do it</a></div></section>` : ""}
     <div class="card today">
       ${next ? `<p class="eyebrow">${when}</p><h2 style="margin:2px 0 4px">${esc(next.name)}</h2><p class="stat">${esc(classWhen(next))}</p>
         <div class="actions"><button class="btn" id="go-checkin">Check in</button><a class="btn ghost" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`
@@ -2444,7 +2550,9 @@ async function viewHome() {
       ${head("h3", "This month", "reports", "")}
       <div class="kpis"><div><b>${thisM.active}</b><span>active</span></div><div><b>+${thisM.new}</b><span>new</span></div><div><b>${thisM.lost ? "−" + thisM.lost : "0"}</b><span>left</span></div><div><b>${money(rep.owing)}</b><span>owing</span></div></div>
       <a class="btn ghost small" href="#/reports" style="margin-top:12px">Full report</a></section>` : ""}
-    <p class="note" style="text-align:center">Tap any ${helpBtn("home")} for help. <a href="${esc(mailHref(SUPPORT, `${APP} support – ${school}`, ""))}">Contact support</a></p>`;
+    <p class="note" style="text-align:center">Tap any ${helpBtn("home")} for help, or read <a href="#/help">how ${esc(APP)} works</a>. <a href="${esc(mailHref(SUPPORT, `${APP} support – ${school}`, ""))}">Contact support</a></p>
+    <div class="home-out"><a class="btn ghost small" href="#/help">📖 How it works</a><button type="button" class="btn ghost small" id="home-out">Sign out</button></div>`;
+  const ho = document.getElementById("home-out"); if (ho) ho.onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
   setupCard(v).catch(() => {});
   fillOrgHome(document.getElementById("org-home")).catch(() => null);
 
@@ -2608,6 +2716,7 @@ async function viewCheckin() {
   void reviewCount; void overdueN;
 
   v.innerHTML = `${chips.length ? `<div class="chips" aria-label="Today">${chips.join("")}</div>` : ""}
+    ${tipHtml("checkin", "Tap a class tile to choose the class, then tap a name to check them in (tap again to undo). <b>📅 Timetable</b> shows other days.")}
     <div class="card ci-pick">
       <div class="ci-pick-top"><label class="ci-date-l">Date<input type="date" id="ci-date" value="${ci.date}"></label>
         <button type="button" class="btn ghost small" id="ci-tt">📅 Timetable</button></div>
@@ -2940,7 +3049,7 @@ async function setupSteps() {
     ["ranks", "Set up your belts", "Your grades, colours and stripes, and kids ranks if you use them.", "#/settings/grading", !!sc.ranks],
     ["plans", "Add membership plans", "Prices for each kind of membership, and how many classes each includes.", "#/settings/plans", plans > 0],
     ["pay", "Choose how members pay", "Bank transfer, PayID, cash or a payment link. Shown on every invoice.", "#/settings/fees", Object.values(pm).some(v => v && (v.on || v === true))],
-    ["students", "Bring in your students", "Import them from your old app or a spreadsheet, or add them one by one. (Or ask us to do it for free.)", "#/import", students > 0],
+    ["students", "Bring in your students", "Import them from your old app or a spreadsheet (there's a ready-made Excel template on the import page), or add them one by one. (Or ask us to do it for free.)", "#/import", students > 0],
     ["parents", "Give parents access", "Add each family's email so parents can see progress, pay and message you.", "#/families", guardians > 0],
     ["forms", "Set up your membership form", "Parents fill it in and sign on their phone.", "#/forms", forms > 0],
     ["certs", "Design your grading certificate", "Use the standard design or upload your own.", "#/cert-design", certs],
@@ -3029,6 +3138,7 @@ async function viewStudents(startFilter) {
     sorts: [["name", "Name A–Z"], ["seen", "Least recently seen"], ["belt", "Belt (highest first)"], ["age", "Age (youngest first)"]] });
 
   v.innerHTML = `${subnav("students")}${planBanner(usage)}
+    ${tipHtml("people-select", "Tap <b>Select</b> next to the search box to pick several people, then message, bill, archive or put them on hold together. <b>Sort &amp; filter</b> finds people who haven't been in, are on hold or owe money.")}
     <div class="bar"><input type="search" id="s-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost fbtn" id="s-filt" aria-haspopup="dialog">Sort & filter</button><span id="sel-slot">${selectToggle(false)}</span><a class="btn" href="#/student/new">Add</a></div>
     <div id="s-active-f"></div>
     <div class="seg" id="s-seg" role="group" aria-label="Show">${FILTERS.map(([k,l]) => `<button type="button" data-f="${k}">${l}${counts[k] && k !== "active" && k !== "archived" ? ` <b>${counts[k]}</b>` : ""}</button>`).join("")}</div>
@@ -3554,6 +3664,7 @@ async function viewGrading() {
   v.innerHTML = `${trainNav("grading")}
     <div class="hrow-wrap">${head("h2", "Grading readiness", "readiness", "")}<a class="btn ghost small" href="#/certificate/pick">🏅 Create certificate</a></div>
     <p class="stat"><b>${ready}</b> of ${rows.length} students are ready: at least <b>${ctx.school.grading_min_classes}</b> classes and <b>${ctx.school.grading_min_months}</b> months since their last grading${ctx.school.grading_need_syllabus ? ", and their syllabus finished" : ""}.${isOwner() ? ` <a href="#/settings">Change</a>` : ""}</p>
+    ${tipHtml("grade-select", "Tap <b>Select</b> to pick several students, then record their grading or make certificates for all of them at once.")}
     <div class="bar" style="justify-content:space-between"><label style="margin:0"><input type="checkbox" id="g-only">Only show students who are ready</label><span id="sel-slot"></span></div>
     <p class="stat" id="g-selall"></p>
     <div class="list" id="g-list"></div>`;
@@ -3798,6 +3909,70 @@ async function viewThread(id) {
   });
 }
 
+/* ---------- a blank Excel spreadsheet to fill in for setup ---------- */
+// A tiny .xlsx writer (stored zip, inline strings), so the template opens straight in Excel, Numbers or Google Sheets.
+function makeXlsx(sheets) {
+  const enc = new TextEncoder(), x = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const col = i => { let s = ""; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+  const sheetXml = (rows, widths) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+    + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<cols>${(widths || []).map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>`
+    + rows.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => `<c r="${col(ci)}${ri + 1}" t="inlineStr"${ri === 0 ? ' s="1"' : ""}><is><t xml:space="preserve">${x(v)}</t></is></c>`).join("")}</row>`).join("")
+    + `</sheetData></worksheet>`;
+  const files = [
+    ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`],
+    ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${x(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ...sheets.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, sheetXml(s.rows, s.widths)])];
+  // zip, no compression
+  const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = crcT[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const parts = [], central = []; let off = 0;
+  for (const [name, text] of files) {
+    const nb = enc.encode(name), db = enc.encode(text), c = crc(db);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+    h.setUint32(14, c, true); h.setUint32(18, db.length, true); h.setUint32(22, db.length, true); h.setUint16(26, nb.length, true);
+    parts.push(new Uint8Array(h.buffer), nb, db);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+    ch.setUint32(16, c, true); ch.setUint32(20, db.length, true); ch.setUint32(24, db.length, true); ch.setUint16(28, nb.length, true); ch.setUint32(42, off, true);
+    central.push(new Uint8Array(ch.buffer), nb);
+    off += 30 + nb.length + db.length;
+  }
+  const csize = central.reduce((a, b) => a + b.length, 0), end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, csize, true); end.setUint32(16, off, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+// The headings match what the importer recognises, so everything lines up by itself when it's brought back in.
+const TEMPLATE_COLS = ["First name", "Last name", "Date of birth", "Email", "Mobile", "Parent name", "Parent email", "Parent phone", "Family",
+  "Belt", "Stripes", "Join date", "Membership", "Emergency contact", "Emergency phone", "Medical", "Notes"];
+function downloadSetupTemplate() {
+  const belt = (allBelts()[1] || allBelts()[0] || "White"), first = allBelts()[0] || "White";
+  const rows = [TEMPLATE_COLS,
+    ["John", "Smith", "14/03/2015", "", "", "Sarah Smith", "sarah.smith@example.com", "0400 000 000", "Smith", belt, "1", "01/02/2024", "", "Sarah Smith", "0400 000 000", "Asthma (has a puffer)", "Example row: delete me"],
+    ["Jane", "Smith", "02/09/2017", "", "", "Sarah Smith", "sarah.smith@example.com", "0400 000 000", "Smith", first, "0", "05/08/2025", "", "Sarah Smith", "0400 000 000", "", "Same family as John: same Family name"],
+    ["Alex", "Brown", "21/11/1990", "alex@example.com", "0411 111 111", "", "", "", "", first, "", "10/01/2026", "", "Sam Brown", "0422 222 222", "", "An adult student: no parent needed"]];
+  const help = [["How to fill this in"],
+    ["1. One row per student. Delete the three example rows (John, Jane and Alex) first."],
+    ["2. Only First name and Last name are needed. Leave anything you don't know empty."],
+    ["3. Dates: day/month/year, e.g. 14/03/2015."],
+    ["4. Brothers and sisters: give them the same Family name so they share one invoice and one parent login."],
+    ["5. Children: put the parent's name, email and phone in the Parent columns. The parent email is how they log in to see progress."],
+    ["6. Belt: type it the way you say it (e.g. Orange). You can match it to your belts when you import."],
+    [`7. Save it, then in ${APP} go to People › Import (or Settings › Import, Xero and backups) and choose this file.`],
+    ["Stuck? Email it to us and we'll set it up for you for free: " + SUPPORT]];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(makeXlsx([{ name: "Students", rows, widths: TEMPLATE_COLS.map(c => Math.max(12, c.length + 4)) }, { name: "How to fill this in", rows: help, widths: [110] }]));
+  a.download = `${APP} students template.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+  toast("Template downloaded. Open it in Excel or Google Sheets.");
+}
+const templateCard = () => `<div class="card tpl-card"><p style="margin:0"><strong>📄 Starting from scratch, or from paper?</strong> Download our ready-made spreadsheet, fill in your students, then bring it back here.</p>
+  <div class="actions" style="margin-top:10px"><button type="button" class="btn small" data-setup-tpl>⬇ Download the Excel template</button></div></div>`;
+document.addEventListener("click", e => { if (e.target.closest("[data-setup-tpl]")) { e.preventDefault(); downloadSetupTemplate(); } });
+
 /* ---------- import from another app: members and attendance history ---------- */
 const GENERIC_STEPS = `<ol><li>Look for <b>Export</b> or <b>Download</b> on your member list, or in <b>Reports</b>.</li>
   <li>Include everyone you want to keep (current and past members), then download it as <b>CSV</b> or <b>Excel</b>.</li>
@@ -3967,6 +4142,7 @@ async function viewImport() {
     let body = "";
     if (st.step === 0) body = `
       ${last && daysAgo(last.at.slice(0, 10)) <= 14 ? `<div class="card"><p style="margin-top:0">Last import ${fmtDate(last.at)}: ${esc(last.summary)}.</p><button type="button" class="btn ghost small" id="im-undo">Undo that import</button></div>` : ""}
+      ${st.what === "members" ? templateCard() : ""}
       <div class="card"><label style="margin-top:0">What are you bringing across?<select id="im-what">${opt("members", "Members (students and families)", st.what)}${opt("attendance", "Attendance history (import members first)", st.what)}</select></label>
         <label>Where from?<select id="im-app">${IMPORT_APPS.map(a => opt(a.id, a.name, st.app)).join("")}</select></label>
         <div class="im-steps"><p class="flabel">How to get your file out of ${esc(appOf().name)}</p>${appOf().steps}</div>
@@ -5013,7 +5189,8 @@ function classFields(c = {}) {
   const kind = classKind(c);
   return `<label>Name<input name="name" required maxlength="80" value="${esc(c.name)}" placeholder="e.g. ${clubType().sample}"></label>
     <label>How often<select name="kind">${opt("weekly", "Every week", kind)}${opt("range", "Every week between two dates", kind)}${opt("once", "Once only (one-off)", kind)}${opt("times", "A set number of weeks", kind)}</select></label>
-    <div class="cls-weekly"><label>Day<select name="weekday">${DAYS.map((d, i) => opt(i, d, c.weekday ?? 1)).join("")}</select></label></div>
+    <div class="cls-weekly"><span class="flabel">Days</span><div class="day-pick" role="group" aria-label="Days of the week">${[1, 2, 3, 4, 5, 6, 0].map(i => `<label class="day-chip"><input type="checkbox" name="days" value="${i}" ${(c._days || [c.weekday ?? 1]).includes(i) ? "checked" : ""}><span>${DAYS[i].slice(0, 3)}</span></label>`).join("")}</div>
+      <p class="note cls-days-note">Tick every day this class runs, e.g. Mon, Wed and Fri. Each day shows on the timetable, and changes here apply to all of them.</p></div>
     <div class="grid2 cls-dated"><label><span class="cls-date-l">${kind === "times" ? "First class" : kind === "range" ? "From" : "Date"}</span><input type="date" name="starts_on" value="${esc(c.starts_on || "")}"></label>
       <label class="cls-times">Number of weeks<input type="number" name="repeats" min="2" max="52" value="${c.repeats >= 2 ? c.repeats : 4}"></label>
       <label class="cls-range">To<input type="date" name="ends_on" value="${esc(kind === "range" ? c.ends_on || "" : "")}"></label></div>
@@ -5067,15 +5244,20 @@ function classRec(f) {
   }
   if (r.end_time && r.end_time <= r.start_time) throw new Error("Finish time must be after the start time");
   r.term_only = (k === "weekly" || k === "range") && f.term_only.checked;
-  if (k === "weekly") Object.assign(r, { weekday: Number(f.weekday.value), starts_on: null, ends_on: null, repeats: null });
+  const days = [...f.querySelectorAll('input[name="days"]:checked')].map(x => Number(x.value));
+  if ((k === "weekly" || k === "range") && !days.length) throw new Error("Tick at least one day");
+  r._days = k === "weekly" || k === "range" ? days : null;
+  if (k === "weekly") Object.assign(r, { weekday: days[0], starts_on: null, ends_on: null, repeats: null });
   else if (k === "range") {
-    const a = f.starts_on.value, b = f.ends_on.value, wd = Number(f.weekday.value);
+    const a = f.starts_on.value, b = f.ends_on.value;
     if (!a || !b) throw new Error("Choose the first and last dates");
     if (b < a) throw new Error("The last date must be after the first date");
-    let first = a; while (dowOf(first) !== wd && first <= b) first = addDays(first, 1);
-    if (first > b) throw new Error(`There's no ${DAYS[wd]} between those dates`);
     if (a === b) throw new Error("For a single date, choose Once only");
-    Object.assign(r, { weekday: wd, starts_on: a, ends_on: b, repeats: null });
+    for (const wd of days) {
+      let first = a; while (dowOf(first) !== wd && first <= b) first = addDays(first, 1);
+      if (first > b) throw new Error(`There's no ${DAYS[wd]} between those dates`);
+    }
+    Object.assign(r, { weekday: days[0], starts_on: a, ends_on: b, repeats: null });
   } else {
     if (!f.starts_on.value) throw new Error("Choose the date");
     const n = k === "once" ? 1 : Math.max(2, Math.min(52, Number(f.repeats.value) || 2));
@@ -5083,18 +5265,43 @@ function classRec(f) {
   }
   return r;
 }
-function classSheet(c, after) {
+// A class that runs on several days (Mon, Wed, Fri) is stored as one class per day, linked by series_id,
+// so check-in, bookings and billing work exactly as before. Editing one edits them all.
+async function classSiblings(c) {
+  if (!c?.id) return [];
+  if (!c.series_id) return [c];
+  const rows = await q(sb.from("classes").select("*").eq("series_id", c.series_id).eq("active", true));
+  return rows.length ? rows : [c];
+}
+async function classSheet(c, after) {
   const isNew = !c?.id;
-  const f = sheet(isNew ? "Add a class" : `Edit ${c.name}`, `${classFields(c || { start_time: "17:00", end_time: "18:00" })}
-    ${isNew ? "" : `<div class="actions"><button type="button" class="btn ghost small" data-post>📣 Post to socials</button><button type="button" class="btn danger small" data-rm>Remove class</button></div>`}`, async f => {
-    const r = classRec(f);
-    if (isNew) await q(sb.from("classes").insert(r)); else await q(sb.from("classes").update(r).eq("id", c.id));
-    toast(isNew ? "Class added" : "Class saved"); after?.();
+  const sibs = isNew ? [] : await classSiblings(c);
+  const shown = c ? { ...c, _days: sibs.length ? [...new Set(sibs.map(x => x.weekday))] : [c.weekday] } : { start_time: "17:00", end_time: "18:00" };
+  const dayNames = sibs.length > 1 ? sibs.map(x => DAYS[x.weekday].slice(0, 3)).join(", ") : "";
+  const f = sheet(isNew ? "Add a class" : `Edit ${c.name}`, `${classFields(shown)}
+    ${isNew ? "" : `<div class="actions"><button type="button" class="btn ghost small" data-post>📣 Post to socials</button><button type="button" class="btn danger small" data-rm>Remove class${dayNames ? ` (${dayNames})` : ""}</button></div>`}`, async f => {
+    const r = classRec(f), days = r._days; delete r._days;
+    if (!days) {   // a dated class (once only, or a set number of weeks): one row
+      if (isNew) await q(sb.from("classes").insert(r));
+      else { await q(sb.from("classes").update({ ...r, series_id: null }).eq("id", c.id));
+        const extra = sibs.filter(x => x.id !== c.id); if (extra.length) await q(sb.from("classes").update({ active: false }).in("id", extra.map(x => x.id))); }
+      toast(isNew ? "Class added" : "Class saved"); return after?.();
+    }
+    const series = days.length > 1 ? (c?.series_id || crypto.randomUUID()) : (sibs.length > 1 ? c.series_id : null);
+    const byDay = new Map(sibs.map(x => [x.weekday, x]));
+    const gone = sibs.filter(x => !days.includes(x.weekday));
+    if (gone.length && !confirm(`Take ${gone.map(x => DAYS[x.weekday]).join(" and ")} off the timetable? Past attendance is kept.`)) return false;
+    for (const wd of days) {
+      const row = { ...r, weekday: wd, series_id: series }, have = byDay.get(wd);
+      if (have) await q(sb.from("classes").update(row).eq("id", have.id)); else await q(sb.from("classes").insert(row));
+    }
+    if (gone.length) await q(sb.from("classes").update({ active: false }).in("id", gone.map(x => x.id)));
+    toast(isNew ? (days.length > 1 ? `Class added on ${days.length} days` : "Class added") : "Class saved"); after?.();
   }, isNew ? "Add class" : "Save class");
   bindClassFields(f);
   f.querySelector("[data-rm]")?.addEventListener("click", guard(async () => {
-    if (!confirm("Remove this class from the timetable? Past attendance is kept.")) return;
-    await q(sb.from("classes").update({ active: false }).eq("id", c.id)); f.closest(".sheet-wrap").remove(); toast("Class removed"); after?.();
+    if (!confirm(`Remove this class${dayNames ? ` on ${dayNames}` : ""} from the timetable? Past attendance is kept.`)) return;
+    await q(sb.from("classes").update({ active: false }).in("id", (sibs.length ? sibs : [c]).map(x => x.id))); f.closest(".sheet-wrap").remove(); toast("Class removed"); after?.();
   }));
   f.querySelector("[data-post]")?.addEventListener("click", () => { f.closest(".sheet-wrap").remove(); postClass(c); });
 }
@@ -5157,7 +5364,7 @@ async function viewClasses() {
     const upcoming = special.filter(c => classCurrent(c, today)), finished = special.filter(c => !classCurrent(c, today));
     const row = c => `<button type="button" class="row cls" data-cls="${c.id}"><span><strong>${esc(c.name)}</strong>${c.audience ? ` <span class="tag">${esc(c.audience)}</span>` : ""}
       <span class="sub">${classKind(c) === "weekly" ? DAYS[c.weekday] : esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}${c.term_only ? " · 🏫 " + termTag(c) : ""}${c.counts_to_plan === false ? " · not counted in plans" : ""}</span></span><span class="muted">Edit</span></button>`;
-    v.innerHTML = `${trainNav("classes")}
+    v.innerHTML = `${trainNav("classes")}${tipHtml("classes", "Tap a class to edit it. A class can run on several days: tick Mon, Wed and Fri in one go. To cancel a single date or set who's teaching, tap it on the timetable.")}
       <div class="hrow-wrap"><div class="seg" id="cls-mode" role="group" aria-label="View">${[["list", "List"], ["timetable", "Timetable"]].map(([k, l]) => `<button type="button" data-mode="${k}" class="${mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="actions" style="margin:0"><button type="button" class="btn small" id="cls-add">+ Add a class</button></div></div>
       ${locSeg(kc14.locs, loc)}
@@ -5272,6 +5479,7 @@ async function viewPayments() {
       : `<div class="card"><p class="muted">Invoices you create from now on are grouped by billing period here, showing who has paid, who hasn't, and who hasn't been invoiced.</p></div>`}
     <h3>All invoices</h3>
     <div class="seg" id="p-seg" role="group" aria-label="Show">${[["unpaid","Unpaid"],["overdue","Overdue"],["unsent","Not emailed"],["paid","Paid"],["draft","Drafts"],["all","All"]].map(([k,l]) => `<button type="button" data-f="${k}">${l}</button>`).join("")}</div>
+    ${tipHtml("pay-select", "Tap <b>Select</b> to pick several invoices, then email them, send reminders or mark them paid together.")}
     <div class="bar"><input type="search" id="p-q" placeholder="Search name or invoice" aria-label="Search invoices"><span id="sel-slot"></span></div>
     <div class="list" id="p-list"></div>`;
 
@@ -5877,7 +6085,7 @@ async function viewSettings(id) {
     grp("data", "📦", "Import, Xero and backups", "Bring members across, export for your accountant, download backups", `
       <p style="margin-top:0"><strong>Import from another app</strong> ${helpBtn("import")}</p>
       ${desc("Moving from Gymdesk, Revolutionise Sport, Clubworx, Spark, Kicksite, Zen Planner, Mindbody or a spreadsheet? Bring your members and attendance across in a few minutes.")}
-      <div class="actions"><a class="btn" href="#/import">Import members</a><a class="btn ghost" href="${esc(freeSetupMail())}">🎁 Ask for free setup</a></div>
+      <div class="actions"><a class="btn" href="#/import">Import members</a><button type="button" class="btn ghost" data-setup-tpl>⬇ Excel template</button><a class="btn ghost" href="${esc(freeSetupMail())}">🎁 Ask for free setup</a></div>
       <p class="note">Rather we did it? Setup is free: send us your export and we'll bring everything across for you.</p>
       <p style="margin-top:18px"><strong>Accounting export for Xero</strong> ${helpBtn("xero")}</p>
       <form id="xf"><div class="grid2"><label>From<input type="date" name="from" value="${fy}"></label><label>To<input type="date" name="to" value="${todayIso()}"></label></div>
@@ -5895,12 +6103,12 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 23</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 24</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
     if (i >= 0) groups[i] = groups[i].replace(/<\/div><\/details>$/, `<form id="f-push" class="sform">${pushBoxHtml(myN, STAFF_PUSH)}<div class="sform-foot"><button class="btn small" type="submit">Save</button></div></form></div></details>`); }
-  v.innerHTML = `<h2>Settings</h2>
+  v.innerHTML = `<div class="set-head"><h2>Settings</h2><span class="actions" style="margin:0"><a class="btn ghost small" href="#/help">📖 How it works</a><button type="button" class="btn ghost small" id="out3">Sign out</button></span></div>
     <div class="set-search"><input type="search" id="set-q" placeholder="Search settings, e.g. belts, password, PayID" aria-label="Search settings" autocomplete="off"></div>
     <p class="note" id="set-hint">Tap a section to open it. Each part has its own Save button, and we'll check with you before you leave with changes not saved.</p>
     <div class="sgroups">${groups.join("")}</div>
@@ -5990,6 +6198,7 @@ async function viewSettings(id) {
   const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
   document.getElementById("out").onclick = signOut;
   document.getElementById("out2").onclick = signOut;
+  document.getElementById("out3").onclick = signOut;
   v.onclick = guard(async e => {
     const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy);
     const r = e.target.closest("[data-rmplan]"); if (!r) return;
@@ -6051,7 +6260,8 @@ async function viewSettings(id) {
         if (!f.pname.value.trim() || f.amount.value === "") throw new Error("Give the plan a name and an amount");
         const rec = { name: f.pname.value.trim(), amount: Number(f.amount.value), per_family: f.per_family.checked, stripe_link: link,
           class_limit: f.class_limit.value === "" ? null : Number(f.class_limit.value), limit_period: f.class_limit.value === "" ? null : f.limit_period.value,
-          holiday_classes: f.class_limit.value !== "" && f.limit_period.value === "term" ? f.holiday_classes.value : "free" };
+          holiday_classes: f.class_limit.value !== "" && f.limit_period.value === "term" ? f.holiday_classes.value : "free",
+          ...(f.billing_period ? { billing_period: f.billing_period.value || null } : {}) };
         if (f.dataset.plan === "new") await q(sb.from("plans").insert(rec));
         else await q(sb.from("plans").update(rec).eq("id", f.dataset.plan));
         commitForm(f);
@@ -6102,6 +6312,8 @@ async function viewSettings(id) {
 function planFields(p) {
   return `<div class="grid2"><label>Name<input name="pname" required maxlength="60" value="${esc(p.name)}" placeholder="e.g. Kids 2x week"></label>
     <label>Amount per invoice<input name="amount" type="number" min="0" step="0.01" required value="${p.amount ?? ""}"></label></div>
+    <label>Billed every<select name="billing_period">${opt("", "Same as your automatic billing", p.billing_period || "")}${opt("month", "Month", p.billing_period)}${opt("quarter", "Quarter (Jan, Apr, Jul, Oct)", p.billing_period)}${opt("term", "School term", p.billing_period)}</select></label>
+    <p class="note" style="margin-top:-4px">The amount is for one ${p.billing_period === "quarter" ? "quarter" : p.billing_period === "term" ? "term" : p.billing_period === "month" ? "month" : "invoice"}. Automatic billing sends each plan's invoices on its own schedule, so monthly and quarterly members can be in the same ${clubWord()}.</p>
     <label><input type="checkbox" name="per_family" ${p.per_family ? "checked" : ""}>One price covers the whole family</label>
     <div class="grid2"><label>Classes allowed (leave empty for unlimited) ${helpBtn("allowance")}<input name="class_limit" type="number" min="0" max="1000" value="${p.class_limit ?? ""}" placeholder="Unlimited"></label>
       <label>Per<select name="limit_period">${PERIODS.map(([k, l]) => opt(k, l, p.limit_period || "week")).join("")}</select></label></div>
@@ -7499,7 +7711,7 @@ function orgStandardsHtml(org, stds, myPlans, myCerts, owner) {
 // What gets shared, read from the head club's own records as they are now.
 async function orgStdData(kind, sourceId) {
   if (kind === "ranks") { const sc = await q(sb.from("schools").select("ranks,belts,max_stripes").eq("id", ctx.school.id).single()); if (!sc.ranks) throw new Error("Set up your belt ranks first (Settings › Grading)"); return { ranks: sc.ranks, belts: sc.belts, max_stripes: sc.max_stripes }; }
-  if (kind === "plan") { const p = await q(sb.from("plans").select("name,amount,per_family,class_limit,limit_period,holiday_classes").eq("id", sourceId).maybeSingle()); if (!p) throw new Error("That plan has been removed"); return p; }
+  if (kind === "plan") { const p = await q(sb.from("plans").select("name,amount,per_family,class_limit,limit_period,holiday_classes,billing_period").eq("id", sourceId).maybeSingle()); if (!p) throw new Error("That plan has been removed"); return p; }
   const d = await q(sb.from("cert_designs").select("name,layout,image").eq("id", sourceId).maybeSingle()); if (!d) throw new Error("That design has been deleted"); return d;
 }
 async function orgShareSheet(kind, st, after) {
@@ -7536,7 +7748,7 @@ async function orgUseStandard(st, state) {
   if (st.kind === "plan") {
     const have = state.myPlans.find(p => p.org_standard_id === st.id);
     const rec = { name: d.name || st.name, amount: Number(d.amount) || 0, per_family: !!d.per_family, class_limit: d.class_limit ?? null, limit_period: d.limit_period ?? null,
-      holiday_classes: d.holiday_classes || "free", org_standard_id: st.id, org_copied_at: now };
+      holiday_classes: d.holiday_classes || "free", billing_period: d.billing_period || null, org_standard_id: st.id, org_copied_at: now };
     if (have) { if (!confirm(`Replace your copy of "${have.name}" with ${st.name} as it is now? Any changes you made to your copy (like its price) are overwritten.`)) return false;
       await q(sb.from("plans").update(rec).eq("id", have.id)); }
     else await q(sb.from("plans").insert(rec));

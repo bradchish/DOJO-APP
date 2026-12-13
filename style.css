@@ -168,7 +168,7 @@ main.members{max-width:640px;margin:0 auto;padding:16px}
 /* version 7: forms, settings menu, mobile sign-in */
 main.wide{max-width:1060px}
 .settings-wrap{display:block}
-.toc{position:sticky;top:0;z-index:4;display:flex;gap:6px;overflow-x:auto;background:var(--bg);padding:8px 0 10px;margin:0 -16px 8px;padding-left:16px;padding-right:16px;border-bottom:1px solid var(--line);scrollbar-width:none}
+.toc{position:sticky;top:var(--top-h,0px);z-index:4;display:flex;gap:6px;overflow-x:auto;background:var(--bg);padding:8px 0 10px;margin:0 -16px 8px;padding-left:16px;padding-right:16px;border-bottom:1px solid var(--line);scrollbar-width:none}
 .toc::-webkit-scrollbar{display:none}
 .toc a{flex:none;font-size:14px;font-weight:600;color:var(--muted);text-decoration:none;padding:8px 12px;border-radius:99px;border:1px solid var(--line);background:var(--card);white-space:nowrap}
 .toc a.on{color:#fff;background:var(--accent);border-color:var(--accent)}
@@ -469,7 +469,7 @@ button.row.sy-item:last-child{border-bottom:0}
 .next-steps li{margin-bottom:12px}
 .checks input[type=checkbox]{flex:none;width:20px;height:20px}
 /* phones: nothing may push the page wider than the screen */
-html,body{max-width:100%;overflow-x:hidden}
+html,body{max-width:100%;overflow-x:clip}   /* clip, not hidden: hidden stops the top bar and settings search staying pinned */
 .staff-row{flex-wrap:wrap;gap:8px}
 .staff-row>span:first-child{flex:1 1 180px;min-width:0;word-break:break-word}
 .staff-actions{flex-wrap:wrap;justify-content:flex-end}
@@ -542,7 +542,7 @@ html,body{max-width:100%;overflow-x:hidden}
 .fchip input:focus-visible+span{outline:2px solid var(--text);outline-offset:2px}
 .sheet .flabel{margin:14px 0 2px}
 /* settings: search, bottom sign-out, statistics, rank editor */
-.set-search{position:sticky;top:0;z-index:5;background:var(--bg);padding:6px 0 4px}
+.set-search{position:sticky;top:var(--top-h,0px);z-index:5;background:var(--bg);padding:6px 0 4px}
 .set-search input{margin:0}
 .set-none{margin:18px 0}
 .set-bottom{margin:26px 0 10px;text-align:center}
@@ -808,3 +808,39 @@ button.badge:hover{border-color:var(--accent)}
 .std-row{align-items:center;gap:10px}
 .std-btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 @media (max-width:480px){.ci-day{grid-template-columns:1fr 1fr}.std-row{flex-wrap:wrap}}
+
+/* Build 24: show/hide password */
+.pw-wrap{position:relative;display:block}
+.pw-wrap input{padding-right:64px}
+.pw-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);margin-top:3px;background:none;border:0;color:var(--accent,#e63946);font:inherit;font-size:14px;font-weight:600;padding:8px;cursor:pointer}
+
+/* Build 24: pick several days for a class */
+.day-pick{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:6px 0 4px;max-width:480px}
+.day-chip{display:block;margin:0;cursor:pointer;position:relative}
+.day-chip input{position:absolute;opacity:0;width:1px;height:1px}
+.day-chip span{display:block;text-align:center;padding:11px 0;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-weight:600}
+.day-chip input:checked+span{background:var(--accent,#e63946);border-color:var(--accent,#e63946);color:#fff}
+.day-chip input:focus-visible+span{outline:2px solid var(--text);outline-offset:2px}
+
+/* Build 24: tips, guide, sign-out row */
+.tip{display:flex;gap:10px;align-items:flex-start;background:color-mix(in srgb,#f4c430 12%,var(--card));border:1px solid color-mix(in srgb,#f4c430 45%,var(--line));border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:15px;line-height:1.4}
+.tip-t{flex:1}
+.tip-x{background:none;border:0;color:var(--muted);font-size:22px;line-height:1;padding:0 4px;cursor:pointer;min-width:32px;min-height:32px}
+.set-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.set-head h2{margin:0}
+.home-out{display:flex;justify-content:center;gap:10px;margin:8px 0 24px;flex-wrap:wrap}
+.help-sec h3{margin:20px 0 8px}
+.help-item{padding:14px}
+.help-top{display:flex;gap:12px;align-items:flex-start}
+.help-top>div{flex:1;min-width:0}
+.help-top p{margin:4px 0 0;color:var(--muted)}
+.help-ic{font-size:26px;line-height:1}
+.help-how{margin:10px 0 0 38px;padding-left:18px}
+.help-how li{margin:4px 0}
+.help-start ol{margin:0;padding-left:20px}
+.help-start li{margin:6px 0}
+.tpl-card{border-color:color-mix(in srgb,var(--accent,#e63946) 50%,var(--line))}
+.hdr-r{display:flex;align-items:center;gap:8px}
+.hdr-help{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;border:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:700}
+/* On phones the search box gets its own row, so it isn't squeezed by the buttons next to it */
+@media (max-width:600px){.bar{flex-wrap:wrap}.bar>input[type=search]{flex:1 1 100%}}
