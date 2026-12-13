@@ -2,6 +2,20 @@
 "use strict";
 
 const cfg = window.APP_CONFIG || {};
+// ---------- light or dark colours: light unless the person picks otherwise ----------
+const themePref = () => { try { return localStorage.getItem("kc-theme") || "light"; } catch { return "light"; } };
+function applyTheme(pref = themePref()) {
+  let dark = pref === "dark";
+  if (pref === "auto") { try { dark = matchMedia("(prefers-color-scheme: dark)").matches; } catch { dark = false; } }
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = dark ? "#14161c" : "#ffffff";
+}
+function setTheme(pref) { try { localStorage.setItem("kc-theme", pref); } catch { /* ignore */ } applyTheme(pref); }
+applyTheme();
+try { matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (themePref() === "auto") applyTheme(); }); } catch { /* ignore */ }
+const themePicker = () => `<div class="theme-pick" role="radiogroup" aria-label="Colours">${[["light", "Light"], ["dark", "Dark"], ["auto", "Match my phone"]].map(([k, l]) =>
+  `<label><input type="radio" name="kc-theme" value="${k}" ${themePref() === k ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>`;
+document.addEventListener("change", e => { if (e.target.name === "kc-theme") setTheme(e.target.value); });
 // ---------- club types: the words the app uses, and sensible examples ----------
 const CLUB_TYPES = {
   dojo:    { label: "Dojo (karate, judo, aikido…)", word: "dojo", title: "Sensei", style: "karate", sample: "Kids Karate", drill: "Front kick and block combination" },
@@ -797,13 +811,13 @@ function planBanner(usage) {
   const p = planOf(usage.plan) || { name: "current" }, over = usage.used >= usage.limit;
   return `<div class="card ${over ? "notice warnbox" : "notice"}"><p>${over ? `<strong>Your ${esc(p.name)} plan is full.</strong> You have ${usage.used} active students and it covers ${usage.limit}, so you can't add more until you move up a plan.`
     : `You're using <b>${usage.used} of ${usage.limit}</b> students on your ${esc(p.name)} plan.`} Students on hold or archived don't count.</p>
-    ${isOwner() ? `<a class="btn small" href="#/settings/plans" style="margin-top:10px">See plans</a>` : ""}</div>`;
+    ${isOwner() ? `<a class="btn small" href="#/settings/subscription" style="margin-top:10px">See plans</a>` : ""}</div>`;
 }
 function planLimitSheet(msg) {
   const wrap = document.createElement("div"); wrap.className = "sheet-wrap";
   wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Plan is full"><h2>Your plan is full</h2><p>${esc(msg)}</p>
     <p class="note">Archived students and students on hold don't count towards your plan.</p>
-    <div class="actions" style="margin-top:14px">${isOwner() ? `<a class="btn" href="#/settings/plans" data-close>See plans</a>` : ""}<button type="button" class="btn ghost" data-close>OK</button></div></div>`;
+    <div class="actions" style="margin-top:14px">${isOwner() ? `<a class="btn" href="#/settings/subscription" data-close>See plans</a>` : ""}<button type="button" class="btn ghost" data-close>OK</button></div></div>`;
   document.body.appendChild(wrap);
   wrap.addEventListener("click", e => { if (e.target === wrap || e.target.closest("[data-close]")) wrap.remove(); });
 }
@@ -946,11 +960,11 @@ async function route() {
     // Instructors don't see money.
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
-      forms: "students", "form-edit": "students", response: "students", invoice: "payments", bill: "payments", shop: "payments", homework: "classes", events: "classes", org: "settings",
-      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "home", inbox: "home", import: "settings", "cert-design": "settings", alerts: "home", setup: "home", help: "home" }[page] || page;
+      forms: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home",
+      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
-    ({ home: viewHome, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
+    ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
@@ -965,15 +979,78 @@ async function route() {
   }
 }
 
+
+/* ---------- icons: simple line drawings, coloured by the text around them ---------- */
+const ICONS = {
+  home: '<path d="M3.5 10.5 12 3.5l8.5 7V20a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.7 2.7L16.2 9.4"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20.5a6.5 6.5 0 0 1 13 0M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.2a6.5 6.5 0 0 1 3.5 6.3"/>',
+  calendar: '<rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 10h18M8 2.5v4M16 2.5v4"/>',
+  grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>',
+  card: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/>',
+  invoice: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  chat: '<path d="M20.5 12a8.5 8.5 0 0 1-12.2 7.6L3.5 21l1.4-4.5A8.5 8.5 0 1 1 20.5 12z"/>',
+  chart: '<path d="M3.5 20.5h17M6.5 17v-5M11.5 17V7M16.5 17v-8"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.5"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>',
+  bell: '<path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  out: '<path d="M14.5 4H18a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3.5M10 16l-4-4 4-4M6 12h10"/>',
+  megaphone: '<path d="M3.5 10v4a1 1 0 0 0 1 1H7l6 4.5v-15L7 9H4.5a1 1 0 0 0-1 1zM17 9a4 4 0 0 1 0 6"/>',
+  trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8.5 20.5h7M10 17h4"/>',
+  belt: '<path d="M2.5 9h19v5h-19zM10 14l-2 6.5M14 14l2 6.5"/><rect x="10" y="8" width="4" height="7" rx="1"/>',
+  book: '<path d="M4.5 5.5a2.5 2.5 0 0 1 2.5-2.5h12.5v15H7a2.5 2.5 0 0 0-2.5 2.5zM4.5 20V5.5M8.5 7.5h7"/>',
+  clipboard: '<rect x="5" y="4.5" width="14" height="16.5" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  bag: '<path d="M5 8h14l-1.2 12.5H6.2zM9 8V6.5a3 3 0 0 1 6 0V8"/>',
+  userplus: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20.5a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  forms: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6"/>',
+  leads: '<path d="M4 6.5h16v11H4z"/><path d="m4 7 8 6 8-6"/>',
+  building: '<path d="M4.5 21V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v16M14.5 9h4a1 1 0 0 1 1 1v11M2.5 21h19M8 8h3M8 12h3M8 16h3"/>',
+  tablet: '<rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M11 18h2"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert: '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.3" r=".6" fill="currentColor"/>',
+  star: '<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/>',
+  upload: '<path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4 15v4.5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V15"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  chev: '<path d="m9.5 6 6 6-6 6"/>',
+  back: '<path d="m14.5 6-6 6 6 6"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 7 8.5 6 8.5-6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/>',
+  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16 7l2.5 2.5M14 9l2 2"/>'
+};
+const ico = n => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ""}</svg>`;
+
+/* ---------- the More page: everything that isn't on the tab bar ---------- */
+function viewMore() {
+  const v = document.getElementById("view"), owner = isOwner();
+  const row = (ic, href, t, sub, id) => `<a class="trow" href="${href}"${id ? ` id="${id}"` : ""}><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${t}</b>${sub ? `<small>${sub}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
+  const group = (title, rows) => rows.filter(Boolean).length ? `<h3 class="sec-h">${title}</h3><div class="card tlist">${rows.filter(Boolean).join("")}</div>` : "";
+  v.innerHTML = `<div class="page-h"><h1>More</h1></div>
+    ${owner ? group("Money", [row("card", "#/payments", "Payments", "Invoices, who owes what, and payments in"), row("invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go"), row("bag", "#/shop", "Shop", "Uniforms, gear and grading fees")]) : ""}
+    ${group("Club", [row("chat", "#/inbox", "Messages", "Parents' questions and the dojo chat"), row("megaphone", "#/news", "Announcements", "News for parents on the members page"),
+      row("clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones"), owner ? row("chart", "#/reports", "Reports", "Members, attendance and money over time") : "",
+      row("building", "#/org", "Organisation", "Linked branches and affiliated clubs")])}
+    ${group("Tools", [row("tablet", "#/kiosk", "Self check-in mode", "A tablet at the door for students to tap in"), row("eye", "#/members", "Preview the members page", "See what parents see"),
+      owner ? row("upload", "#/import", "Import members", "Bring members across from another app") : ""])}
+    ${group("App", [row("sliders", "#/settings", "Settings", "Your club, fees, plans, staff and more"), row("help", "#/help", "How it works", "Each part of the app, in plain words"),
+      row("mail", mailHref(SUPPORT, `${APP} support – ${ctx.school.name}`, ""), "Contact support", SUPPORT)])}
+    <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
+    <p class="note" style="text-align:center">${esc(APP)} · Build 27</p>`;
+  document.getElementById("more-out").onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
+}
+
 function shell(active) {
-  const tabs = [["home","Home"],["checkin","Check-in"],["students","People"],["classes","Training"],...(isOwner() ? [["payments","Payments"]] : []),["settings","Settings"]];
+  const tabs = [["home", "Home", "home"], ["checkin", "Check-in", "check"], ["students", "People", "users"], ["classes", "Training", "calendar"], ["more", "More", "grid"]];
   const left = trialDaysLeft(ctx.school);
   const banner = left == null ? "" : `<div class="trialbar">Free trial: <b>${left} day${left === 1 ? "" : "s"} left</b>${IN_ANDROID_APP ? "" : ` · <a href="#/settings">Subscribe</a>`}</div>`;
   const pastDue = ctx.school.subscription_status === "past_due" && !ctx.school.comped
     ? `<div class="trialbar warn">Your last subscription payment didn't go through.${IN_ANDROID_APP ? "" : ` <a href="#/settings">Update billing</a>`}</div>` : "";
-  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong><span class="hdr-r"><a class="hdr-help" href="#/help" aria-label="How ${esc(APP)} works" title="How it works">?</a>${bellHtml("#/alerts")}</span></header>${banner}${pastDue}
+  root.innerHTML = `<header class="top"><strong>${esc(ctx.school.name)}</strong><span class="hdr-r"><a class="hdr-help" href="#/help" aria-label="How ${esc(APP)} works" title="How it works">${ico("help")}</a>${bellHtml("#/alerts")}</span></header>${banner}${pastDue}
     <main id="view"></main>
-    <nav class="tabs t${tabs.length}" aria-label="Main">${tabs.map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
+    <nav class="tabs t${tabs.length}" aria-label="Main">${tabs.map(([k, l, ic]) => `<a href="#/${k}" class="${k === active ? "on" : ""}" ${k === active ? 'aria-current="page"' : ""}><span class="tab-ic" aria-hidden="true">${ico(ic)}</span>${l}</a>`).join("")}</nav>`;
 }
 const navRow = (label, items, active) => `<nav class="seg" aria-label="${label}">${items
   .map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
@@ -1036,7 +1113,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 26</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 27</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1713,7 +1790,7 @@ async function loadAllowances(day) {
 const ring = (pct, big, small) => `<div class="ring" role="img" aria-label="${Math.round(pct * 100)}% of the way"><svg viewBox="0 0 36 36" aria-hidden="true">
   <circle cx="18" cy="18" r="15.9155" class="ring-bg"/><circle cx="18" cy="18" r="15.9155" class="ring-fg" stroke-dasharray="${Math.max(0, Math.min(100, Math.round(pct * 100)))} 100"/></svg>
   <div class="ring-txt"><b>${big}</b><span>${small}</span></div></div>`;
-const PTABS = [["home", "Home", "🏠"], ["progress", "Progress", "🥋"], ["library", "Library", "📚"], ["messages", "Messages", "💬"], ["me", "Me", "👤"]];
+const PTABS = [["home", "Home", "home"], ["progress", "Progress", "belt"], ["library", "Library", "book"], ["messages", "Messages", "chat"], ["me", "Me", "user"]];
 const pState = { files: null, kid: null, data: null };
 // Weeks in a row with at least one class (this week counts once it has a class).
 function trainingStreak(att) {
@@ -1778,7 +1855,7 @@ async function viewParent(data, tab, extra) {
     ${isStaff ? `<p class="note preview-note">Preview of the members page for <b>${esc(ctx.email)}</b>. Add your own email under Parent access on a family to see a child here.</p>` : ""}
     <main class="members" id="pmain"></main>
     <nav class="tabs ptabs t5" aria-label="Members">${PTABS.map(([k, l, ic]) => `<a href="${base}${k}" class="${k === tab ? "on" : ""}" ${k === tab ? 'aria-current="page"' : ""}>
-      <span class="ptab-ic" aria-hidden="true">${ic}</span>${l}${k === "messages" && data.unread ? `<span class="dot" aria-label="${data.unread} unread"></span>` : ""}</a>`).join("")}</nav></div>`;
+      <span class="ptab-ic" aria-hidden="true">${ico(ic)}</span>${l}${k === "messages" && data.unread ? `<span class="dot" aria-label="${data.unread} unread"></span>` : ""}</a>`).join("")}</nav></div>`;
   const main = document.getElementById("pmain");
   if (!kids.length && !(data.invoices || []).length) {
     main.innerHTML = `<div class="empty"><h2>Nothing linked yet</h2><p>${isStaff ? "Add your own email under Parent access on a family to preview what parents see." : "Ask your dojo to add this email or mobile number."}</p></div>`;
@@ -2007,6 +2084,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
         : `<button class="btn small" id="cons-yes">I agree</button>`}${cfg.PRIVACY_URL ? `<a class="btn ghost small" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div></section>`}
     <section class="card"><h2>Help</h2><div class="actions"><a class="btn ghost small" href="${isStaff ? "#/members/guide" : "#/p/guide"}">How to use the app</a><button type="button" class="btn ghost small" id="p-fb">Send feedback about the app</button>
       ${replyTo ? `<a class="btn ghost small" href="${esc(mailHref(replyTo, `Question for ${schools0(data)}`, ""))}">Email the ${clubWord()}</a>` : ""}</div></section>
+    <section class="card"><h2>Colours</h2><p class="note">Light is easiest to read in daylight. Dark is gentler at night.</p>${themePicker()}</section>
     ${isStaff ? "" : `<div class="actions" style="margin:8px 0 30px"><button class="btn ghost" id="out">Sign out</button><button class="btn danger" id="p-del">Delete my account</button></div>`}`;
   bindParentCommon(main, files, refresh);
   if (!isStaff) { bindPayOnline2(main, refresh); bindPushBox(main); }
@@ -2446,7 +2524,7 @@ async function viewResponse(id) {
 
 /* ---------- home: what needs attention today ---------- */
 const BLUE = "#338ced", ORANGE = "#e76624";   // chart colours, checked for colour-blind readers on the dark background
-async function viewHome() {
+async function viewHome(mode = "home") {
   const v = loading(), today = todayIso(), owner = isOwner(), school = ctx.school.name;
   const cnt = b => b.then(r => r.count || 0);
   const [students, stats, classes, trials, reviewCount, anns, overdueN, draftN, rep] = await Promise.all([
@@ -2508,20 +2586,36 @@ async function viewHome() {
       ${annFiles.filter(f => f.announcement_id === a.id).map(f => fileRow(f)).join("")}
       <p class="sub">${a.class_id ? esc(a.classes?.name || "One class") : "Everyone"} · ${a.expires_on ? `shows until ${fmtDate(a.expires_on)}` : "no end date"} · ${a.emailed_at ? `emailed ${fmtDate(a.emailed_at)}` : `<button type="button" class="linkbtn" data-ann-mail="${a.id}">Email it now</button>`}</p></div>`;
 
-  v.innerHTML = `${planBanner(usage)}
-    ${tipHtml("home-guide", `New to ${esc(APP)}? <a href="#/help">See what each part does</a>, in plain words. The <b>?</b> buttons explain things where you are.`)}
-    ${owner && students.length < 5 ? `<section class="card notice free-setup"><h2 style="margin-top:0">Moving from another app?</h2>
-      <p>Bring your students, families, belts and attendance across from Gymdesk, Revolutionise Sport, Clubworx, Spark, a spreadsheet and more.</p>
-      <div class="actions"><a class="btn" href="#/import">Import members</a><button type="button" class="btn ghost" data-setup-tpl>⬇ Excel template</button><a class="btn ghost" href="${esc(freeSetupMail())}">🎁 Free setup: we'll do it</a></div></section>` : ""}
-    <div class="card today">
-      ${next ? `<p class="eyebrow">${when}</p><h2 style="margin:2px 0 4px">${esc(next.name)}</h2><p class="stat">${esc(classWhen(next))}</p>
-        <div class="actions"><button class="btn" id="go-checkin">Check in</button><a class="btn ghost" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`
-      : `<h2>Welcome</h2><p class="muted">Add your weekly classes to start checking people in.</p><a class="btn" href="#/classes">Add classes</a>`}
-    </div>
-    ${chips.length ? `<div class="chips" aria-label="Today">${chips.join("")}</div>` : ""}
-    <a class="card msgcard ${unreadThreads.length ? "has-new" : ""}" href="#/inbox"><span>💬 <strong>Messages</strong>${unreadThreads.length ? ` <span class="pill">${unreadThreads.length} new</span>` : ""}</span>
-      <span class="sub">${unreadThreads.length ? esc(unreadThreads.slice(0, 2).map(t => (t.kind === "group" ? "Dojo chat" : t.title || t.person) + ": " + (t.last_body || "")).join(" · ")) : "Questions from parents and the dojo chat"}</span></a>
+  const hour = now.getHours(), hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const celebrateN = bdays.length + reached.length;
+  // Home keeps only what needs doing today. Everything else is one tap away.
+  const todo = [
+    trials.length ? ["leads", "#/leads", `${trials.length} free trial${trials.length > 1 ? "s" : ""} today`, esc(trials.map(t => firstWord(t.student_name || t.name)).join(", "))] : null,
+    reviewCount ? ["forms", "#/students/review", `${reviewCount} new sign-up${reviewCount > 1 ? "s" : ""} to check`, "Check their details and add them to a class"] : null,
+    overdueN ? ["alert", "#/payments", `${overdueN} overdue invoice${overdueN > 1 ? "s" : ""}`, "Send a reminder or record a payment", "warn"] : null,
+    draftN ? ["card", "#/payments", `${draftN} draft invoice${draftN > 1 ? "s" : ""} to send`, "Check them over, then send"] : null,
+    unreadThreads.length ? ["chat", "#/inbox", `${unreadThreads.length} new message${unreadThreads.length > 1 ? "s" : ""}`, esc(unreadThreads.slice(0, 2).map(t => t.kind === "group" ? "Dojo chat" : t.title || t.person).join(", "))] : null,
+    missing.length ? ["clock", "#/follow-ups", `${missing.length} student${missing.length > 1 ? "s" : ""} missing`, "Not seen for 2 weeks or more"] : null,
+    celebrateN ? ["star", "#/follow-ups", `${celebrateN} birthday${celebrateN > 1 ? "s" : ""} and milestone${celebrateN > 1 ? "s" : ""}`, "Send a quick congratulations"] : null
+  ].filter(Boolean);
+  const todoRow = ([ic, href, t, sub, cls]) => `<a class="trow${cls ? " " + cls : ""}" href="${href}"><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${t}</b>${sub ? `<small>${sub}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
+  const quick = [["userplus", "#/student/new", "Add student"], ["megaphone", "#/news", "Announce"], ["chat", "#/inbox", "Messages"], ["calendar", "#/classes", "Timetable"]];
 
+  const homeHtml = () => `${planBanner(usage)}
+    <section class="hello"><p class="eyebrow">${esc(now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }))}</p><h1>${hello}</h1></section>
+    <section class="card hero">
+      ${next ? `<p class="eyebrow">${when}</p><h2>${esc(next.name)}</h2><p class="hero-when">${ico("clock")}${esc(classWhen(next))}</p>
+        <div class="actions"><button class="btn" id="go-checkin">${ico("check")}Check in</button><a class="btn ghost" href="#/kiosk">Self check-in</a></div>`
+      : `<h2>Add your classes</h2><p class="muted">Add your weekly timetable to start checking people in.</p><div class="actions"><a class="btn" href="#/classes">Add classes</a></div>`}
+    </section>
+    ${owner && students.length < 5 ? `<a class="card trow promo" href="#/import"><span class="trow-ic">${ico("upload")}</span><span class="trow-t"><b>Bring your members across</b><small>Import from another app or a spreadsheet, or we'll do it free</small></span><span class="chev">${ico("chev")}</span></a>` : ""}
+    <h3 class="sec-h">Today</h3>
+    ${todo.length ? `<div class="card tlist">${todo.map(todoRow).join("")}</div>` : `<div class="card allgood"><span class="trow-ic ok">${ico("check")}</span><span><b>You're all caught up</b><small>Nothing needs you right now.</small></span></div>`}
+    <div class="quick">${quick.map(([ic, h, l]) => `<a class="qtile" href="${h}"><span>${ico(ic)}</span>${l}</a>`).join("")}</div>
+    ${owner && thisM ? `<h3 class="sec-h">This month <a class="sec-link" href="#/reports">Full report</a></h3>
+      <div class="kpis card"><div><b>${thisM.active}</b><span>active</span></div><div><b>+${thisM.new}</b><span>new</span></div><div><b>${thisM.lost ? "−" + thisM.lost : "0"}</b><span>left</span></div><div><b>${money(rep.owing)}</b><span>owing</span></div></div>` : ""}`;
+
+  const followHtml = () => `<div class="page-h"><a class="back" href="#/home">${ico("back")}Home</a><h1>Follow-ups</h1></div>
     <section class="card">
       ${head("h3", `Missing students${missing.length ? ` <span class="pill">${missing.length}</span>` : ""}`, "missing", "Not seen for 2 weeks or more. A quick message brings a lot of people back.")}
       ${missing.length ? `<div class="list">${missing.slice(0, 5).map(missRow).join("")}</div>
@@ -2529,7 +2623,6 @@ async function viewHome() {
         <div class="actions" style="margin-top:12px"><button type="button" class="btn small" id="miss-all">Email everyone</button></div>`
       : `<p class="muted">Everyone has trained in the last 2 weeks. 👏</p>`}
     </section>
-
     <section class="card">
       ${head("h3", "Birthdays and milestones", "celebrate", "Celebrate the little wins. Parents love it.")}
       ${bdays.map(({ s, d }) => `<div class="hist"><span>🎂 <a href="#/student/${s.id}">${esc(s.first_name)}</a> ${ageOn(s.dob, addDays(today, d)) ? `turns ${ageOn(s.dob, addDays(today, d))} ` : "has a birthday "}${dayName(d)}</span>
@@ -2538,24 +2631,18 @@ async function viewHome() {
           ${contactFor(s).email ? `<button type="button" class="btn ghost small" data-mile="${s.id}">Congratulate</button>` : ""}</div>`).join("")}
       ${soon.map(s => `<div class="hist"><span>⭐ Next class will be <a href="#/student/${s.id}">${esc(s.first_name)}</a>'s ${ordinal(total(s) + 1)}</span></div>`).join("")}
       ${bdays.length || reached.length || soon.length ? "" : `<p class="muted">No birthdays or milestones this week.</p>`}
-    </section>
+    </section>`;
 
-    <div id="org-home"></div>
-    <section class="card">
-      ${head("h3", "Announcements", "announce", "Shown on the parents' members page, and emailed if you choose.")}
-      ${current.map(annRow).join("") || `<p class="muted">Nothing posted right now.</p>`}
-      ${older.length ? `<details><summary class="note">Ended (${older.length})</summary>${older.map(annRow).join("")}</details>` : ""}
-      <button type="button" class="btn small" id="ann-new" style="margin-top:12px">New announcement</button>
-    </section>
+  const newsHtml = () => `<div class="page-h"><a class="back" href="#/home">${ico("back")}Home</a><h1>Announcements</h1></div>
+    <p class="muted page-sub">Shown on the parents' members page, and emailed if you choose.</p>
+    <div class="actions" style="margin:0 0 14px"><button type="button" class="btn" id="ann-new">${ico("plus")}New announcement</button></div>
+    <section class="card">${current.map(annRow).join("") || `<p class="muted">Nothing posted right now.</p>`}
+      ${older.length ? `<details><summary class="note">Ended (${older.length})</summary>${older.map(annRow).join("")}</details>` : ""}</section>
+    <div id="org-home"></div>`;
 
-    ${owner && thisM ? `<section class="card">
-      ${head("h3", "This month", "reports", "")}
-      <div class="kpis"><div><b>${thisM.active}</b><span>active</span></div><div><b>+${thisM.new}</b><span>new</span></div><div><b>${thisM.lost ? "−" + thisM.lost : "0"}</b><span>left</span></div><div><b>${money(rep.owing)}</b><span>owing</span></div></div>
-      <a class="btn ghost small" href="#/reports" style="margin-top:12px">Full report</a></section>` : ""}
-    <p class="note" style="text-align:center">Tap any ${helpBtn("home")} for help, or read <a href="#/help">how ${esc(APP)} works</a>. <a href="${esc(mailHref(SUPPORT, `${APP} support – ${school}`, ""))}">Contact support</a></p>
-    <div class="home-out"><a class="btn ghost small" href="#/help">📖 How it works</a><button type="button" class="btn ghost small" id="home-out">Sign out</button></div>`;
+  v.innerHTML = mode === "follow" ? followHtml() : mode === "news" ? newsHtml() : homeHtml();
   const ho = document.getElementById("home-out"); if (ho) ho.onclick = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
-  setupCard(v).catch(() => {});
+  if (mode === "home") setupCard(v).catch(() => {});
   fillOrgHome(document.getElementById("org-home")).catch(() => null);
 
   const gc = document.getElementById("go-checkin");
@@ -3017,7 +3104,7 @@ function parentAlerts(data, kids) {
 }
 const alertList = (items, seen) => items.length ? `<div class="alerts">${items.map(x => `<a class="alert ${x.at > seen ? "new" : ""}" href="${x.href}"><span class="alert-ic" aria-hidden="true">${x.icon}</span><span class="alert-t"><span>${x.title}</span><small>${x.at ? fmtDate(x.at.slice(0, 10)) : ""}</small></span>${x.at > seen ? `<span class="tag new">New</span>` : ""}</a>`).join("")}</div>`
   : `<div class="empty"><h2>You're all caught up</h2><p>New messages, sign-ups, forms and more will show here.</p></div>`;
-const bellHtml = href => `<a class="bell" href="${href}" aria-label="Notifications"><span aria-hidden="true">🔔</span><b class="bell-n" hidden></b></a>`;
+const bellHtml = href => `<a class="bell" href="${href}" aria-label="Notifications">${ico("bell")}<b class="bell-n" hidden></b></a>`;
 function setBell(n) { document.querySelectorAll(".bell-n").forEach(b => { b.hidden = !n; b.textContent = n > 9 ? "9+" : String(n); }); document.querySelectorAll(".bell").forEach(b => b.setAttribute("aria-label", n ? `Notifications, ${n} new` : "Notifications")); }
 async function updateStaffBell() { try { const items = await staffAlerts(); const seen = alertsSeen(); setBell(items.filter(x => x.at > seen).length); } catch { /* not important */ } }
 async function viewAlerts() {
@@ -3090,7 +3177,7 @@ async function setupCard(v) {
     <span class="meter" aria-hidden="true"><span style="width:${Math.round(done / need.length * 100)}%"></span></span>
     <p class="note">Next: <b>${esc(next.title)}</b>. ${esc(next.text)}</p><div class="actions"><a class="btn small" href="${next.href || "#/setup"}">${esc(next.title)}</a><a class="btn ghost small" href="#/setup">See all steps</a></div>`;
   el.querySelector("[data-hide]").onclick = () => { try { localStorage.setItem("kc-setup-hide-" + ctx.school.id, "1"); } catch { /* ignore */ } el.remove(); };
-  v.prepend(el);
+  const hi = v.querySelector(".hero") || v.querySelector(".hello"); if (hi) hi.after(el); else v.prepend(el);
 }
 
 /* ---------- a guide for parents: what's where in the app ---------- */
@@ -4244,7 +4331,7 @@ async function viewImport() {
       ${p.dupes ? `<p class="note">${p.dupes} already in ${esc(APP)} (same name and birthday, or same email) will be skipped.</p>` : ""}
       ${p.bad.length ? `<details class="card"><summary><strong>${p.bad.length} thing${p.bad.length > 1 ? "s" : ""} to check</strong></summary>${p.bad.slice(0, 50).map(x => `<p class="note">${esc(x)}</p>`).join("")}</details>` : ""}
       ${kept.length ? `<p class="note">Kept as written (not in your belt list): ${esc(kept.join(", "))}.</p>` : ""}
-      ${over ? `<div class="card notice warnbox"><p>Your ${esc(planOf(usage.plan)?.name || "")} plan covers ${usage.limit} active students. You have ${usage.used}, and this adds ${active}. <a href="#/settings/plans">Move up a plan</a> first, or untick some below.</p></div>` : ""}
+      ${over ? `<div class="card notice warnbox"><p>Your ${esc(planOf(usage.plan)?.name || "")} plan covers ${usage.limit} active students. You have ${usage.used}, and this adds ${active}. <a href="#/settings/subscription">Move up a plan</a> first, or untick some below.</p></div>` : ""}
       <div class="card"><div class="checks">
         <label><input type="checkbox" data-opt="inactive" ${st.opts.inactive ? "checked" : ""}>Bring former members across as archived (keeps their history; they don't count towards your plan)</label>
         <label><input type="checkbox" data-opt="leads" ${st.opts.leads ? "checked" : ""}>Add leads and visitors to People › Leads</label>
@@ -6011,7 +6098,7 @@ async function viewSettings(id) {
   const owner = isOwner();
   const fy = (() => { const d = new Date(), y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return `${y}-07-01`; })();
   const acc = school.accounting || {};
-  const want = id === "plans" ? "subscription" : id || settingsLast;
+  const want = id === "subscribed" ? "subscription" : id || null;
 
   // A fold-out group: icon, title and one line saying what's inside.
   const KEYS = { school: "name club dojo statistics stats numbers students families ages", grading: "belts belt ranks rank kyu dan colours colors stripes kids adults grades grading fee syllabus ready",
@@ -6099,6 +6186,7 @@ async function viewSettings(id) {
       <div class="actions"><button type="button" class="btn ghost" id="ex-s">Students</button><button type="button" class="btn ghost" id="ex-a">Attendance</button><button type="button" class="btn ghost" id="ex-p">Payments</button><button type="button" class="btn ghost" id="ex-l">Leads</button></div>`),
     grp("subscription", "⭐", "Subscription", `Your ${esc(APP)} plan and student limit`, `<div id="subcard">${subscriptionSummary(school)}</div>`));
   groups.push(
+    grp("look", "🎨", "Appearance", "Light or dark colours", `${desc("Light is easiest to read in daylight. Dark is gentler at night. This is just for this phone or computer.")}${themePicker()}`),
     grp("account", "🔑", "Your login", "Your name, email and password", `<p class="note" style="margin-top:0">Signed in as <b>${esc(ctx.email || "")}</b>${owner ? " (owner)" : " (instructor)"}</p>
       <form id="acc-name" class="bar sform-inline"><input name="display_name" maxlength="60" placeholder="Your name in messages (e.g. ${clubType().title} John)" aria-label="Your name in messages" style="margin-top:0"><button class="btn small" type="submit">Save name</button></form>
       <form id="acc-email" class="bar" style="margin-top:10px"><input type="email" name="email" required placeholder="New email address" aria-label="New email address" style="margin-top:0"><button class="btn small" type="submit">Change email</button></form>
@@ -6106,32 +6194,50 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 26</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 27</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
     if (i >= 0) groups[i] = groups[i].replace(/<\/div><\/details>$/, `<form id="f-push" class="sform">${pushBoxHtml(myN, STAFF_PUSH)}<div class="sform-foot"><button class="btn small" type="submit">Save</button></div></form></div></details>`); }
-  v.innerHTML = `<div class="set-head"><h2>Settings</h2><span class="actions" style="margin:0"><a class="btn ghost small" href="#/help">📖 How it works</a><button type="button" class="btn ghost small" id="out3">Sign out</button></span></div>
-    <div class="set-search"><input type="search" id="set-q" placeholder="Search settings, e.g. belts, password, PayID" aria-label="Search settings" autocomplete="off"></div>
-    <p class="note" id="set-hint">Tap a section to open it. Each part has its own Save button, and we'll check with you before you leave with changes not saved.</p>
-    <div class="sgroups">${groups.join("")}</div>
-    <p class="muted set-none" id="set-none" hidden>No settings match that. Try another word, or <a href="#" id="set-clear">show everything</a>.</p>
-    <div class="set-bottom"><button type="button" class="btn ghost" id="out2">Sign out</button><p class="note">Signed in as ${esc(ctx.email || "")}</p></div>`;
-  // Search: show only the sections that mention every word typed, and open the one if there's only one.
-  const sq = document.getElementById("set-q"), gs = [...v.querySelectorAll(".sgroup")];
-  const runSearch = () => {
-    const words = sq.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    let shown = 0;
-    gs.forEach(g => { const text = (g.dataset.k + " " + g.textContent + " " + [...g.querySelectorAll("input,textarea,select")].map(x => x.placeholder || "").join(" ")).toLowerCase();
-      const hit = !words.length || words.every(w => text.includes(w)); g.hidden = !hit; if (hit) shown++; });
-    document.getElementById("set-none").hidden = shown > 0;
-    document.getElementById("set-hint").hidden = !!words.length;
-    if (words.length && shown === 1) { const g = gs.find(x => !x.hidden); if (!g.open) g.open = true; }
-  };
-  sq.oninput = runSearch;
-  sq.onkeydown = e => { if (e.key === "Escape") { sq.value = ""; runSearch(); } };
-  document.getElementById("set-clear").onclick = e => { e.preventDefault(); sq.value = ""; runSearch(); sq.focus(); };
-
+  // Settings is a short menu. Each section opens on its own page with only its own controls.
+  const SET_ICO = { school: "home", grading: "belt", certs: "trophy", locations: "pin", org: "building", social: "megaphone", fees: "card", plans: "clipboard", payonline: "invoice",
+    subscription: "star", members: "users", online: "forms", trials: "leads", checkin: "tablet", staff: "userplus", instructors: "user", look: "moon", notify: "bell", account: "key", data: "upload", support: "help" };
+  const SET_CATS = [["Your club", ["school", "grading", "certs", "locations", "org", "social"]], ["Money", ["fees", "plans", "payonline", "subscription"]],
+    ["Members and sign-ups", ["members", "online", "trials", "checkin"]], ["Staff", ["staff", "instructors"]], ["You and the app", ["look", "notify", "account", "data", "support"]]];
+  const solo = want && groups.some(g => g.includes(`id="set-${want}"`)) ? want : null;
+  v.innerHTML = solo ? `<div class="page-h"><a class="back" href="#/settings">${ico("back")}Settings</a><h1 id="set-title"></h1><p class="muted page-sub" id="set-line"></p></div>
+      <div class="sgroups solo">${groups.join("")}</div>`
+    : `<div class="page-h"><h1>Settings</h1></div>
+      <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="set-q" placeholder="Search, e.g. belts, password, PayID" aria-label="Search settings" autocomplete="off"></div>
+      <div id="set-menu"></div>
+      <p class="muted set-none" id="set-none" hidden>No settings match that. Try another word, or <a href="#" id="set-clear">show everything</a>.</p>
+      <div class="sgroups" hidden>${groups.join("")}</div>`;
+  if (solo) {
+    v.querySelectorAll(".sgroup").forEach(g => { g.hidden = g.dataset.sec !== solo; });
+    const g = document.getElementById("set-" + solo); g.open = true;
+    document.getElementById("set-title").textContent = g.querySelector(".sg-t b").textContent;
+    document.getElementById("set-line").textContent = g.querySelector(".sg-t small").textContent;
+    const hb = g.querySelector("summary .help"); if (hb) document.getElementById("set-title").append(" ", hb);
+    g.addEventListener("toggle", () => { if (!g.open) g.open = true; });
+    window.scrollTo(0, 0);
+  } else {
+    const info = new Map([...v.querySelectorAll(".sgroup")].map(g => [g.dataset.sec, { t: g.querySelector(".sg-t b").textContent, l: g.querySelector(".sg-t small").textContent,
+      text: (g.dataset.k + " " + g.textContent + " " + [...g.querySelectorAll("input,textarea,select")].map(x => x.placeholder || "").join(" ")).toLowerCase() }]));
+    const placed = new Set(SET_CATS.flatMap(c => c[1]));
+    const cats = [...SET_CATS, ["More", [...info.keys()].filter(k => !placed.has(k))]];
+    document.getElementById("set-menu").innerHTML = cats.map(([title, keys]) => { const ks = keys.filter(k => info.has(k)); return ks.length ? `<section class="set-cat"><h3 class="sec-h">${title}</h3><div class="card tlist">${ks.map(k =>
+      `<a class="trow" href="#/settings/${k}" data-k="${k}"><span class="trow-ic">${ico(SET_ICO[k] || "sliders")}</span><span class="trow-t"><b>${esc(info.get(k).t)}</b><small>${esc(info.get(k).l)}</small></span><span class="chev">${ico("chev")}</span></a>`).join("")}</div></section>` : ""; }).join("");
+    const sq = document.getElementById("set-q");
+    const runSearch = () => {
+      const words = sq.value.trim().toLowerCase().split(/\s+/).filter(Boolean); let shown = 0;
+      v.querySelectorAll("#set-menu .trow").forEach(r => { const hit = !words.length || words.every(w => info.get(r.dataset.k).text.includes(w)); r.hidden = !hit; if (hit) shown++; });
+      v.querySelectorAll(".set-cat").forEach(c => { c.hidden = !c.querySelector(".trow:not([hidden])"); });
+      document.getElementById("set-none").hidden = shown > 0;
+    };
+    sq.oninput = runSearch;
+    sq.onkeydown = e => { if (e.key === "Escape") { sq.value = ""; runSearch(); } if (e.key === "Enter") { const r = v.querySelector("#set-menu .trow:not([hidden])"); if (r) location.hash = r.getAttribute("href"); } };
+    document.getElementById("set-clear").onclick = e => { e.preventDefault(); sq.value = ""; runSearch(); sq.focus(); };
+  }
   // ---- saving, and keeping track of what's changed ----
   const forms = new Map();   // form -> { name, save }
   const doSave = async f => {
@@ -6148,15 +6254,6 @@ async function viewSettings(id) {
   v.addEventListener("input", settingsSaveBar);
   v.addEventListener("change", settingsSaveBar);
   v.addEventListener("reset", () => setTimeout(settingsSaveBar, 0));
-
-  // One group open at a time keeps the page short. Edits in a closed group are kept until you save or undo them.
-  v.querySelectorAll(".sgroup").forEach(g => g.addEventListener("toggle", () => {
-    if (!g.open) { if (settingsLast === g.dataset.sec) settingsLast = null; return; }
-    settingsLast = g.dataset.sec;
-    v.querySelectorAll(".sgroup[open]").forEach(o => { if (o !== g) o.open = false; });
-    requestAnimationFrame(() => { const t = g.getBoundingClientRect().top; if (t < 60 || t > innerHeight * 0.5) window.scrollTo({ top: t + scrollY - 70, behavior: "smooth" }); });
-  }));
-  if (want) { const g = document.getElementById("set-" + want); if (g) { g.open = true; setTimeout(() => g.scrollIntoView({ block: "start", behavior: "smooth" }), 250); } }
 
   const qrBox = document.getElementById("qr-box");
   if (qrBox) qrBox.innerHTML = window.KCQR ? window.KCQR(appUrl() + "#/here", 150) : `<p class="note">QR code unavailable</p>`;
@@ -6199,9 +6296,7 @@ async function viewSettings(id) {
   });
   bindPushBox(document.getElementById("set-notify") || v);
   const signOut = () => { const items = unsaved(); if (items.length) askLeave(items, signOutNow); else signOutNow(); };
-  document.getElementById("out").onclick = signOut;
-  document.getElementById("out2").onclick = signOut;
-  document.getElementById("out3").onclick = signOut;
+  ["out", "out2", "out3"].forEach(i => { const b = document.getElementById(i); if (b) b.onclick = signOut; });
   v.onclick = guard(async e => {
     const c = e.target.closest("[data-copy]"); if (c) return copy(c.dataset.copy);
     const r = e.target.closest("[data-rmplan]"); if (!r) return;
