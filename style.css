@@ -1042,3 +1042,43 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 #pa .hist{flex-wrap:wrap;align-items:center}
 #pa .hist>span:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 #pa .hist>span:last-child{display:flex;gap:8px;flex-wrap:wrap}
+
+/* =====================================================================
+   Build 31: a little dojo character: tatami texture, an enso, a belt knot,
+   a belt-rank stripe and belt-tip section markers. Cards stay clean.
+   ===================================================================== */
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 500 500'%3E%3Cg fill='none' stroke='%23171a21' stroke-linecap='round' transform='rotate(-58 250 250)'%3E%3Ccircle cx='250' cy='250' r='190' stroke-width='34' stroke-opacity='0.055' stroke-dasharray='1010 400'/%3E%3Ccircle cx='250' cy='250' r='171' stroke-width='9' stroke-opacity='0.033' stroke-dasharray='820 600' stroke-dashoffset='-60'/%3E%3Ccircle cx='250' cy='250' r='208' stroke-width='5' stroke-opacity='0.028' stroke-dasharray='640 800' stroke-dashoffset='-30'/%3E%3C/g%3E%3C/svg%3E") no-repeat right -170px bottom -150px / 560px 560px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg fill='%23d62839' fill-opacity='0.07' transform='rotate(-14 50 50)'%3E%3Crect x='4' y='38' width='92' height='15' rx='3'/%3E%3Cpath d='M41 52 L52 52 L45 90 L33 87 Z'/%3E%3Cpath d='M48 52 L60 52 L70 87 L58 90 Z'/%3E%3Crect x='35' y='29' width='30' height='32' rx='7'/%3E%3C/g%3E%3C/svg%3E") no-repeat left -70px top 34% / 300px 300px,
+    radial-gradient(1100px 520px at 92% -8%, rgba(214,40,57,.10), transparent 62%),
+    radial-gradient(900px 520px at -12% 108%, rgba(31,95,191,.06), transparent 62%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' fill='none' stroke='%23171a21' stroke-opacity='0.05' stroke-width='1'%3E%3Cpath d='M0 .5H120M0 60.5H120M60.5 0V60M30.5 60V120M90.5 60V120'/%3E%3C/svg%3E") repeat 0 0 / 120px 120px}
+:root[data-theme=dark] body::before{background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 500 500'%3E%3Cg fill='none' stroke='%23ffffff' stroke-linecap='round' transform='rotate(-58 250 250)'%3E%3Ccircle cx='250' cy='250' r='190' stroke-width='34' stroke-opacity='0.06' stroke-dasharray='1010 400'/%3E%3Ccircle cx='250' cy='250' r='171' stroke-width='9' stroke-opacity='0.036' stroke-dasharray='820 600' stroke-dashoffset='-60'/%3E%3Ccircle cx='250' cy='250' r='208' stroke-width='5' stroke-opacity='0.030' stroke-dasharray='640 800' stroke-dashoffset='-30'/%3E%3C/g%3E%3C/svg%3E") no-repeat right -170px bottom -150px / 560px 560px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg fill='%23e63946' fill-opacity='0.09' transform='rotate(-14 50 50)'%3E%3Crect x='4' y='38' width='92' height='15' rx='3'/%3E%3Cpath d='M41 52 L52 52 L45 90 L33 87 Z'/%3E%3Cpath d='M48 52 L60 52 L70 87 L58 90 Z'/%3E%3Crect x='35' y='29' width='30' height='32' rx='7'/%3E%3C/g%3E%3C/svg%3E") no-repeat left -70px top 34% / 300px 300px,
+    radial-gradient(1100px 520px at 92% -8%, rgba(230,57,70,.14), transparent 62%),
+    radial-gradient(900px 520px at -12% 108%, rgba(124,192,255,.06), transparent 62%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' fill='none' stroke='%23ffffff' stroke-opacity='0.045' stroke-width='1'%3E%3Cpath d='M0 .5H120M0 60.5H120M60.5 0V60M30.5 60V120M90.5 60V120'/%3E%3C/svg%3E") repeat 0 0 / 120px 120px}
+@media print{ body::before{display:none} }
+/* belt-rank stripe under the header and the members header */
+header.top::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:4px;pointer-events:none;
+  background:linear-gradient(90deg,#e6e9ef 0 14.3%,#f2c200 14.3% 28.6%,#ee7d12 28.6% 42.9%,#1f9d55 42.9% 57.1%,#1f5fbf 57.1% 71.4%,#7a4a24 71.4% 85.7%,#171a21 85.7% 100%)}
+:root[data-theme=dark] header.top::after{background:linear-gradient(90deg,#f1f3f7 0 14.3%,#f2c200 14.3% 28.6%,#ee7d12 28.6% 42.9%,#1f9d55 42.9% 57.1%,#3b82f6 57.1% 71.4%,#8a5a34 71.4% 85.7%,#000 85.7% 100%)}
+/* section headings get a little belt tip */
+.sec-h{justify-content:flex-start;gap:9px;align-items:center}
+.sec-h::before{content:"";flex:none;width:22px;height:7px;border-radius:2px;background:linear-gradient(90deg,var(--accent) 0 68%,#171a21 68% 76%,var(--accent) 76%);box-shadow:0 1px 0 rgba(0,0,0,.08)}
+:root[data-theme=dark] .sec-h::before{background:linear-gradient(90deg,var(--accent) 0 68%,#000 68% 76%,var(--accent) 76%)}
+.sec-link{margin-left:auto}
+/* the next-class banner: a brush ensō instead of a plain circle */
+.hero::after{right:-70px;top:-80px;width:270px;height:270px;border-radius:0;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 500 500'%3E%3Cg fill='none' stroke='%23ffffff' stroke-linecap='round' transform='rotate(-58 250 250)'%3E%3Ccircle cx='250' cy='250' r='190' stroke-width='34' stroke-opacity='0.22' stroke-dasharray='1010 400'/%3E%3Ccircle cx='250' cy='250' r='171' stroke-width='9' stroke-opacity='0.132' stroke-dasharray='820 600' stroke-dashoffset='-60'/%3E%3Ccircle cx='250' cy='250' r='208' stroke-width='5' stroke-opacity='0.110' stroke-dasharray='640 800' stroke-dashoffset='-30'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain}
+.hero::before{content:"";position:absolute;left:-30px;bottom:-46px;width:170px;height:170px;pointer-events:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg fill='%23ffffff' fill-opacity='0.1' transform='rotate(-14 50 50)'%3E%3Crect x='4' y='38' width='92' height='15' rx='3'/%3E%3Cpath d='M41 52 L52 52 L45 90 L33 87 Z'/%3E%3Cpath d='M48 52 L60 52 L70 87 L58 90 Z'/%3E%3Crect x='35' y='29' width='30' height='32' rx='7'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain}
+/* sign-in and setup screens: a belt stripe across the top of the form */
+.auth{position:relative;background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);padding:28px 24px 24px;overflow:hidden;margin-top:9vh}
+.auth::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;background:linear-gradient(90deg,#e6e9ef 0 14.3%,#f2c200 14.3% 28.6%,#ee7d12 28.6% 42.9%,#1f9d55 42.9% 57.1%,#1f5fbf 57.1% 71.4%,#7a4a24 71.4% 85.7%,#171a21 85.7% 100%)}
+@media (max-width:440px){ .auth{margin:4vh 12px 0;padding:24px 18px 20px} }
+/* "all caught up" gets a small cheer */
+.allgood{position:relative;overflow:hidden}
+.allgood::after{content:"";position:absolute;right:-18px;bottom:-26px;width:110px;height:110px;pointer-events:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg fill='%231a8a4c' fill-opacity='0.1' transform='rotate(-14 50 50)'%3E%3Crect x='4' y='38' width='92' height='15' rx='3'/%3E%3Cpath d='M41 52 L52 52 L45 90 L33 87 Z'/%3E%3Cpath d='M48 52 L60 52 L70 87 L58 90 Z'/%3E%3Crect x='35' y='29' width='30' height='32' rx='7'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain}
+/* page titles sit on a soft brush underline */
+.page-h h1,.hello h1{display:inline-block;background:linear-gradient(transparent 68%, color-mix(in srgb,var(--accent) 16%,transparent) 68% 92%, transparent 92%);padding:0 4px;margin-left:-4px}
