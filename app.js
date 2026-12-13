@@ -1186,7 +1186,7 @@ async function viewParentAccess() {
 
 
 /* ---------- a record of every email the app has sent for the club ---------- */
-const EMAIL_KINDS = { invoice: "Invoice", reminder: "Reminder", message: "Message", announcement: "Announcement", progress: "Progress",
+const EMAIL_KINDS = { invite: "Staff invite", invoice: "Invoice", reminder: "Reminder", message: "Message", announcement: "Announcement", progress: "Progress",
   cancellation: "Cancellation", chat: "Chat alert", "trial follow-up": "Trial follow-up" };
 async function viewEmails() {
   if (!isOwner()) { location.replace("#/more"); return; }
@@ -1284,7 +1284,7 @@ function viewMore() {
     ${group("Club", byGrp("Club"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 36</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 37</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1371,7 +1371,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 36</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 37</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -6470,7 +6470,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 36</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 37</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -6714,20 +6714,30 @@ async function bindStaff() {
     `You've been invited to help run ${school} on ${APP}.`, "",
     `1. Open ${appUrl()}#/join`, `2. Create your login using this email address: ${email}`, "3. Check your inbox and tap the link to confirm your email. You'll go straight in.", "",
     "Thanks,", school].join("\r\n"));
+  // KyuConnect emails the invitation itself. If that fails, offer the user's own email app or a copy of the message.
+  const sendInvite = async (id, email) => {
+    const r = await sendEmailFn({ staff_invite_id: id });
+    if (r?.sent) { toast(`Invitation emailed to ${email}`); return true; }
+    const href = inviteMail(email), text = decodeURIComponent(href.split("&body=")[1] || "");
+    const f = sheet("Send the invitation yourself", `<p class="note" style="margin-top:0">We couldn't email ${esc(email)} just now${r?.error ? ` (${esc(r.error)})` : ""}. Send them these steps yourself:</p>
+      <textarea rows="9" readonly>${esc(text)}</textarea>
+      <p style="margin:10px 0 0"><a href="${esc(href)}">Or open it in my email app</a></p>`, () => { copy(text); }, "Copy message");
+    void f; return false;
+  };
   const roleSel = (val, attr) => `<select ${attr} aria-label="Role">${opt("instructor", "Instructor", val)}${opt("owner", "Owner", val)}</select>`;
   box.innerHTML = `${desc("Give instructors their own login. They can't see payments or change settings.")}
     ${team.map(t => `<div class="hist staff-row"><span>${esc(t.email)}${t.is_me ? " <span class=\"muted\">(you)</span>" : ""}<span class="sub muted">${t.last_sign_in_at ? "Last signed in " + fmtDate(t.last_sign_in_at) : "Hasn't signed in yet"}</span></span>
       <span class="staff-actions">${t.is_me ? `<span class="tag">${t.role === "owner" ? "Owner" : "Instructor"}</span>` : `${roleSel(t.role, `data-role="${t.user_id}"`)}<button type="button" class="btn ghost small" data-rmstaff="${t.user_id}">Remove</button>`}</span></div>`).join("")}
     ${invites.map(i => `<div class="hist"><span>${esc(i.email)}<span class="sub muted">Invited ${fmtDate(i.created_at)} as ${i.role === "owner" ? "an owner" : "an instructor"}, not joined yet</span></span>
-      <span><a class="btn ghost small" href="${esc(inviteMail(i.email))}">Send invite</a><button type="button" class="btn ghost small" data-rminv="${i.id}">Cancel</button></span></div>`).join("")}
+      <span><button type="button" class="btn ghost small" data-sendinv="${i.id}" data-email="${esc(i.email)}">Send invite</button><button type="button" class="btn ghost small" data-rminv="${i.id}">Cancel</button></span></div>`).join("")}
     <form id="inv-f" style="margin-top:12px"><div class="grid2"><label>Their email<input type="email" name="email" required></label><label>Role${roleSel("instructor", 'name="role"')}</label></div>
       <button class="btn small" type="submit">Invite</button></form>`;
   box.querySelector("#inv-f").onsubmit = guard(async e => {
     e.preventDefault();
     const email = e.target.email.value.trim().toLowerCase();
-    const { error } = await sb.from("staff_invites").insert({ email, role: e.target.role.value });
+    const { data: row, error } = await sb.from("staff_invites").insert({ email, role: e.target.role.value }).select("id").single();
     if (error) { toast(/duplicate/i.test(error.message) ? "That email is already invited" : error.message, true); return; }
-    toast("Invited. Now tap Send invite to email them the steps."); bindStaff();
+    await sendInvite(row.id, email); bindStaff();
   });
   box.onchange = guard(async e => {
     const r = e.target.closest("[data-role]"); if (!r) return;
@@ -6737,6 +6747,8 @@ async function bindStaff() {
     const rs = e.target.closest("[data-rmstaff]");
     if (rs) { if (!confirm("Remove this person's access to your dojo? Their login stays, but they can't see your dojo any more.")) return;
       await q(sb.from("staff").delete().eq("user_id", rs.dataset.rmstaff)); toast("Access removed"); return bindStaff(); }
+    const si = e.target.closest("[data-sendinv]");
+    if (si) { si.disabled = true; si.textContent = "Sending…"; await sendInvite(si.dataset.sendinv, si.dataset.email); si.disabled = false; si.textContent = "Send again"; return; }
     const ri = e.target.closest("[data-rminv]");
     if (ri) { await q(sb.from("staff_invites").delete().eq("id", ri.dataset.rminv)); toast("Invitation cancelled"); bindStaff(); }
   });

@@ -212,6 +212,22 @@ Deno.serve(async (req) => {
       return reply({ sent: sent.length, failed: failed.length, skipped: [] });
     }
 
+    // ---- a staff invitation: email the steps to join (owners only) ----
+    if (body.staff_invite_id) {
+      if ((staff as Row).role !== "owner") return reply({ error: "Only the owner can invite staff" }, 403);
+      if (!UUID.test(String(body.staff_invite_id))) return reply({ error: "Unknown invitation" }, 400);
+      const { data: inv } = await admin.from("staff_invites").select("*").eq("id", body.staff_invite_id).eq("school_id", school.id).is("accepted_at", null).maybeSingle();
+      if (!inv) return reply({ error: "Invitation not found. They may have joined already." }, 404);
+      const text = [`Hi,`, ``, `You've been invited to help run ${school.name} on KyuConnect, as ${inv.role === "owner" ? "an owner" : "an instructor"}.`, ``,
+        `1. Open ${APP_URL}#/join`, `2. Create your login using this email address: ${inv.email}`, `3. Check your inbox and tap the link to confirm your email. You'll go straight in.`, ``,
+        `Thanks,`, `${school.name}`].join("\n");
+      const email = buildMessage(school, { email: inv.email, first_name: null, students: null }, `You're invited to ${school.name} on KyuConnect`, text);
+      email.html = email.html.replace(" · Parents: ", " · ");
+      email.text = text;
+      const { sent } = await sendAll([{ id: inv.id, email, school, replyTo }], "invite");
+      return sent.length ? reply({ sent: 1 }) : reply({ error: "The email didn't send. Try again in a minute." }, 502);
+    }
+
     // ---- invoices (dojo owners only) ----
     if ((staff as Row).role !== "owner") return reply({ error: "Only the dojo owner can send invoices" }, 403);
     const reminder = !!body.reminder;
