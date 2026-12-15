@@ -886,6 +886,7 @@ function init() {
   // Things pinned under the top bar (settings search, page contents) sit just below it, whatever its height.
   const syncTopH = () => { const t = document.querySelector("header.top"); document.documentElement.style.setProperty("--top-h", (t ? Math.round(t.getBoundingClientRect().height) : 0) + "px"); };
   try { new ResizeObserver(syncTopH).observe(document.body); } catch { /* old browsers: things just scroll */ }
+  window.__syncTopH = syncTopH; syncTopH();
   window.addEventListener("hashchange", () => setTimeout(syncTopH, 50));
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => { /* optional */ });
   watchForUpdates();
@@ -922,7 +923,7 @@ document.addEventListener("click", e => {
   const a = e.target.closest?.("a[data-came]"); if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey) return;
   if (navTrail[navTrail.length - 2] === a.getAttribute("href")) { e.preventDefault(); history.back(); }
 });
-new MutationObserver(() => { cancelAnimationFrame(fixBackLinks._r); fixBackLinks._r = requestAnimationFrame(fixBackLinks); }).observe(document.documentElement, { childList: true, subtree: true });
+new MutationObserver(() => { cancelAnimationFrame(fixBackLinks._r); fixBackLinks._r = requestAnimationFrame(() => { fixBackLinks(); window.__syncTopH?.(); }); }).observe(document.documentElement, { childList: true, subtree: true });
 
 let recovering = false, mfaPassed = null;
 async function route() {
@@ -1125,7 +1126,9 @@ async function fillMfaBox() {
 }
 
 /* ---------- icons: simple line drawings, coloured by the text around them ---------- */
+const VIDEOS_URL = cfg.VIDEOS_URL || "https://www.youtube.com/channel/UCWXDnOPw5Tgxy--036z7rvA";
 const ICONS = {
+  video: '<path d="M3.5 6.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M10 9v6l5-3z" fill="currentColor"/>',
   home: '<path d="M3.5 10.5 12 3.5l8.5 7V20a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.7 2.7L16.2 9.4"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20.5a6.5 6.5 0 0 1 13 0M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.2a6.5 6.5 0 0 1 3.5 6.3"/>',
@@ -1274,8 +1277,9 @@ function moreItems() {
     ["Club", "clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones", "follow ups followups missing absent birthdays milestones retention"],
     ["Club", "key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress", "parents parent access login invite emails members page"],
     owner && ["Club", "mail", "#/emails", "Emails sent", "A record of invoices, reminders and messages emailed", "emails email sent log record reminders delivered bounced"],
-    owner && ["Club", "chart", "#/reports", "Reports", "Members, attendance and money over time", "reports report statistics stats attendance income revenue members growth"]
-  ].filter(Boolean).map(([grp, ic, href, t, sub, k]) => ({ grp, ic, href, t, sub, text: `${t} ${sub} ${k}`.toLowerCase() }));
+    owner && ["Club", "chart", "#/reports", "Reports", "Members, attendance and money over time", "reports report statistics stats attendance income revenue members growth"],
+    ["Help", "video", VIDEOS_URL, "Video guides", "Step-by-step videos for every part of the app, on YouTube", "videos video youtube guides tutorials how to help watch learn"]
+  ].filter(Boolean).map(([grp, ic, href, t, sub, k]) => ({ grp, ic, href, t, sub, ext: /^https?:/.test(href), text: `${t} ${sub} ${k}`.toLowerCase() }));
 }
 // Settings sections for searching from the More page. Settings saves what it actually shows for this login; this is the fallback.
 const SET_INDEX = { school: ["Club details & statistics", "Your dojo's name and numbers at a glance"], grading: ["Grading", "When students are ready, stripes and the grading fee"],
@@ -1294,7 +1298,7 @@ const SET_KEYS = { school: "name club dojo statistics stats numbers students fam
   payonline: "online payments pay now card direct debit autopay automatic payments stripe connect", trials: "trial trials follow up followup emails convert conversion leads",
   locations: "location locations hall halls venue address branch", instructors: "instructor instructors pay rate hours wages cover covers", subscription: "subscription kyuconnect plan billing stripe price limit upgrade",
   account: "password email login name sign out signout logout delete account remove two-step 2fa authenticator", notify: "notifications notification bell alerts emails email messages",
-  social: "social media socials facebook instagram tiktok twitter x youtube post hashtags share", support: "help contact support privacy policy feedback setup guide", org: "organisation organization branches affiliated head club linked",
+  social: "social media socials facebook instagram tiktok twitter x youtube post hashtags share", support: "help contact support privacy policy feedback setup guide video videos youtube tutorials", org: "organisation organization branches affiliated head club linked",
   look: "appearance theme dark light colours colors mode" };
 const SET_ICONS = { school: "home", grading: "belt", certs: "trophy", locations: "pin", org: "building", social: "megaphone", fees: "card", plans: "clipboard", payonline: "invoice", subscription: "star", members: "users", online: "forms", trials: "leads", checkin: "tablet", staff: "userplus", instructors: "user", look: "moon", notify: "bell", account: "key", data: "upload", support: "help" };
 function settingsIndex() {
@@ -1303,7 +1307,7 @@ function settingsIndex() {
   return keys.map(k => ({ k, t: SET_INDEX[k][0], l: SET_INDEX[k][1], text: `${SET_INDEX[k].join(" ")} ${SET_KEYS[k] || ""}`.toLowerCase() }));
 }
 const searchHit = (text, q) => { const w = q.trim().toLowerCase().split(/\s+/).filter(Boolean); return !w.length || w.every(x => text.includes(x)); };
-const tRow = (ic, href, t, sub, extra = "") => `<a class="trow" href="${href}"${extra}><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${esc(t)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
+const tRow = (ic, href, t, sub, extra = "") => `<a class="trow" href="${href}"${/^https?:/.test(href) ? ' target="_blank" rel="noopener"' : ""}${extra}><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${esc(t)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
 
 function viewMore() {
   const v = document.getElementById("view"), items = moreItems();
@@ -1315,9 +1319,10 @@ function viewMore() {
     <div id="more-main">
     ${group("Money", byGrp("Money"))}
     ${group("Club", byGrp("Club"))}
+    ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 38</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 39</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1404,7 +1409,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 38</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 39</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1544,6 +1549,7 @@ async function viewHelp() {
   const secs = GUIDE.filter(g => owner || !g.owner);
   v.innerHTML = `<h2>How ${esc(APP)} works</h2>
     <p class="muted">Each part of the app in plain words. Tap <b>Open</b> to go there. On any page, a <b>?</b> button explains that part.</p>
+    <a class="card video-card" href="${VIDEOS_URL}" target="_blank" rel="noopener"><span class="video-ic">${ico("video")}</span><span><b>Prefer to watch?</b><span class="sub">Step-by-step video guides for every part of ${esc(APP)}, on YouTube</span></span></a>
     <div class="set-search"><input type="search" id="help-q" placeholder="What do you want to do? e.g. invoice, belts, check in" aria-label="Search the guide" autocomplete="off"></div>
     <div class="card help-start"><h3 style="margin-top:0">Getting started, in order</h3><ol>
       <li><a href="#/settings">Settings</a>: your club name and belts.</li><li><a href="#/classes">Classes</a>: add your weekly timetable.</li>
@@ -3555,6 +3561,7 @@ async function viewSetupGuide() {
   if (!isOwner()) { v.innerHTML = `<div class="empty"><h2>The setup guide is for the ${clubWord()} owner</h2></div>`; return; }
   const steps = await setupSteps(), done = steps.filter(s => s.done).length;
   v.innerHTML = `${head("h2", "Setup guide", "", `Get ${esc(ctx.school.name)} ready in about 30 minutes. Ticks appear by themselves as you go.`)}
+    <a class="card video-card" href="${VIDEOS_URL}" target="_blank" rel="noopener"><span class="video-ic">${ico("video")}</span><span><b>Watch the setup videos</b><span class="sub">Short step-by-step guides on YouTube</span></span></a>
     <div class="card"><p class="stat" style="margin-top:0"><b>${done}</b> of ${steps.length} done</p><span class="meter" aria-hidden="true"><span style="width:${Math.round(done / steps.length * 100)}%"></span></span></div>
     <ol class="setup-list">${steps.map((s, i) => `<li class="setup-step ${s.done ? "done" : ""}"><span class="setup-n" aria-hidden="true">${s.done ? "✓" : i + 1}</span>
       <div><strong>${esc(s.title)}</strong>${s.optional ? ' <span class="tag off">Optional</span>' : ""}<p class="note">${esc(s.text)}</p>
@@ -6632,9 +6639,9 @@ async function viewSettings(id) {
       <form id="acc-pass" class="bar" style="margin-top:10px"><input type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="New password (8+ characters)" aria-label="New password" style="margin-top:0"><button class="btn small" type="submit">Change password</button></form>
       <div class="mfa-box" id="mfa-box"><p class="sub-h">Two-step login</p><p class="note">Checking…</p></div>
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
-    grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
+    grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 38</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 39</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));

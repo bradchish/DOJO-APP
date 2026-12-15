@@ -1135,3 +1135,10 @@ body::before{transform:translateZ(0);will-change:transform;backface-visibility:h
 .cd-pic-add{margin-top:4px}
 /* Back link that returns to wherever you came from */
 .page-h .back[data-came]{display:flex;width:max-content}
+/* Build 39: the top bar always draws above anything pinned under it (More and Settings search, page contents) */
+header.top{z-index:8}
+.set-search{z-index:4}
+.video-card{display:flex;align-items:center;gap:14px;text-decoration:none;color:inherit;margin:12px 0}
+.video-card .sub{display:block;color:var(--muted);font-size:14px;margin-top:2px}
+.video-ic{flex:none;width:46px;height:46px;border-radius:12px;display:grid;place-items:center;background:rgba(214,40,57,.1);color:#d62839}
+.video-ic .ico{width:26px;height:26px}
