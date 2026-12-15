@@ -1101,3 +1101,37 @@ header.top::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height
 .em-fail{color:var(--bad);font-weight:650}
 .page-h .back{display:flex;width:max-content}
 .em-row .trow-t small{white-space:normal}
+
+/* ---------- Build 38 ---------- */
+/* No blue/grey flash where a finger taps (it looked like a glitchy square on buttons) */
+*{-webkit-tap-highlight-color:transparent}
+/* Smoother scrolling on phones: the patterned background gets its own layer, and the header and tab bar
+   are solid instead of blurred, so text can't "smear" into the header on a fast swipe. */
+body::before{transform:translateZ(0);will-change:transform;backface-visibility:hidden}
+@media (hover:none), (max-width:760px){
+  header.top,.tabs{-webkit-backdrop-filter:none;backdrop-filter:none;background:var(--card)}
+}
+/* Unsaved-changes popup: bigger buttons, raised off the bottom edge, and Discard kept well away from the others */
+.sheet[role=alertdialog]{padding-bottom:calc(30px + env(safe-area-inset-bottom))}
+.leave-actions{gap:12px}
+.leave-actions .btn{min-height:52px;font-size:16px}
+.leave-actions .leave-gap{height:18px;border-bottom:1px solid var(--line);margin:0 0 14px}
+.leave-actions [data-l=discard]{background:transparent;color:var(--danger,#c0262d);border:1.5px solid currentColor}
+.sheet-wrap.arming .leave-actions .btn{pointer-events:none}
+/* Swiping over a certificate preview scrolls the page; only the drag handles grab the finger */
+.cd-preview{touch-action:pan-y}
+.cd-h{touch-action:none}
+.cert-img{-webkit-user-drag:none;user-select:none;touch-action:pan-y}
+/* Belt templates at the top of Grading */
+.rk-head-btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.rk-start{border:1.5px dashed var(--line-strong,#c9ced8);border-radius:14px;padding:16px;margin:0 0 14px;background:var(--soft)}
+.rk-start b{font-size:17px}
+.rk-start .note{margin:6px 0 12px}
+.cd-hi{background:rgba(214,40,57,.85);border-color:#d62839}
+.cd-pic{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px}
+.cd-pic.on{border-color:var(--accent,#d62839)}
+.cd-pic img{width:54px;height:54px;object-fit:contain;background:repeating-conic-gradient(#eee 0 25%,#fff 0 50%) 0 0/12px 12px;border-radius:8px}
+.cd-pic .cd-size{flex:1;min-width:140px}
+.cd-pic-add{margin-top:4px}
+/* Back link that returns to wherever you came from */
+.page-h .back[data-came]{display:flex;width:max-content}

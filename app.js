@@ -892,6 +892,38 @@ function init() {
   route();
 }
 
+// ---------- back links go back to where you came from ----------
+// Pages used to have a fixed back link (e.g. Follow-ups always said "‹ Home", even when opened from More).
+// We remember the pages visited in this tab; a page's back link then returns to the one you came from.
+const navTrail = [];
+function trackNav(h) {
+  const n = navTrail.length;
+  if (n >= 2 && navTrail[n - 2] === h) navTrail.pop();          // went back
+  else if (navTrail[n - 1] !== h) { navTrail.push(h); if (navTrail.length > 40) navTrail.shift(); }
+}
+const BACK_LABELS = { home: "Home", more: "More", settings: "Settings", students: "People", checkin: "Check-in", classes: "Training", payments: "Payments",
+  inbox: "Messages", families: "Families", leads: "Leads", forms: "Forms", gradings: "Grading", "grading-day": "Grading day", setup: "Setup guide", alerts: "Notifications",
+  reports: "Reports", "parent-access": "Give parents access", emails: "Emails sent", news: "Announcements", "follow-ups": "Follow-ups", bill: "Create invoices",
+  student: "Student", family: "Family", invoice: "Invoice", lead: "Lead", library: "Library", events: "Events", syllabus: "Syllabus", shop: "Shop", help: "Help" };
+const pageOfHash = h => String(h || "").replace(/^#\//, "").split(/[/?#]/)[0] || "home";
+function fixBackLinks() {
+  const v = document.getElementById("view"); if (!v) return;
+  const a = [...v.querySelectorAll("a.back, a.link, a.backlink")].slice(0, 3).find(x => x.classList.contains("back") || /^\s*‹/.test(x.textContent));
+  if (!a || a.dataset.came) return;
+  const prev = navTrail[navTrail.length - 2], cur = navTrail[navTrail.length - 1];
+  if (!prev || prev === cur || pageOfHash(prev) === pageOfHash(cur) && !/^#\/settings\/./.test(cur)) return;
+  if (a.getAttribute("href") === prev) { a.dataset.came = "1"; return; }
+  const p = pageOfHash(prev), label = p === "settings" ? "Settings" : BACK_LABELS[p] || "Back";
+  a.dataset.came = "1"; a.setAttribute("href", prev);
+  const icon = a.querySelector("svg"); a.textContent = ""; if (icon) a.appendChild(icon); a.append((icon ? "" : "‹ ") + label);
+}
+// Tapping such a back link steps back in history (no new page in the history, scroll position kept).
+document.addEventListener("click", e => {
+  const a = e.target.closest?.("a[data-came]"); if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey) return;
+  if (navTrail[navTrail.length - 2] === a.getAttribute("href")) { e.preventDefault(); history.back(); }
+});
+new MutationObserver(() => { cancelAnimationFrame(fixBackLinks._r); fixBackLinks._r = requestAnimationFrame(fixBackLinks); }).observe(document.documentElement, { childList: true, subtree: true });
+
 let recovering = false, mfaPassed = null;
 async function route() {
   if (recovering) return viewNewPassword();
@@ -902,6 +934,7 @@ async function route() {
       if (items.length) { history.replaceState(null, "", leaveGuard.hash); askLeave(items, () => { location.hash = to; }); return; }
       leaveGuard = null;
     }
+    trackNav(location.hash || "#/home");
     const [page, id, extra] = (location.hash || "#/home").split("?")[0].split("#").slice(0, 2).join("#").slice(2).split("/");
     const anchor = (location.hash.split("?")[0].split("#")[2] || "").replace(/[^\w-]/g, "");
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 600);
@@ -1284,7 +1317,7 @@ function viewMore() {
     ${group("Club", byGrp("Club"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 37</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 38</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1371,7 +1404,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 37</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 38</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1649,7 +1682,7 @@ function viewPaywall() {
 function rankStateOf(sc) {
   const r = sc?.ranks || {};
   const prep = list => list.map(x => { const n = normRank(x); return { ...n, o: n.n }; });
-  return { kids_on: !!r.kids_on, kids_until: Number(r.kids_until) || 14, style: r.style || "",
+  return { kids_on: !!r.kids_on, kids_until: Number(r.kids_until) || 14, style: r.style || "", art: r.art || "",
     adults: prep(r.adults?.length ? r.adults : (sc?.belts || []).map(n => ({ n }))), kids: prep(r.kids || []) };
 }
 const rankEditorHtml = sc => `<textarea name="ranks_json" hidden>${esc(JSON.stringify(rankStateOf(sc)))}</textarea><div class="rk" id="rk"></div>`;
@@ -1679,16 +1712,18 @@ function bindRankEditor(form) {
   function draw() {
     if (!st.kids_on) tab = "adults";
     const L = list(), V = shown();
-    box.innerHTML = `
+    box.innerHTML = `${!st.adults.length && !st.kids.length ? `<div class="rk-start"><b>Choose your martial art and style</b>
+        <p class="note">Pick karate (Kyokushin, Shotokan, Goju-ryu…), taekwondo (ITF, WT, ATA), judo, BJJ and more, and we fill in the belts in order. Or add your own one by one.</p>
+        <button type="button" class="btn" data-tpl>Choose a belt system</button></div>` : ""}
       <label class="inline-check"><input type="checkbox" data-k="kids_on" ${st.kids_on ? "checked" : ""}>Use separate kids ranks</label>
       ${st.kids_on ? `<label class="rk-age">Students move to the adult ranks at age<input type="number" data-k="kids_until" min="4" max="21" value="${st.kids_until}"></label>` : ""}
       ${st.kids_on ? `<div class="seg rk-tabs" role="group" aria-label="Which ranks">${[["adults", "Adult ranks"], ["kids", "Kids ranks"]].map(([k, l]) => `<button type="button" data-tab="${k}" class="${tab === k ? "on" : ""}">${l} <b>${st[k].length}</b></button>`).join("")}</div>` : ""}
       <div class="rk-head"><p class="note">${tab === "kids" ? `Kids ranks, lowest first. Children use these until they turn ${st.kids_until}.` : "Lowest first. Tap a grade to change its name, colours and stripes."}</p>
-        ${L.length ? `<button type="button" class="btn ghost small" data-sel>${selecting ? "Done" : "Select"}</button>` : ""}</div>
+        ${L.length ? `<span class="rk-head-btns"><button type="button" class="btn ghost small" data-tpl>Use a template</button><button type="button" class="btn ghost small" data-sel>${selecting ? "Done" : "Select"}</button></span>` : ""}</div>
       ${selecting ? `<div class="rk-bulk"><button type="button" class="linkbtn" data-all>${picked.size === L.length ? "Unselect all" : "Select all"}</button><span><b>${picked.size}</b> selected</span>
         <button type="button" class="btn ghost small" data-bulk="edit" ${picked.size ? "" : "disabled"}>Change</button><button type="button" class="btn danger small" data-bulk="del" ${picked.size ? "" : "disabled"}>Remove</button></div>` : ""}
-      <div class="rk-list">${L.map((r, i) => rowHtml(r, i, L.length, V[i])).join("") || `<p class="muted">No grades yet. Start from a template, or add them one by one.</p>`}</div>
-      <div class="actions"><button type="button" class="btn ghost small" data-add>+ Add a grade</button><button type="button" class="btn ghost small" data-tpl>Start from a template</button>
+      <div class="rk-list">${L.map((r, i) => rowHtml(r, i, L.length, V[i])).join("") || `<p class="muted">No grades yet. Choose a belt system above, or add them one by one.</p>`}</div>
+      <div class="actions"><button type="button" class="btn ghost small" data-add>+ Add a grade</button>
         ${tab === "kids" ? `<button type="button" class="btn ghost small" data-kidtpl>Make kids levels from the adult ranks</button>` : ""}</div>`;
   }
   const refreshRows = () => { const V = shown(); box.querySelectorAll(".rk-row").forEach(d => { const i = Number(d.dataset.i), r = list()[i];
@@ -1752,22 +1787,41 @@ function bindRankEditor(form) {
   }
   // Build grades for a martial art, with your own number of grades and black belts.
   function templateSheet() {
-    const f = sheet("Start from a template", `
-      <label>Martial art or style<select name="style">${Object.entries(STYLES).map(([k, s]) => opt(k, s.label, st.style || clubType().style)).join("")}</select></label>
-      <div class="grid2"><label>Coloured grades<input type="number" name="grades" min="1" max="30"></label><label>Black belt (dan) grades<input type="number" name="dans" min="0" max="10"></label></div>
-      <div class="grid2"><label>Grades are called<select name="word">${["Kyu", "Gup", "Level", "Grade", "Khan", "Sash"].map(w => opt(w, w)).join("")}${opt("", "Belt colours (White, Blue…)")}</select></label>
-        <label class="inline-check" style="align-self:end"><input type="checkbox" name="beginner" checked>Start with a white beginner belt</label></div>
+    const art0 = st.art || ART_OF_STYLE[clubType().style] || "karate";
+    const f = sheet("Choose your belt system", `
+      <label>Martial art<select name="art">${Object.entries(ART_SYSTEMS).map(([k, a]) => opt(k, a.label, art0)).join("")}</select></label>
+      <label>Style or organisation<select name="sys"></select></label>
+      <div class="tpl-own" hidden>
+        <div class="grid2"><label>Coloured grades<input type="number" name="grades" min="1" max="30"></label><label>Black belt (dan) grades<input type="number" name="dans" min="0" max="10"></label></div>
+        <div class="grid2"><label>Grades are called<select name="word">${["Kyu", "Gup", "Level", "Grade", "Khan", "Sash"].map(w => opt(w, w)).join("")}${opt("", "Belt colours (White, Blue…)")}</select></label>
+          <label class="inline-check" style="align-self:end"><input type="checkbox" name="beginner" checked>Start with a white beginner belt</label></div></div>
+      <p class="note tpl-note"></p>
       <p class="flabel">Preview</p><div class="tpl-prev" aria-live="polite"></div>
-      <p class="note">This replaces your ${tab === "kids" ? "kids" : "adult"} ranks. You can change any name, colour or stripe afterwards.</p>`, f => {
-      if (list().length && !confirm(`Replace your ${tab === "kids" ? "kids" : "adult"} ranks? Students keep their current grade names until you change them.`)) return false;
-      const L = list(), made = buildTemplate(read(f)).map(r => ({ ...r, o: (L.find(x => x.n === r.n) || {}).o || "" }));
-      st[tab] = made; if (tab === "adults") st.style = f.style.value; openI = -1; write(); draw();
-    }, "Use these grades");
-    const read = f => ({ style: f.style.value, grades: f.grades.value, dans: f.dans.value, word: f.word.value, beginner: f.beginner.checked });
-    const preview = () => { const g = buildTemplate(read(f)); f.querySelector(".tpl-prev").innerHTML = g.map(r => `<span class="tpl-r">${beltSvg(r, 0, null, 34)}<span>${esc(r.n)}</span></span>`).join(""); };
-    const fillDefaults = () => { const S = STYLES[f.style.value]; f.grades.value = S.grades; f.dans.value = S.dans; f.word.value = S.word; f.beginner.checked = !S.noBeginner; preview(); };
-    f.style.onchange = fillDefaults; ["grades", "dans", "word", "beginner"].forEach(k => f[k].addEventListener("input", preview)); f.word.onchange = preview; f.beginner.onchange = preview;
-    fillDefaults();
+      <p class="note">Belt orders differ between organisations, so check against yours. You can rename, recolour, add or remove any grade afterwards.</p>`, f => {
+      const art = ART_SYSTEMS[f.art.value], sys = art.systems[f.sys.value], target = sys?.kids ? "kids" : tab;
+      if (st[target].length && !confirm(`Replace your ${target === "kids" ? "kids" : "adult"} ranks? Students keep their current grade names until you change them.`)) return false;
+      const L = st[target], made = (sys ? systemRanks(sys) : buildTemplate(readOwn(f))).map(r => ({ ...r, o: (L.find(x => x.n === r.n) || {}).o || "" }));
+      st[target] = made; st.art = f.art.value; if (target === "adults") st.style = f.sys.value;
+      if (target === "kids") { st.kids_on = true; tab = "kids"; }
+      openI = -1; write(); draw(); toast(target === "kids" ? "Kids ranks filled in. Check them, then tap Save." : "Belts filled in. Check them, then tap Save.");
+    }, "Use these belts");
+    const readOwn = f => ({ style: ART_SYSTEMS[f.art.value].build, grades: f.grades.value, dans: f.dans.value, word: f.word.value, beginner: f.beginner.checked });
+    const current = () => ART_SYSTEMS[f.art.value].systems[f.sys.value];
+    const preview = () => {
+      const sys = current(), g = sys ? systemRanks(sys) : buildTemplate(readOwn(f));
+      f.querySelector(".tpl-own").hidden = !!sys;
+      f.querySelector(".tpl-note").textContent = sys?.note || (sys?.kids ? "These go in your kids ranks, so adults keep their own belts." : "");
+      f.querySelector(".tpl-prev").innerHTML = g.map(r => `<span class="tpl-r">${beltSvg(r, 0, null, 34)}<span>${esc(r.n)}</span></span>`).join("");
+    };
+    const fillOwn = () => { const S = STYLES[ART_SYSTEMS[f.art.value].build] || STYLES.custom; f.grades.value = S.grades; f.dans.value = S.dans; f.word.value = S.word; f.beginner.checked = !S.noBeginner; };
+    const fillSystems = () => {
+      const A = ART_SYSTEMS[f.art.value], keys = Object.keys(A.systems);
+      f.sys.innerHTML = keys.map(k => opt(k, A.systems[k].label, f.art.value === st.art && k === st.style ? k : keys[0])).join("") + opt("own", "Build my own (choose how many grades)", keys.length ? "" : "own");
+      fillOwn(); preview();
+    };
+    f.art.onchange = fillSystems; f.sys.onchange = preview;
+    ["grades", "dans", "word", "beginner"].forEach(k => { f[k].addEventListener("input", preview); f[k].addEventListener("change", preview); });
+    fillSystems();
   }
   form.addEventListener("reset", () => setTimeout(() => { st = JSON.parse(ta.value); openI = -1; selecting = false; picked.clear(); draw(); }, 0));
   // After saving: what's saved becomes each grade's "original" name (renames compare against it).
@@ -1785,7 +1839,7 @@ async function saveRanks(f) {
     const names = L.map(r => r.n.trim().toLowerCase());
     if (new Set(names).size !== names.length) throw new Error(`Two ${word} grades have the same name`);
   }
-  const ranks = { kids_on: !!st.kids_on, kids_until: st.kids_until, style: st.style || "", adults: st.adults.map(normRank), kids: st.kids.map(normRank) };
+  const ranks = { kids_on: !!st.kids_on, kids_until: st.kids_until, style: st.style || "", art: st.art || "", adults: st.adults.map(normRank), kids: st.kids.map(normRank) };
   const renames = [...st.adults, ...(st.kids_on ? st.kids : [])].filter(r => r.o && r.o !== r.n.trim()).map(r => [r.o, r.n.trim()]);
   for (const [from, to] of renames) {
     await q(sb.from("students").update({ belt: to }).eq("belt", from));
@@ -1987,6 +2041,49 @@ const STYLES = {
   custom: { label: "Other (numbered levels)", word: "Level", down: false, grades: 8, dans: 1, colours: ["yellow", "orange", "green", "blue", "purple", "brown"] }
 };
 const ordinal2 = n => n + (["th", "st", "nd", "rd"][(n % 100 - 20) % 10] || ["th", "st", "nd", "rd"][n % 100] || "th");
+// Ready-made belt systems for each martial art. Orders vary between organisations, so every grade stays editable.
+// T(name, colour, stripes, { sc: stripe colour (default: the next belt's colour), c2: second colour, p: "centre" | "half" })
+const T = (n, c, sn = 0, x = {}) => ({ n, c1: BC[c] || c, sn, sm: x.sc ? "one" : "next", sc: x.sc ? (BC[x.sc] || x.sc) : "#111111", c2: x.c2 ? (BC[x.c2] || x.c2) : "", p: x.p || "centre" });
+const DANS = (k, stripe = "gold") => Array.from({ length: k }, (_, i) => T(`${ordinal2(i + 1)} Dan`, "black", stripe ? i + 1 : 0, stripe ? { sc: stripe } : {}));
+const KARATE_COMMON = [T("Beginner", "white"), T("9th Kyu", "yellow"), T("8th Kyu", "orange"), T("7th Kyu", "green"), T("6th Kyu", "blue"), T("5th Kyu", "purple"),
+  T("4th Kyu", "purple", 1, { sc: "white" }), T("3rd Kyu", "brown"), T("2nd Kyu", "brown", 1, { sc: "white" }), T("1st Kyu", "brown", 2, { sc: "white" }), ...DANS(3)];
+const ITF = [T("10th Gup", "white"), T("9th Gup", "white", 1), T("8th Gup", "yellow"), T("7th Gup", "yellow", 1), T("6th Gup", "green"), T("5th Gup", "green", 1),
+  T("4th Gup", "blue"), T("3rd Gup", "blue", 1), T("2nd Gup", "red"), T("1st Gup", "red", 1)];
+const ART_SYSTEMS = {
+  karate: { label: "Karate", build: "karate", systems: {
+    kyokushin: { label: "Kyokushin", ranks: [T("Mukyu (beginner)", "white"), T("10th Kyu", "orange"), T("9th Kyu", "orange", 1), T("8th Kyu", "blue"), T("7th Kyu", "blue", 1),
+      T("6th Kyu", "yellow"), T("5th Kyu", "yellow", 1), T("4th Kyu", "green"), T("3rd Kyu", "green", 1), T("2nd Kyu", "brown"), T("1st Kyu", "brown", 1), ...DANS(3)] },
+    shotokan_kugb: { label: "Shotokan (KUGB order)", ranks: [T("Beginner", "white"), T("9th Kyu", "orange"), T("8th Kyu", "red"), T("7th Kyu", "yellow"), T("6th Kyu", "green"),
+      T("5th Kyu", "purple"), T("4th Kyu", "purple", 1, { sc: "white" }), T("3rd Kyu", "brown"), T("2nd Kyu", "brown", 1, { sc: "white" }), T("1st Kyu", "brown", 2, { sc: "white" }), ...DANS(3)] },
+    shotokan_jka: { label: "Shotokan (JKA / ISKF order)", ranks: [T("9th Kyu", "white"), T("8th Kyu", "yellow"), T("7th Kyu", "orange"), T("6th Kyu", "green"), T("5th Kyu", "purple"),
+      T("4th Kyu", "purple", 1, { sc: "white" }), T("3rd Kyu", "brown"), T("2nd Kyu", "brown", 1, { sc: "white" }), T("1st Kyu", "brown", 2, { sc: "white" }), ...DANS(3)] },
+    goju: { label: "Goju-ryu (common order)", ranks: KARATE_COMMON },
+    wado: { label: "Wado-ryu (common order)", ranks: [T("Beginner", "white"), T("9th Kyu", "red"), T("8th Kyu", "yellow"), T("7th Kyu", "orange"), T("6th Kyu", "green"), T("5th Kyu", "blue"),
+      T("4th Kyu", "purple"), T("3rd Kyu", "brown"), T("2nd Kyu", "brown", 1, { sc: "white" }), T("1st Kyu", "brown", 2, { sc: "white" }), ...DANS(3)] },
+    shito: { label: "Shito-ryu (common order)", ranks: KARATE_COMMON } } },
+  taekwondo: { label: "Taekwondo", build: "taekwondo", systems: {
+    itf: { label: "ITF (tips between colours)", ranks: [...ITF, ...DANS(3, "")] },
+    wt: { label: "World Taekwondo / Kukkiwon", ranks: [...ITF, T("1st Poom (under 15)", "red", 0, { c2: "black", p: "half" }), ...DANS(3, "")] },
+    ata: { label: "ATA Songahm", ranks: [T("White", "white"), T("Orange", "orange"), T("Yellow", "yellow"), T("Camouflage", "green", 0, { c2: "brown", p: "half" }), T("Green", "green"),
+      T("Purple", "purple"), T("Blue", "blue"), T("Brown", "brown"), T("Red", "red"), T("Red and black", "red", 0, { c2: "black", p: "half" }), T("1st Degree Black", "black")] } } },
+  judo: { label: "Judo", build: "judo", systems: {
+    ja: { label: "Judo Australia (senior kyu grades)", ranks: [T("6th Kyu", "white"), T("5th Kyu", "yellow"), T("4th Kyu", "orange"), T("3rd Kyu", "green"), T("2nd Kyu", "blue"), T("1st Kyu", "brown"), ...DANS(3, "")] } } },
+  bjj: { label: "Brazilian jiu-jitsu", build: "bjj", systems: {
+    adult: { label: "IBJJF adult belts (16 and over)", ranks: [T("White", "white"), T("Blue", "blue"), T("Purple", "purple"), T("Brown", "brown"), T("Black", "black")], note: "Track the four stripes on each belt with each student's stripes." },
+    kids: { label: "IBJJF kids belts (ages 4 to 15)", kids: true, ranks: [T("White", "white"), ...["grey", "yellow", "orange", "green"].flatMap(c => [T(`${colourName(BC[c])} and white`, c, 0, { c2: "white" }), T(colourName(BC[c]), c), T(`${colourName(BC[c])} and black`, c, 0, { c2: "black" })])] } } },
+  aikido: { label: "Aikido", build: "aikido", systems: {
+    aikikai: { label: "Aikikai (white belt for all kyu grades)", ranks: [T("6th Kyu", "white"), T("5th Kyu", "white"), T("4th Kyu", "white"), T("3rd Kyu", "white"), T("2nd Kyu", "white"), T("1st Kyu", "white"), ...DANS(3, "")] } } },
+  kickboxing: { label: "Kickboxing", build: "custom", systems: {
+    common: { label: "Common belt order", ranks: ["white", "yellow", "orange", "green", "blue", "purple", "brown", "black"].map(c => T(colourName(BC[c]), c)) } } },
+  kravmaga: { label: "Krav Maga", build: "custom", systems: {
+    common: { label: "Common belt order", ranks: ["white", "yellow", "orange", "green", "blue", "brown", "black"].map(c => T(colourName(BC[c]), c)) } } },
+  kungfu: { label: "Kung fu / wing chun", build: "kungfu", systems: {} },
+  muaythai: { label: "Muay Thai", build: "muaythai", systems: {} },
+  hapkido: { label: "Hapkido", build: "custom", systems: {} },
+  other: { label: "Something else", build: "custom", systems: {} }
+};
+const ART_OF_STYLE = { karate: "karate", judo: "judo", taekwondo: "taekwondo", bjj: "bjj", aikido: "aikido", kungfu: "kungfu", muaythai: "muaythai", custom: "other" };
+const systemRanks = sys => resolveRanks(sys.ranks.map(r => normRank(r))).map(r => ({ ...r, la: true, l: autoBeltName(r) }));
 // Build a list of grades: optional white beginner belt, N coloured grades, then black belt (dan) grades.
 function buildTemplate({ style = "karate", grades, dans, word, beginner = true }) {
   const S = STYLES[style] || STYLES.custom, N = Math.max(1, Math.min(30, Number(grades) || S.grades)), D = Math.max(0, Math.min(10, Number(dans ?? S.dans) || 0));
@@ -2644,8 +2741,9 @@ async function viewFillForm(token, previewId) {
 // People › Forms: the dojo's forms, with how many have been sent and completed.
 async function viewForms() {
   const v = loading();
-  const [forms, reqs] = await Promise.all([
+  const [forms, reqs, ownFiles] = await Promise.all([
     q(sb.from("forms").select("id,title,active,created_at").eq("active", true).order("created_at")),
+    sb.from("files").select("id,title,mime,size,url,path,parents,category,kind,created_at").eq("kind", "library").eq("category", "Forms").order("created_at", { ascending: false }).then(r => r.data || []),
     fetchAll(() => sb.from("form_requests").select("id,form_id,student_id,title,sent_at,completed_at,created_at, students(first_name,last_name)").order("created_at", { ascending: false }).order("id"))
   ]);
   const waiting = reqs.filter(r => !r.completed_at);
@@ -2657,6 +2755,13 @@ async function viewForms() {
       return `<a class="row" href="#/form-edit/${fm.id}"><span><strong>${esc(fm.title)}</strong><span class="sub">${mine.length ? `${done} of ${mine.length} filled in` : "Not sent yet"}</span></span><span aria-hidden="true">›</span></a>`;
     }).join("") || `<div class="empty"><h2>No forms yet</h2><p>Start from the membership template; you can edit every question.</p></div>`}</div>
     <p class="note">To send a form: People › Students › <b>Select</b> › tick students › <b>Send form</b>. Or use Send a form on a student's page.</p>
+    <h3>Your own form files</h3>
+    <p class="note" style="margin-top:0">Already have a form as a PDF or Word document (a medical form, a grading application, a tournament entry)? Upload it here.
+      Parents can download it from the Library on their members page, print or fill it in, and hand it back.</p>
+    <div class="card" id="own-forms">${ownFiles.map(f => `<div class="hist"><button type="button" class="linkbtn" data-ownopen="${f.id}">📄 ${esc(f.title)}</button>
+        <span class="muted">${f.parents ? "Parents can download" : "Staff only"}${f.size ? " · " + fmtSize(f.size) : ""} <button type="button" class="linkbtn danger" data-owndel="${f.id}">Delete</button></span></div>`).join("")
+      || `<p class="muted">No form files yet.</p>`}
+      <div class="actions"><button type="button" class="btn ghost small" id="own-up">+ Upload a form file</button></div></div>
     <h3>Waiting to be filled in (${waiting.length})</h3>
     <div class="card">${waiting.slice(0, 50).map(r => `<div class="hist"><a href="#/response/${r.id}">${esc(r.students ? fullName(r.students) : "Student")} · ${esc(r.title)}</a><span class="muted">${r.sent_at ? "sent " + fmtDate(r.sent_at) : "not sent"}</span></div>`).join("") || `<p class="muted">Nothing waiting.</p>`}</div>
     <h3>Recently completed</h3>
@@ -2667,6 +2772,21 @@ async function viewForms() {
     const row = await q(sb.from("forms").insert(rec).select("id").single());
     location.hash = "#/form-edit/" + row.id;
   });
+  document.getElementById("own-up").onclick = () => sheet("Upload a form file", `<label>Your form (PDF, Word or a photo)<input type="file" name="file" required accept="application/pdf,.pdf,.doc,.docx,image/*"></label>
+      <label>Name (leave blank to use the file name)<input name="title" maxlength="150" placeholder="e.g. Medical information form"></label>
+      <label class="inline-check"><input type="checkbox" name="parents" checked>Parents can download it from the Library</label>
+      <p class="note">Up to ${fmtSize(MAX_UPLOAD)}. To collect answers online with signatures instead, use <b>+ New form</b> above.</p>`, async fm => {
+      const file = fm.file.files[0]; if (!file) { toast("Choose a file", true); return false; }
+      toast(`Uploading ${file.name}…`);
+      await staffUpload(file, { kind: "library", category: "Forms", title: nullIfEmpty(fm.title.value) || undefined, parents: fm.parents.checked });
+      toast("Form uploaded"); route();
+    }, "Upload");
+  document.getElementById("own-forms").addEventListener("click", guard(async e => {
+    const o = e.target.closest("[data-ownopen]"); if (o) return openFile(ownFiles.find(f => f.id === o.dataset.ownopen));
+    const d = e.target.closest("[data-owndel]");
+    if (d) { if (!confirm("Delete this form file? Parents won't be able to download it any more.")) return;
+      const r = await filesFn({ action: "delete", file_id: d.dataset.owndel }); if (r.error) return toast(r.error, true); toast("Deleted"); route(); }
+  }));
   document.getElementById("new-tpl").onclick = () => sheet("New form", `<div class="checks">
       <label><input type="radio" name="tpl" value="membership" checked><span><b>Membership application</b><span class="sub muted">Details, medical questions, emergency contact, photo consent and signature</span></span></label>
       <label><input type="radio" name="tpl" value="feedback"><span><b>Feedback survey</b><span class="sub muted">How training's going, what to improve, would they recommend you</span></span></label>
@@ -4998,8 +5118,13 @@ const certFonts = { serif: "Georgia, 'Times New Roman', serif", sans: "'Helvetic
 function certLayout(raw) {
   const l = raw || {};
   return { ...CERT_DEFAULT, ...l, fields: Object.fromEntries(CERT_FIELDS.map(([k]) => [k, { ...CERT_DEFAULT.fields[k], ...(l.fields || {})[k] }])), sign: { ...CERT_DEFAULT.sign, ...(l.sign || {}) },
-    texts: (Array.isArray(l.texts) ? l.texts : []).slice(0, CERT_MAX_TEXTS).map(t => ({ ...CERT_TEXT, ...t })) };
+    texts: (Array.isArray(l.texts) ? l.texts : []).slice(0, CERT_MAX_TEXTS).map(t => ({ ...CERT_TEXT, ...t })),
+    images: (Array.isArray(l.images) ? l.images : []).filter(i => i && i.src).slice(0, CERT_MAX_PICS)
+      .map(i => ({ src: String(i.src), x: Number(i.x) || 50, y: Number(i.y) || 20, w: Math.max(3, Math.min(70, Number(i.w) || 14)) })) };
 }
+// Pictures on a certificate (logo, hanko seal, badge): loaded once, then drawn by drawCert.
+const CERT_MAX_PICS = 6, certPics = new Map();
+async function certPicsReady(lay) { for (const p of lay?.images || []) if (!certPics.has(p.src)) certPics.set(p.src, await loadImg(p.src)); }
 const loadImg = src => new Promise(res => { if (!src) return res(null); const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
 const certDate = d => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" });
 // Draw one certificate. c = { name, rank (rank object), stripes, date, school }, sign = { mode, name, rank, img }.
@@ -5037,6 +5162,8 @@ function drawCert(cv, lay, tplImg, c, sign) {
     text(sign.name || "Instructor", cx, y + px * 1.35, px, { weight: "600", max: lw });
     if (sign.rank) text(sign.rank, cx, y + px * 2.45, px * 0.8, { color: "#555", max: lw });
   };
+  const drawPics = () => (lay.images || []).forEach(p => { const im = certPics.get(p.src); if (!im) return;
+    const w = p.w / 100 * W, h = im.height * w / im.width; g.drawImage(im, p.x / 100 * W - w / 2, p.y / 100 * H - h / 2, w, h); });
   const rankLine = (c.rank?.n || "") + (c.stripes ? ` (${c.stripes} stripe${c.stripes > 1 ? "s" : ""})` : "");
   // The dojo's own text boxes, on top of either design. Each line of a box is drawn separately.
   const extraTexts = () => (lay.texts || []).forEach(b => {
@@ -5055,7 +5182,7 @@ function drawCert(cv, lay, tplImg, c, sign) {
     if (fl.date.show) { const [x, y, s] = at("date"); text(certDate(c.date), x, y, s); }
     if (fl.belt.show) { beltDraw(fl.belt.x / 100 * W, fl.belt.y / 100 * H, fl.belt.size / 100 * W); }
     if (fl.sign.show) { const [x, y, s] = at("sign"); signDraw(x, y, s); }
-    extraTexts();
+    drawPics(); extraTexts();
     return;
   }
   // The standard design.
@@ -5080,7 +5207,7 @@ function drawCert(cv, lay, tplImg, c, sign) {
   g.fillStyle = acc; g.beginPath(); g.arc(W / 2, sy - 10, 78, 0, Math.PI * 2); g.fill();
   g.strokeStyle = "#fffdf7"; g.lineWidth = 4; g.beginPath(); g.arc(W / 2, sy - 10, 64, 0, Math.PI * 2); g.stroke();
   text((c.school || "").split(/\s+/).filter(Boolean).slice(0, 3).map(w => w[0]).join("").toUpperCase(), W / 2, sy + 10, 52, { weight: "700", color: "#fffdf7" });
-  extraTexts();
+  drawPics(); extraTexts();
 }
 const certFile = c => `Certificate ${c.name} ${c.rank?.n || ""}`.replace(/[^\p{L}\p{N} ._-]/gu, "").replace(/\s+/g, " ").trim() + ".png";
 
@@ -5160,6 +5287,7 @@ async function viewCertificate(kind, id) {
   const getD = async id => {
     const k = id || "";
     if (!DZ.has(k)) { const t = !k || k === tpl.id ? tpl : await loadCertTemplate(k);
+      await certPicsReady(t.layout);
       DZ.set(k, { lay: t.layout, img: t.layout.mode === "custom" ? await loadImg(t.image) : null, sig: await loadImg(t.layout.sign.image) }); }
     return DZ.get(k);
   };
@@ -5264,6 +5392,7 @@ async function viewCertDesign() {
   const designs = tpl.list || [];
   let curId = tpl.id, dName = tpl.name, isDef = want === "new" ? !designs.length : !!designs.find(d => d.id === curId)?.is_default || !designs.length;
   let lay = tpl.layout, image = tpl.image, img = await loadImg(image), sigImg = await loadImg(lay.sign.image), dirty = want === "new", sel = "name";
+  await certPicsReady(lay);
   const R = rankSet(), sampleRank = R.adults[Math.min(1, R.adults.length - 1)] || normRank({ n: "10th Kyu", l: "Orange" });
   const sample = () => ({ name: "John Smith", rank: sampleRank, stripes: 0, date: todayIso(), school: ctx.school.name, tip: R.tip });
   v.innerHTML = `<a class="link" href="#/settings/certs" style="margin-top:0">‹ Settings</a>
@@ -5289,6 +5418,10 @@ async function viewCertDesign() {
       <div id="cd-texts"></div>
       <div class="actions"><button type="button" class="btn small" id="cd-addtext">+ Add text box</button></div>
       <p class="note">These fill in for each student: ${CERT_TAGS.map(([k, l]) => `<code>{${k}}</code> ${esc(l)}`).join(", ")}. E.g. "Awarded to {first} for outstanding spirit, {year}".</p></div>
+    <div class="card">${head("h3", "Logo, seal and pictures", "certdesign", "Add your dojo logo, a hanko seal or a badge to either design, then drag it into place on the preview.")}
+      <div id="cd-pics"></div>
+      <label class="btn ghost small cd-pic-add" id="cd-pic-l">+ Add a picture<input type="file" id="cd-pic-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+      <p class="note">A PNG with a see-through background looks best for logos and seals.</p></div>
     <div class="card">${head("h3", "Signature", "certdesign", "")}
       <div class="checks" id="cd-sign">${[["line", "A line to sign by hand"], ["drawn", "Sign on screen (saved for every certificate)"], ["typed", "Typed name"], ["none", "No signature"]].map(([k, l]) => `<label><input type="radio" name="cd-sm" value="${k}" ${lay.sign.mode === k ? "checked" : ""}>${l}</label>`).join("")}</div>
       <div class="grid2"><label>Instructor's name<input id="cd-sname" maxlength="80" value="${esc(lay.sign.name)}" placeholder="e.g. ${egInstructor()}"></label>
@@ -5307,11 +5440,19 @@ async function viewCertDesign() {
     drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg });
     const showH = lay.mode === "custom" && img;
     hbox.innerHTML = (showH ? CERT_FIELDS.filter(([k]) => lay.fields[k].show).map(([k, l]) => `<button type="button" class="cd-h ${sel === k ? "on" : ""}" data-h="${k}" style="left:${lay.fields[k].x}%;top:${lay.fields[k].y}%">${l}</button>`).join("") : "")
+      + (lay.mode === "standard" || img ? lay.images.map((p, i) => `<button type="button" class="cd-h cd-hi ${sel === "i" + i ? "on" : ""}" data-h="i${i}" style="left:${p.x}%;top:${p.y}%">Picture ${i + 1}</button>`).join("") : "")
       + (lay.mode === "standard" || img ? lay.texts.map((t, i) => `<button type="button" class="cd-h cd-ht al-${t.align || "center"} ${sel === "t" + i ? "on" : ""}" data-h="t${i}" style="left:${t.x}%;top:${t.y}%">${esc(textLabel(t, i))}</button>`).join("") : "");
     if (lay.mode === "custom" && !img) hbox.innerHTML = `<p class="cd-empty">Choose your certificate picture below</p>`;
-    drawTextList();
+    drawTextList(); drawPicList();
     document.getElementById("cd-fields").innerHTML = CERT_FIELDS.map(([k, l]) => `<div class="cd-field ${sel === k ? "on" : ""}"><label class="inline-check"><input type="checkbox" data-show="${k}" ${lay.fields[k].show ? "checked" : ""}></label>
       <button type="button" class="linkbtn" data-sel="${k}">${l}</button><label class="cd-size">Size<input type="range" data-size="${k}" min="${k === "belt" ? 6 : 1}" max="${k === "belt" ? 60 : 14}" step="0.2" value="${lay.fields[k].size}"></label></div>`).join("");
+  }
+  // Pictures: the list under the preview.
+  function drawPicList() {
+    document.getElementById("cd-pics").innerHTML = lay.images.map((p, i) => `<div class="cd-pic ${sel === "i" + i ? "on" : ""}" data-pi="${i}">
+      <img src="${esc(p.src)}" alt="Picture ${i + 1}"><label class="cd-size">Size<input type="range" data-pk="w" min="3" max="70" step="0.5" value="${p.w}"></label>
+      <button type="button" class="linkbtn" data-psel>Select</button><button type="button" class="linkbtn danger" data-pdel>Remove</button></div>`).join("") || `<p class="muted">No pictures yet.</p>`;
+    document.getElementById("cd-pic-l").hidden = lay.images.length >= CERT_MAX_PICS;
   }
   // Text boxes: the list under the preview.
   function textLabel(t, i) { const s = String(t.text || "").split("\n")[0].trim(); return s ? (s.length > 22 ? s.slice(0, 21) + "…" : s) : `Text ${i + 1}`; }
@@ -5355,7 +5496,7 @@ async function viewCertDesign() {
   hbox.addEventListener("pointerdown", e => { const h = e.target.closest("[data-h]"); if (!h) return; sel = h.dataset.h; drag = h; h.setPointerCapture(e.pointerId); e.preventDefault(); });
   hbox.addEventListener("pointermove", e => {
     if (!drag) return;
-    const r = cv.getBoundingClientRect(), k = drag.dataset.h, f = k[0] === "t" && /^t\d+$/.test(k) ? lay.texts[Number(k.slice(1))] : lay.fields[k];
+    const r = cv.getBoundingClientRect(), k = drag.dataset.h, f = /^t\d+$/.test(k) ? lay.texts[Number(k.slice(1))] : /^i\d+$/.test(k) ? lay.images[Number(k.slice(1))] : lay.fields[k];
     f.x = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100)); f.y = Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100));
     drag.style.left = f.x + "%"; drag.style.top = f.y + "%"; touch();
     cancelAnimationFrame(drag._raf); drag._raf = requestAnimationFrame(() => drawCert(cv, lay, img, sample(), { ...lay.sign, img: sigImg }));
@@ -5388,6 +5529,26 @@ async function viewCertDesign() {
     c.width = Math.round(raw.width * k); c.height = Math.round(raw.height * k);
     const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(raw, 0, 0, c.width, c.height);
     image = c.toDataURL("image/jpeg", 0.85); img = await loadImg(image); lay.mode = "custom"; touch(); render();
+  });
+  const pbox = document.getElementById("cd-pics");
+  pbox.addEventListener("input", e => { const row = e.target.closest("[data-pi]"); if (!row || e.target.dataset.pk !== "w") return;
+    const i = Number(row.dataset.pi); lay.images[i].w = Number(e.target.value); sel = "i" + i; touch(); redraw(); });
+  pbox.addEventListener("click", e => { const row = e.target.closest("[data-pi]"); if (!row) return; const i = Number(row.dataset.pi);
+    if (e.target.closest("[data-pdel]")) { lay.images.splice(i, 1); sel = "name"; touch(); return render(); }
+    if (e.target.closest("[data-psel]")) { sel = "i" + i; render(); document.getElementById("cd-prev").scrollIntoView({ behavior: "smooth", block: "center" }); } });
+  document.getElementById("cd-pic-file").onchange = guard(async e => {
+    const file = e.target.files[0]; e.target.value = ""; if (!file) return;
+    if (lay.mode === "custom" && !img) return toast("Choose your certificate file first, then add pictures", true);
+    const src0 = URL.createObjectURL(file), raw = await loadImg(src0); URL.revokeObjectURL(src0);
+    if (!raw) return toast("That picture couldn't be opened. Use a PNG or JPG.", true);
+    const k = Math.min(1, 700 / Math.max(raw.width, raw.height)), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(raw.width * k)); c.height = Math.max(1, Math.round(raw.height * k));
+    c.getContext("2d").drawImage(raw, 0, 0, c.width, c.height);
+    const src = file.type === "image/jpeg" ? c.toDataURL("image/jpeg", 0.88) : c.toDataURL("image/png");
+    certPics.set(src, await loadImg(src));
+    const n = lay.images.length;
+    lay.images.push({ src, x: [84, 16, 84, 16, 50, 50][n] || 50, y: [80, 80, 20, 20, 88, 12][n] || 50, w: 13 });
+    sel = "i" + n; touch(); render(); toast("Picture added. Drag it on the preview to move it.");
   });
   document.getElementById("cd-sign").onchange = e => { lay.sign.mode = e.target.value; touch(); render(); };
   document.getElementById("cd-sname").oninput = e => { lay.sign.name = e.target.value; touch(); render(); };
@@ -6331,11 +6492,14 @@ function askLeave(items, then) {
   wrap.className = "sheet-wrap";
   wrap.innerHTML = `<div class="sheet" role="alertdialog" aria-modal="true" aria-label="Unsaved changes"><h2>Save your changes?</h2>
     <p>You changed <b>${esc(items.map(i => i.name).join(", "))}</b> but haven't saved yet.</p>
-    <div class="actions leave-actions"><button class="btn" type="button" data-l="save">Save changes</button><button class="btn danger" type="button" data-l="discard">Discard changes</button><button class="btn ghost" type="button" data-l="stay">Keep editing</button></div></div>`;
+    <div class="actions leave-actions"><button class="btn" type="button" data-l="save">Save changes</button><button class="btn ghost" type="button" data-l="stay">Keep editing</button><div class="leave-gap" aria-hidden="true"></div><button class="btn" type="button" data-l="discard">Discard changes</button></div></div>`;
+  wrap.classList.add("arming");   // ignore taps for a moment, so an impatient double-tap can't hit a button by accident
   document.body.appendChild(wrap);
+  setTimeout(() => wrap.classList.remove("arming"), 450);
   const close = () => wrap.remove(), btns = () => wrap.querySelectorAll("button");
   wrap.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
   wrap.onclick = async e => {
+    if (wrap.classList.contains("arming")) return;
     if (e.target === wrap) return close();
     const b = e.target.closest("[data-l]"); if (!b) return;
     if (b.dataset.l === "stay") return close();
@@ -6347,7 +6511,7 @@ function askLeave(items, then) {
     } else items.forEach(i => i.discard?.());
     leaveGuard = null; close(); then();
   };
-  setTimeout(() => wrap.querySelector("[data-l=save]").focus(), 50);
+  setTimeout(() => wrap.querySelector("[data-l=save]").focus({ preventScroll: true }), 50);
 }
 // Bar above the tabs while Settings has unsaved edits: always one tap from Save, however long the section.
 function settingsSaveBar() {
@@ -6397,13 +6561,13 @@ async function viewSettings(id) {
       <label>School name<input name="name" required maxlength="100" value="${esc(school.name)}"></label>
       <label>Type of club<select name="club_type">${Object.entries(CLUB_TYPES).map(([k, t]) => opt(k, t.label, school.club_type || "dojo")).join("")}</select></label>
       <p class="note">Changes the words and examples the app uses (for example "${esc(clubType().word)}" and "${esc(egInstructor())}"). Your belt or grade system is set under Grading.</p>`) + `<div id="club-stats" class="club-stats"><p class="muted">Loading your numbers…</p></div>`),
-    grp("grading", "🥋", "Grading", "When students are ready, stripes and the grading fee", sub("f-grading", "", `
+    grp("grading", "🥋", "Grading", "When students are ready, stripes and the grading fee", sub("f-ranks", "Belt ranks", rankEditorHtml(school), "ranks", "Save belt ranks")
+      + sub("f-grading", "When students are ready", `
       <div class="grid2"><label>Classes needed since last grading<input name="grading_min_classes" type="number" min="0" required value="${school.grading_min_classes ?? 30}"></label>
       <label>Months needed since last grading<input name="grading_min_months" type="number" min="0" required value="${school.grading_min_months ?? 3}"></label></div>
       <label class="inline-check"><input type="checkbox" name="grading_need_syllabus" ${school.grading_need_syllabus ? "checked" : ""}>Students must also finish their syllabus to be "Ready" <a href="#/syllabus">Edit syllabus</a></label>
       <div class="grid2"><label>Stripes between belts (0 = don't use stripes) ${helpBtn("stripes")}<input name="max_stripes" type="number" min="0" max="10" required value="${school.max_stripes ?? 4}"></label>
-      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label></div>`, "", "Save grading rules")
-      + sub("f-ranks", "Belt ranks", rankEditorHtml(school), "ranks", "Save belt ranks")),
+      <label>Grading fee (optional; offered whenever you record a grading)<input name="grading_fee" type="number" min="0" step="0.01" value="${school.grading_fee ?? ""}" placeholder="e.g. 40"></label></div>`, "", "Save grading rules")),
     grp("certs", "🏅", "Certificates", "Your certificate design and who signs it", `${desc("Use the standard certificate or upload your own design. Names, grades and dates fill in by themselves.")}
       <div class="actions"><a class="btn" href="#/cert-design">Design your certificate</a><a class="btn ghost" href="#/certificate/pick">Create a certificate</a></div>`, "certdesign"),
     grp("fees", "💳", "Fees and payments", "Usual fee, how members pay, and automatic invoices",
@@ -6470,7 +6634,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 37</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 38</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
