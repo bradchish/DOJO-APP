@@ -1369,7 +1369,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 42</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 43</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1456,7 +1456,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 42</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 43</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -5002,11 +5002,47 @@ async function viewImport() {
     document.getElementById("im-att").onclick = () => { st.what = "attendance"; st.step = 0; st.headers = []; st.rows = []; draw(); };
   }
 
+  // ---- matching names that are spelled a little differently in another app ----
+  const nameNorm = x => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/['’`.]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const lev = (a, b) => { if (a === b) return 0; if (!a.length) return b.length; if (!b.length) return a.length;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+    return prev[b.length]; };
+  // How sure we are that a name in the file is this student: 3 = same name, 2 = close spelling, 0 = no.
+  function nameScore(fileName, fileDob, s) {
+    const a = nameNorm(fileName), b = nameNorm(`${s.first_name} ${s.last_name}`);
+    if (!a || !b) return 0;
+    if (fileDob && s.dob && fileDob !== s.dob) return 0;
+    if (a === b || a.replace(/ /g, "") === b.replace(/ /g, "")) return 3;
+    const ta = a.split(" "), tb = b.split(" "), fa = ta[0], la = ta[ta.length - 1], fb = tb[0], lb = tb[tb.length - 1];
+    const sameDob = fileDob && s.dob && fileDob === s.dob;
+    if (fa === fb && la === lb) return 3;                                              // middle names
+    const nick = (x, y) => x.length >= 3 && y.length >= 3 && (x.startsWith(y) || y.startsWith(x));
+    const lastClose = la === lb || a.endsWith(lb) || b.endsWith(la) || lev(la, lb) <= (Math.min(la.length, lb.length) >= 6 ? 2 : 1);
+    const firstClose = fa === fb || nick(fa, fb) || lev(fa, fb) <= (Math.min(fa.length, fb.length) >= 6 ? 2 : 1);
+    if (sameDob && (fa === fb || la === lb || (firstClose && lastClose))) return 3;
+    if (firstClose && lastClose) return 2;
+    const ca = a.replace(/ /g, ""), cb = b.replace(/ /g, "");
+    if (lev(ca, cb) <= (Math.min(ca.length, cb.length) >= 10 ? 2 : 1)) return 2;
+    return 0;
+  }
+  // Best student for a name in the file: { s, how } or null. Ties go to the fuller record (email, family).
+  function bestStudent(fileName, fileDob, students) {
+    let top = 0, hits = [];
+    for (const s of students) { const sc = nameScore(fileName, fileDob, s); if (sc > top) { top = sc; hits = [s]; } else if (sc && sc === top) hits.push(s); }
+    if (!top) return null;
+    if (hits.length > 1) { const rich = hits.filter(s => s.email || s.family_id); if (rich.length === 1) hits = rich; else return { amb: hits }; }
+    return { s: hits[0], how: nameNorm(fileName) === nameNorm(`${hits[0].first_name} ${hits[0].last_name}`) ? "same" : "close" };
+  }
+  const suggest = (fileName, students) => students.map(s => [s, lev(nameNorm(fileName).replace(/ /g, ""), nameNorm(`${s.first_name} ${s.last_name}`).replace(/ /g, ""))])
+    .sort((x, y) => x[1] - y[1]).slice(0, 6).map(x => x[0]);
+
   // ---- attendance history (plus, from Gymdesk-style files, each person's current rank and birthday) ----
   async function planAttendance() {
-    const students = await fetchAll(() => sb.from("students").select("id,first_name,last_name,email,dob,belt,stripes").order("id"));
+    const students = await fetchAll(() => sb.from("students").select("id,first_name,last_name,email,dob,belt,stripes,family_id,active").order("id"));
     const classes = await q(sb.from("classes").select("id,name,weekday"));
     const low = x => String(x || "").toLowerCase().replace(/\s+/g, " ").trim();
+    const fuzzy = new Map();   // name|dob in the file -> result, worked out once per person
     const byEmail = new Map(), byName = new Map(), byNameDob = new Map(), byId = new Map(students.map(s => [s.id, s]));
     students.forEach(s => { if (s.email) byEmail.set(s.email.toLowerCase(), s.id);
       const n = low(`${s.first_name} ${s.last_name}`); byName.set(n, byName.has(n) ? null : s.id); if (s.dob) byNameDob.set(n + "|" + s.dob, s.id); });
@@ -5016,11 +5052,17 @@ async function viewImport() {
       if (!date) { badDates.push(i + 2); return; }
       const { first, last } = nameOf(r), n = low(`${first} ${last}`), em = val(r, "email").toLowerCase();
       const dob = st.map.dob !== undefined ? parseDateAny(val(r, "dob"), st.order) : null;
-      const sid = (em && byEmail.get(em)) || (dob && byNameDob.get(n + "|" + dob)) || byName.get(n) || null;
+      let sid = (em && byEmail.get(em)) || (dob && byNameDob.get(n + "|" + dob)) || byName.get(n) || null, how = sid ? "same" : "";
       if (!sid && !n) return;
+      if (!sid) {
+        const fk = n + "|" + (dob || "");
+        if (!fuzzy.has(fk)) fuzzy.set(fk, bestStudent(`${first} ${last}`, dob, students));
+        const m = fuzzy.get(fk);
+        if (m?.s) { sid = m.s.id; how = m.how; }
+      }
       const pk = sid || `new|${n}|${dob || ""}`;
       let p = people.get(pk);
-      if (!p) people.set(pk, p = { pk, sid, first, last, dob, rank: "", rankDate: "", firstDate: date, lastDate: date, n: 0 });
+      if (!p) people.set(pk, p = { pk, sid, how, fileName: `${first} ${last}`.trim(), first, last, dob, rank: "", rankDate: "", firstDate: date, lastDate: date, n: 0 });
       p.n++; if (date < p.firstDate) p.firstDate = date; if (date > p.lastDate) p.lastDate = date;
       const rk = cleanRank(val(r, "belt")); if (rk && date >= p.rankDate) { p.rank = rk; p.rankDate = date; }
       const raw = String(val(r, "class") || "").replace(/\s+/g, " ").trim(), ck = raw.toLowerCase();
@@ -5032,39 +5074,61 @@ async function viewImport() {
     const updates = list.filter(p => p.sid && p.rank).map(p => ({ p, s: byId.get(p.sid), belt: beltFor(p) }))
       .filter(x => x.belt && belts.includes(x.belt) && x.s && x.s.belt !== x.belt).map(x => ({ id: x.p.sid, belt: x.belt, stripes: 0, name: `${x.s.first_name} ${x.s.last_name}`.trim(), from: x.s.belt }));
     const fresh = list.filter(p => !p.sid);
-    return { rows, people: list, fresh, updates, badDates, classNames: [...new Set([...classNames.values(), ...(rows.some(r => r.cname === "Past classes (imported)") ? ["Past classes (imported)"] : [])])], classes, beltFor };
+    const close = list.filter(p => p.sid && p.how === "close").map(p => ({ p, s: byId.get(p.sid) }));
+    fresh.forEach(p => { p.sugg = suggest(p.fileName, students); });
+    return { rows, people: list, fresh, close, students, byId, updates, badDates, classNames: [...new Set([...classNames.values(), ...(rows.some(r => r.cname === "Past classes (imported)") ? ["Past classes (imported)"] : [])])], classes, beltFor };
   }
   async function previewAttendance(box) {
     const p = await planAttendance();
     if (st.opts.attAdd === undefined) st.opts.attAdd = true;
     if (st.opts.attBelts === undefined) st.opts.attBelts = true;
-    const take = r => !r.pk.startsWith("new|") || st.opts.attAdd;
+    st.pick = st.pick || {};
+    // Your choices win: a close match can be changed, and an unmatched name can be pointed at the right student.
+    const pickOf = x => st.pick[x.pk] ?? (x.sid ? x.sid : st.opts.attAdd ? "__new" : "__skip");
+    p.people.forEach(x => { const c = pickOf(x); x.target = c; });
+    const sidFor = pk => { const x = p.people.find(y => y.pk === pk); return x && x.target !== "__new" && x.target !== "__skip" ? x.target : null; };
+    const take = r => { const t = p.people.find(y => y.pk === r.pk)?.target; return t && t !== "__skip"; };
+    p.fresh = p.people.filter(x => x.target === "__new");
+    const nm = s => `${s.first_name} ${s.last_name}`.trim();
+    const pickRow = (x, opts) => `<div class="map-row im-pick"><label><b>${esc(x.fileName)}</b>${x.dob ? ` <span class="muted">· born ${esc(fmtDate(x.dob))}</span>` : ""} <span class="muted">· ${x.n} check-in${x.n === 1 ? "" : "s"}</span>
+      <select data-pick="${esc(x.pk)}">${opts.map(s => opt(s.id, `${nm(s)}${s.dob ? ` (born ${fmtDate(s.dob)})` : ""}${s.active === false ? " · archived" : ""}`, x.target)).join("")}
+        ${opt("__new", "Add as a new student", x.target)}${opt("__skip", "Skip their check-ins", x.target)}</select></label></div>`;
+    const closeList = p.close.filter(c => c.s), unmatched = p.people.filter(x => !x.sid);
+    const nameCards = `${closeList.length ? `<details class="card"><summary><strong>${closeList.length} matched by a close spelling</strong> <span class="muted">· tap to check</span></summary>
+        <p class="note" style="margin-top:6px">Names spelled a little differently in the file (a hyphen, a middle name, a short name, a typo). Change any that are wrong.</p>
+        ${closeList.map(c => pickRow(c.p, [c.s, ...suggest(c.p.fileName, p.students).filter(s => s.id !== c.s.id).slice(0, 5)])).join("")}</details>` : ""}
+      ${unmatched.length ? `<div class="card"><p class="flabel" style="margin-top:0">${unmatched.length} name${unmatched.length === 1 ? "" : "s"} we couldn't match</p>
+        <p class="note" style="margin-top:0">Pick who each one is, or add them as a new student.</p>${unmatched.map(x => pickRow(x, x.sugg || [])).join("")}</div>` : ""}`;
     const recs = p.rows.filter(take), dates = recs.map(r => r.class_date).sort();
     const newClasses = [...new Set(recs.map(r => r.cname))].filter(n => !p.classes.some(c => c.name.toLowerCase() === n.toLowerCase()));
-    const ups = st.opts.attBelts ? p.updates : [];
+    const allUps = p.people.filter(x => x.rank && p.byId.has(x.target)).map(x => ({ s: p.byId.get(x.target), belt: p.beltFor(x) }))
+      .filter(u => u.belt && belts.includes(u.belt) && u.s.belt !== u.belt).map(u => ({ id: u.s.id, belt: u.belt, stripes: 0, name: nm(u.s), from: u.s.belt }));
+    const ups = st.opts.attBelts ? allUps : [];
     const recent = p.fresh.filter(x => daysAgo(x.lastDate) <= 90).length;
+    const matchedN = p.people.filter(x => x.target !== "__new" && x.target !== "__skip").length;
     box.innerHTML = `<div class="tiles"><div class="tile"><span>Classes attended</span><b>${recs.length}</b><small>${dates.length ? fmtDate(dates[0]) + " to " + fmtDate(dates[dates.length - 1]) : ""}</small></div>
-        <div class="tile"><span>Students</span><b>${p.people.length - p.fresh.length}</b><small>already in ${esc(APP)}</small></div>
+        <div class="tile"><span>Students</span><b>${matchedN}</b><small>matched in ${esc(APP)}${closeList.length ? `, ${closeList.length} by close spelling` : ""}</small></div>
         ${p.fresh.length ? `<div class="tile"><span>Not in ${esc(APP)} yet</span><b>${p.fresh.length}</b><small>${recent} trained in the last 3 months</small></div>` : ""}
-        ${p.updates.length ? `<div class="tile"><span>Belts to update</span><b>${p.updates.length}</b><small>from their latest rank</small></div>` : ""}</div>
+        ${allUps.length ? `<div class="tile"><span>Belts to update</span><b>${allUps.length}</b><small>from their latest rank</small></div>` : ""}</div>
       <div class="card"><div class="checks">
         ${p.fresh.length ? `<label><input type="checkbox" data-opt="attAdd" ${st.opts.attAdd ? "checked" : ""}>Add the ${p.fresh.length} ${p.fresh.length === 1 ? "person" : "people"} who aren't in ${esc(APP)} yet, with their name${st.map.dob !== undefined ? ", birthday" : ""}${attBelts() ? " and belt" : ""} from this file</label>
           <p class="note" style="margin:0 0 6px 30px">Anyone who hasn't trained in the last 3 months is added as archived, so they don't count as active.</p>` : ""}
-        ${p.updates.length ? `<label><input type="checkbox" data-opt="attBelts" ${st.opts.attBelts ? "checked" : ""}>Update ${p.updates.length} student${p.updates.length === 1 ? "'s" : "s'"} belt to their rank in this file</label>
-          ${p.updates.length <= 8 ? `<p class="note" style="margin:0 0 6px 30px">${esc(p.updates.map(u => `${u.name}: ${u.from || "no belt"} → ${u.belt}`).join(" · "))}</p>` : ""}` : ""}
-        ${!p.fresh.length && !p.updates.length ? `<p class="note" style="margin:0">Everyone in this file is already in ${esc(APP)}${attBelts() ? " and on the right belt" : ""}.</p>` : ""}
+        ${allUps.length ? `<label><input type="checkbox" data-opt="attBelts" ${st.opts.attBelts ? "checked" : ""}>Update ${allUps.length} student${allUps.length === 1 ? "'s" : "s'"} belt to their rank in this file</label>
+          ${allUps.length <= 8 ? `<p class="note" style="margin:0 0 6px 30px">${esc(allUps.map(u => `${u.name}: ${u.from || "no belt"} → ${u.belt}`).join(" · "))}</p>` : ""}` : ""}
+        ${!p.fresh.length && !allUps.length ? `<p class="note" style="margin:0">Everyone in this file is matched to a student in ${esc(APP)}${attBelts() ? " and on the right belt" : ""}.</p>` : ""}
       </div></div>
-      ${p.fresh.length && !st.opts.attAdd ? `<details class="card"><summary><strong>${p.fresh.length} name${p.fresh.length > 1 ? "s" : ""} not found</strong> (skipped)</summary><p class="note">${esc(p.fresh.slice(0, 60).map(x => `${x.first} ${x.last}`.trim()).join(", "))}</p></details>` : ""}
+      ${nameCards}
       ${p.badDates.length ? `<p class="note">${p.badDates.length} row${p.badDates.length > 1 ? "s" : ""} had no date we could read.</p>` : ""}
       ${newClasses.length ? `<p class="note">Past classes will be added as archived classes (they won't show on your timetable): ${esc(newClasses.slice(0, 10).join(", "))}${newClasses.length > 10 ? "…" : ""}</p>` : ""}
       <button class="btn" id="im-go" ${recs.length || ups.length ? "" : "disabled"}>${esc([recs.length ? `Import ${recs.length} attendance record${recs.length === 1 ? "" : "s"}` : "", st.opts.attAdd && p.fresh.length ? `add ${p.fresh.length} student${p.fresh.length === 1 ? "" : "s"}` : "", ups.length ? `update ${ups.length} belt${ups.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ").replace(/^./, c => c.toUpperCase()).replace(/, ([^,]*)$/, " and $1"))}</button>`;
-    box.querySelectorAll("[data-opt]").forEach(c => c.onchange = () => { st.opts[c.dataset.opt] = c.checked; previewAttendance(box); });
+    box.querySelectorAll("[data-opt]").forEach(c => c.onchange = () => { st.opts[c.dataset.opt] = c.checked; if (c.dataset.opt === "attAdd") st.pick = {}; previewAttendance(box); });
+    box.querySelectorAll("[data-pick]").forEach(c => c.onchange = () => { st.pick[c.dataset.pick] = c.value; previewAttendance(box); });
     const go = document.getElementById("im-go");
     if (go) go.onclick = guard(async () => {
       go.disabled = true; go.textContent = "Importing…";
-      const batch = crypto.randomUUID(), today = todayIso(), sidOf = new Map(p.people.filter(x => x.sid).map(x => [x.pk, x.sid]));
+      const batch = crypto.randomUUID(), today = todayIso(), sidOf = new Map(p.people.map(x => [x.pk, sidFor(x.pk)]).filter(x => x[1]));
       let added = 0;
-      if (st.opts.attAdd && p.fresh.length) {
+      if (p.fresh.length) {
         for (let i = 0; i < p.fresh.length; i += 200) {
           const part = p.fresh.slice(i, i + 200);
           const made = await q(sb.from("students").insert(part.map(x => { const active = daysAgo(x.lastDate) <= 90;
@@ -6899,7 +6963,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 42</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 43</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
