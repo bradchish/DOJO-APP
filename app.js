@@ -1369,7 +1369,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 41</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 42</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1456,7 +1456,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 41</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 42</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -4619,7 +4619,8 @@ const GENERIC_STEPS = `<ol><li>Look for <b>Export</b> or <b>Download</b> on your
 const IMPORT_APPS = [
   { id: "gymdesk", name: "Gymdesk", dates: "mdy", steps: `<ol><li>In Gymdesk go to <b>Settings › Members › Import / Export / Merge</b>.</li>
     <li>Download the <b>full customer export</b> (it has members, visitors and leads; KyuConnect sorts them out).</li>
-    <li>For attendance history: <b>Members › Attendance › Check-ins</b>, choose a long date range, and export.</li></ol>` },
+    <li>For attendance history: <b>Members › Attendance › Check-ins</b>, choose a long date range, and export.</li></ol>
+    <p class="note">Gymdesk's attendance export also has each member's <b>current rank</b> and birthday. Import it after your members and ${"KyuConnect"} sets everyone's belt from it, and adds anyone who's missing.</p>` },
   { id: "revolutionise", name: "Revolutionise Sport", dates: "dmy", steps: GENERIC_STEPS },
   { id: "clubworx", name: "Clubworx", dates: "dmy", steps: GENERIC_STEPS },
   { id: "spark", name: "Spark Membership", dates: "mdy", steps: `<ol><li>In Spark, open your <b>Students</b> list and select <b>All Members</b>.</li><li>Click <b>Export as CSV</b>.</li></ol>` },
@@ -4656,7 +4657,9 @@ const ATT_FIELDS = [
   ["first_name", "First name", ["first name", "firstname", "given name"]],
   ["last_name", "Last name", ["last name", "lastname", "surname"]],
   ["full_name", "Student name", ["name", "full name", "student name", "member name", "student", "member", "client", "client name"]],
-  ["class", "Class name (optional)", ["class", "class name", "program", "programme", "session", "event", "appointment", "class type", "location"]]];
+  ["class", "Class name (optional)", ["class", "class name", "program", "programme", "session", "event", "appointment", "class type", "location"]],
+  ["belt", "Belt or rank (optional)", ["rank level", "rank", "belt", "current rank", "level", "grade", "current belt", "rank name", "belt rank"]],
+  ["dob", "Date of birth (optional)", ["date of birth", "dob", "birthday", "birth date", "birthdate"]]];
 const normHead = h => String(h || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 // Splits a CSV (or tab / semicolon separated text) into rows.
@@ -4762,6 +4765,7 @@ async function viewImport() {
   }
   const appOf = () => IMPORT_APPS.find(a => a.id === st.app);
   const fields = () => st.what === "members" ? IMPORT_FIELDS : ATT_FIELDS;
+  const attBelts = () => st.what === "attendance" && st.map.belt !== undefined && st.map.belt !== "";
   const val = (r, k) => { const i = st.map[k]; if (Array.isArray(i)) return i.map(j => String(r[j] ?? "").trim()).filter(Boolean).join(", "); return i === undefined || i === "" ? "" : String(r[i] ?? "").trim(); };
   const freeSetup = `<div class="card notice free-setup"><p style="margin:0"><strong>🎁 Rather we did it? Setup is free.</strong> Send us your export and we'll bring everything across for you.</p>
     <a class="btn ghost small" style="margin-top:10px" href="${esc(freeSetupMail())}">Ask for free setup</a></div>`;
@@ -4776,21 +4780,25 @@ async function viewImport() {
     if (rows.length < 2) throw new Error("We couldn't find any rows. Make sure the first row has column headings and there's at least one student.");
     st.headers = rows[0].map((h, i) => String(h).trim() || `Column ${i + 1}`);
     st.rows = rows.slice(1);
+    const hs = st.headers.map(normHead);
+    if (st.what === "members" && hs.some(h => /^(checked in|check in|check in date|checkin date|attendance date|visit date)$/.test(h)) && hs.some(h => /^(session|class|class name)$/.test(h)) && !hs.includes("email")) {
+      st.what = "attendance"; toast("This looks like an attendance file, so we'll bring in attendance history.");
+    }
     st.map = autoMatch(st.headers, fields());
-    const dateCols = (st.what === "members" ? ["dob", "joined"] : ["date"]).map(k => st.map[k]).filter(i => i !== undefined);
+    const dateCols = (st.what === "members" ? ["dob", "joined"] : ["date", "dob"]).map(k => st.map[k]).filter(i => i !== undefined);
     st.order = guessDateOrder(st.rows.flatMap(r => dateCols.map(i => r[i])), appOf().dates);
     st.step = 1; draw();
   }
 
   function draw() {
-    const steps = st.what === "members" ? ["Your file", "Columns", "Belts", "Check and import"] : ["Your file", "Columns", "Check and import"];
+    const steps = st.what === "members" || attBelts() ? ["Your file", "Columns", "Belts", "Check and import"] : ["Your file", "Columns", "Check and import"];
     const bar = `<ol class="wiz">${steps.map((s, i) => `<li class="${i === st.step ? "on" : i < st.step ? "done" : ""}">${s}</li>`).join("")}</ol>`;
     const back = st.step ? `<button type="button" class="btn ghost" id="im-back">Back</button>` : "";
     let body = "";
     if (st.step === 0) body = `
       ${last && daysAgo(last.at.slice(0, 10)) <= 14 ? `<div class="card"><p style="margin-top:0">Last import ${fmtDate(last.at)}: ${esc(last.summary)}.</p><button type="button" class="btn ghost small" id="im-undo">Undo that import</button></div>` : ""}
       ${st.what === "members" ? templateCard() : ""}
-      <div class="card"><label style="margin-top:0">What are you bringing across?<select id="im-what">${opt("members", "Members (students and families)", st.what)}${opt("attendance", "Attendance history (import members first)", st.what)}</select></label>
+      <div class="card"><label style="margin-top:0">What are you bringing across?<select id="im-what">${opt("members", "Members (students and families)", st.what)}${opt("attendance", "Attendance history (also sets belts from Gymdesk)", st.what)}</select></label>
         <label>Where from?<select id="im-app">${IMPORT_APPS.map(a => opt(a.id, a.name, st.app)).join("")}</select></label>
         <div class="im-steps"><p class="flabel">How to get your file out of ${esc(appOf().name)}</p>${appOf().steps}</div>
         <label>Your file (CSV or Excel)<input type="file" id="im-file" accept=".csv,.txt,.tsv,.xlsx,text/csv"></label>
@@ -4806,7 +4814,7 @@ async function viewImport() {
           <label>Dates in the file look like<select id="im-order">${opt("dmy", "25/12/2015 (day first, Australian)", st.order)}${opt("mdy", "12/25/2015 (month first, American)", st.order)}</select></label></div>
         <p class="note">Columns you don't match are left behind. Medical, address and notes columns are added to each student's notes.</p>`;
     }
-    if (st.step === 2 && st.what === "members") {
+    if (st.step === 2 && (st.what === "members" || attBelts())) {
       const raw = [...new Set(st.rows.map(r => cleanRank(val(r, "belt"))).filter(Boolean))].sort((a, b) => rankSortKey(a) - rankSortKey(b) || a.localeCompare(b));
       const setup = !belts.length ? `<div class="card notice im-belts-setup"><h3 style="margin-top:0">First, set up your belts</h3>
           <p class="note" style="margin-top:0">You haven't set up your belt ranks yet. Pick your style${raw.length ? ", or use the ranks from your file" : ""}. You can change them later in Settings › Grading.</p>
@@ -4828,7 +4836,7 @@ async function viewImport() {
           <label>Stripes<select id="im-allst">${stripeOpts(st.allStripes)}</select></label></div>
           <p class="note">Handy when your old app can export a list of everyone on one belt: import each list and pick its belt. You can also fix belts afterwards in People › Belt check.</p></div>` : ""}`;
     }
-    const lastStep = st.what === "members" ? 3 : 2;
+    const lastStep = st.what === "members" || attBelts() ? 3 : 2;
     if (st.step === lastStep) body = `<div id="im-preview"><p class="muted">Checking…</p></div>`;
     v.innerHTML = `<a class="link" href="#/settings" style="margin-top:0">‹ Settings</a>${head("h2", "Import from another app", "import", "")}${bar}${body}
       <div class="actions sticky-actions">${back}${st.step && st.step < lastStep ? `<button type="button" class="btn" id="im-next">Next</button>` : ""}</div>`;
@@ -4994,51 +5002,91 @@ async function viewImport() {
     document.getElementById("im-att").onclick = () => { st.what = "attendance"; st.step = 0; st.headers = []; st.rows = []; draw(); };
   }
 
-  // ---- attendance history ----
+  // ---- attendance history (plus, from Gymdesk-style files, each person's current rank and birthday) ----
   async function planAttendance() {
-    const students = await fetchAll(() => sb.from("students").select("id,first_name,last_name,email").order("id"));
+    const students = await fetchAll(() => sb.from("students").select("id,first_name,last_name,email,dob,belt,stripes").order("id"));
     const classes = await q(sb.from("classes").select("id,name,weekday"));
-    const byEmail = new Map(), byName = new Map();
+    const low = x => String(x || "").toLowerCase().replace(/\s+/g, " ").trim();
+    const byEmail = new Map(), byName = new Map(), byNameDob = new Map(), byId = new Map(students.map(s => [s.id, s]));
     students.forEach(s => { if (s.email) byEmail.set(s.email.toLowerCase(), s.id);
-      const n = `${s.first_name} ${s.last_name}`.toLowerCase().replace(/\s+/g, " ").trim(); byName.set(n, byName.has(n) ? null : s.id); });
-    const rows = [], unknown = new Map(), badDates = []; const classNames = new Set();
+      const n = low(`${s.first_name} ${s.last_name}`); byName.set(n, byName.has(n) ? null : s.id); if (s.dob) byNameDob.set(n + "|" + s.dob, s.id); });
+    const rows = [], people = new Map(), badDates = [], classNames = new Map();
     st.rows.forEach((r, i) => {
       const date = parseDateAny(val(r, "date"), st.order);
       if (!date) { badDates.push(i + 2); return; }
-      const { first, last } = nameOf(r), nm = `${first} ${last}`.toLowerCase().replace(/\s+/g, " ").trim();
-      const sid = (val(r, "email") && byEmail.get(val(r, "email").toLowerCase())) || byName.get(nm);
-      if (!sid) { if (nm) unknown.set(nm, (unknown.get(nm) || 0) + 1); return; }
-      const cname = val(r, "class") || "Past classes (imported)"; classNames.add(cname);
-      rows.push({ student_id: sid, class_date: date, cname });
+      const { first, last } = nameOf(r), n = low(`${first} ${last}`), em = val(r, "email").toLowerCase();
+      const dob = st.map.dob !== undefined ? parseDateAny(val(r, "dob"), st.order) : null;
+      const sid = (em && byEmail.get(em)) || (dob && byNameDob.get(n + "|" + dob)) || byName.get(n) || null;
+      if (!sid && !n) return;
+      const pk = sid || `new|${n}|${dob || ""}`;
+      let p = people.get(pk);
+      if (!p) people.set(pk, p = { pk, sid, first, last, dob, rank: "", rankDate: "", firstDate: date, lastDate: date, n: 0 });
+      p.n++; if (date < p.firstDate) p.firstDate = date; if (date > p.lastDate) p.lastDate = date;
+      const rk = cleanRank(val(r, "belt")); if (rk && date >= p.rankDate) { p.rank = rk; p.rankDate = date; }
+      const raw = String(val(r, "class") || "").replace(/\s+/g, " ").trim(), ck = raw.toLowerCase();
+      if (ck && !classNames.has(ck)) classNames.set(ck, raw);
+      rows.push({ pk, class_date: date, cname: ck ? classNames.get(ck) : "Past classes (imported)" });
     });
-    return { rows, unknown, badDates, classNames: [...classNames], classes };
+    const list = [...people.values()];
+    const beltFor = p => { if (!p.rank) return null; const m = st.beltMap[p.rank] || "__keep"; return m === "__none" ? null : m === "__keep" ? p.rank.slice(0, 60) : m; };
+    const updates = list.filter(p => p.sid && p.rank).map(p => ({ p, s: byId.get(p.sid), belt: beltFor(p) }))
+      .filter(x => x.belt && belts.includes(x.belt) && x.s && x.s.belt !== x.belt).map(x => ({ id: x.p.sid, belt: x.belt, stripes: 0, name: `${x.s.first_name} ${x.s.last_name}`.trim(), from: x.s.belt }));
+    const fresh = list.filter(p => !p.sid);
+    return { rows, people: list, fresh, updates, badDates, classNames: [...new Set([...classNames.values(), ...(rows.some(r => r.cname === "Past classes (imported)") ? ["Past classes (imported)"] : [])])], classes, beltFor };
   }
   async function previewAttendance(box) {
     const p = await planAttendance();
-    const newClasses = p.classNames.filter(n => !p.classes.some(c => c.name.toLowerCase() === n.toLowerCase()));
-    const dates = p.rows.map(r => r.class_date).sort();
-    box.innerHTML = `<div class="tiles"><div class="tile"><span>Classes attended</span><b>${p.rows.length}</b><small>${dates.length ? fmtDate(dates[0]) + " to " + fmtDate(dates[dates.length - 1]) : ""}</small></div>
-        <div class="tile"><span>Students</span><b>${new Set(p.rows.map(r => r.student_id)).size}</b><small>matched</small></div></div>
-      ${p.unknown.size ? `<details class="card"><summary><strong>${p.unknown.size} name${p.unknown.size > 1 ? "s" : ""} not found</strong> (skipped)</summary><p class="note">${esc([...p.unknown.keys()].slice(0, 60).join(", "))}</p>
-        <p class="note">Import members first, or check the names match exactly.</p></details>` : ""}
+    if (st.opts.attAdd === undefined) st.opts.attAdd = true;
+    if (st.opts.attBelts === undefined) st.opts.attBelts = true;
+    const take = r => !r.pk.startsWith("new|") || st.opts.attAdd;
+    const recs = p.rows.filter(take), dates = recs.map(r => r.class_date).sort();
+    const newClasses = [...new Set(recs.map(r => r.cname))].filter(n => !p.classes.some(c => c.name.toLowerCase() === n.toLowerCase()));
+    const ups = st.opts.attBelts ? p.updates : [];
+    const recent = p.fresh.filter(x => daysAgo(x.lastDate) <= 90).length;
+    box.innerHTML = `<div class="tiles"><div class="tile"><span>Classes attended</span><b>${recs.length}</b><small>${dates.length ? fmtDate(dates[0]) + " to " + fmtDate(dates[dates.length - 1]) : ""}</small></div>
+        <div class="tile"><span>Students</span><b>${p.people.length - p.fresh.length}</b><small>already in ${esc(APP)}</small></div>
+        ${p.fresh.length ? `<div class="tile"><span>Not in ${esc(APP)} yet</span><b>${p.fresh.length}</b><small>${recent} trained in the last 3 months</small></div>` : ""}
+        ${p.updates.length ? `<div class="tile"><span>Belts to update</span><b>${p.updates.length}</b><small>from their latest rank</small></div>` : ""}</div>
+      <div class="card"><div class="checks">
+        ${p.fresh.length ? `<label><input type="checkbox" data-opt="attAdd" ${st.opts.attAdd ? "checked" : ""}>Add the ${p.fresh.length} ${p.fresh.length === 1 ? "person" : "people"} who aren't in ${esc(APP)} yet, with their name${st.map.dob !== undefined ? ", birthday" : ""}${attBelts() ? " and belt" : ""} from this file</label>
+          <p class="note" style="margin:0 0 6px 30px">Anyone who hasn't trained in the last 3 months is added as archived, so they don't count as active.</p>` : ""}
+        ${p.updates.length ? `<label><input type="checkbox" data-opt="attBelts" ${st.opts.attBelts ? "checked" : ""}>Update ${p.updates.length} student${p.updates.length === 1 ? "'s" : "s'"} belt to their rank in this file</label>
+          ${p.updates.length <= 8 ? `<p class="note" style="margin:0 0 6px 30px">${esc(p.updates.map(u => `${u.name}: ${u.from || "no belt"} → ${u.belt}`).join(" · "))}</p>` : ""}` : ""}
+        ${!p.fresh.length && !p.updates.length ? `<p class="note" style="margin:0">Everyone in this file is already in ${esc(APP)}${attBelts() ? " and on the right belt" : ""}.</p>` : ""}
+      </div></div>
+      ${p.fresh.length && !st.opts.attAdd ? `<details class="card"><summary><strong>${p.fresh.length} name${p.fresh.length > 1 ? "s" : ""} not found</strong> (skipped)</summary><p class="note">${esc(p.fresh.slice(0, 60).map(x => `${x.first} ${x.last}`.trim()).join(", "))}</p></details>` : ""}
       ${p.badDates.length ? `<p class="note">${p.badDates.length} row${p.badDates.length > 1 ? "s" : ""} had no date we could read.</p>` : ""}
       ${newClasses.length ? `<p class="note">Past classes will be added as archived classes (they won't show on your timetable): ${esc(newClasses.slice(0, 10).join(", "))}${newClasses.length > 10 ? "…" : ""}</p>` : ""}
-      <button class="btn" id="im-go" ${p.rows.length ? "" : "disabled"}>Import ${p.rows.length} attendance record${p.rows.length === 1 ? "" : "s"}</button>`;
+      <button class="btn" id="im-go" ${recs.length || ups.length ? "" : "disabled"}>${esc([recs.length ? `Import ${recs.length} attendance record${recs.length === 1 ? "" : "s"}` : "", st.opts.attAdd && p.fresh.length ? `add ${p.fresh.length} student${p.fresh.length === 1 ? "" : "s"}` : "", ups.length ? `update ${ups.length} belt${ups.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ").replace(/^./, c => c.toUpperCase()).replace(/, ([^,]*)$/, " and $1"))}</button>`;
+    box.querySelectorAll("[data-opt]").forEach(c => c.onchange = () => { st.opts[c.dataset.opt] = c.checked; previewAttendance(box); });
     const go = document.getElementById("im-go");
     if (go) go.onclick = guard(async () => {
       go.disabled = true; go.textContent = "Importing…";
-      const batch = crypto.randomUUID(), classId = new Map(p.classes.map(c => [c.name.toLowerCase(), c.id]));
+      const batch = crypto.randomUUID(), today = todayIso(), sidOf = new Map(p.people.filter(x => x.sid).map(x => [x.pk, x.sid]));
+      let added = 0;
+      if (st.opts.attAdd && p.fresh.length) {
+        for (let i = 0; i < p.fresh.length; i += 200) {
+          const part = p.fresh.slice(i, i + 200);
+          const made = await q(sb.from("students").insert(part.map(x => { const active = daysAgo(x.lastDate) <= 90;
+            return { first_name: x.first || x.last || "Student", last_name: x.first ? x.last : "", dob: x.dob, joined: x.firstDate, belt: p.beltFor(x) || belts[0] || null, stripes: 0,
+              active, archived_on: active ? null : x.lastDate || today, import_batch: batch }; })).select("id"));
+          made.forEach((m, k) => sidOf.set(part[k].pk, m.id)); added += made.length;
+        }
+      }
+      if (ups.length) await applyBeltUpdates(ups);
+      const classId = new Map(p.classes.map(c => [c.name.toLowerCase(), c.id]));
       for (const n of newClasses) {
-        const first = p.rows.find(r => r.cname === n)?.class_date || todayIso();
+        const first = recs.find(r => r.cname === n)?.class_date || today;
         const c = await q(sb.from("classes").insert({ name: n.slice(0, 100), weekday: new Date(first + "T00:00:00").getDay(), start_time: "00:00", active: false, import_batch: batch }).select("id").single());
         classId.set(n.toLowerCase(), c.id);
       }
-      const recs = p.rows.map(r => ({ student_id: r.student_id, class_id: classId.get(r.cname.toLowerCase()), class_date: r.class_date, import_batch: batch }));
-      for (let i = 0; i < recs.length; i += 500)
-        await q(sb.from("attendance").upsert(recs.slice(i, i + 500), { onConflict: "student_id,class_id,class_date", ignoreDuplicates: true }));
-      try { localStorage.setItem("kc-import-" + school.id, JSON.stringify({ batch, at: new Date().toISOString(), summary: `${recs.length} attendance records` })); } catch { /* ignore */ }
-      v.innerHTML = `<h2>Attendance imported 🎉</h2><p class="stat">${recs.length} classes added to students' history. Grading readiness and milestones now include them.</p>
-        <div class="actions"><a class="btn" href="#/grading">See grading readiness</a><a class="btn ghost" href="#/settings">Back to Settings</a></div>`;
+      const att = recs.filter(r => sidOf.has(r.pk)).map(r => ({ student_id: sidOf.get(r.pk), class_id: classId.get(r.cname.toLowerCase()), class_date: r.class_date, import_batch: batch }));
+      for (let i = 0; i < att.length; i += 500)
+        await q(sb.from("attendance").upsert(att.slice(i, i + 500), { onConflict: "student_id,class_id,class_date", ignoreDuplicates: true }));
+      const summary = [`${att.length} attendance records`, added ? `${added} students` : "", ups.length ? `${ups.length} belts updated` : ""].filter(Boolean).join(", ");
+      try { localStorage.setItem("kc-import-" + school.id, JSON.stringify({ batch, at: new Date().toISOString(), summary })); } catch { /* ignore */ }
+      v.innerHTML = `<h2>Attendance imported 🎉</h2><p class="stat">${att.length} classes added to students' history${added ? `, ${added} students added` : ""}${ups.length ? `, ${ups.length} belts updated` : ""}. Grading readiness and milestones now include them.</p>
+        <div class="actions"><a class="btn" href="#/belt-check">Check belts</a><a class="btn ghost" href="#/grading">See grading readiness</a><a class="btn ghost" href="#/settings">Back to Settings</a></div>`;
     });
   }
 
@@ -5066,7 +5114,7 @@ async function viewImport() {
       await useNewRanks(await saveRankList(school.id, ctx.school.ranks, ranksFromNames(raw)));
     }
     if (t.id === "im-paste-go") { try { useRows(parseCsv(document.getElementById("im-paste").value)); } catch (err) { toast(err.message, true); } }
-    if (t.id === "im-back") { st.step--; if (st.what === "attendance" && st.step === 2) st.step = 1; draw(); }
+    if (t.id === "im-back") { st.step--; draw(); }
     if (t.id === "im-next") {
       if (st.step === 1) {
         const f = fields(), need = st.what === "members" ? ["first_name", "full_name"] : ["date"];
@@ -6851,7 +6899,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 41</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 42</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
