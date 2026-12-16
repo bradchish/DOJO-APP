@@ -528,8 +528,8 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-tip-
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["clear","Clear"]];
-const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan"].includes(k));
+const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["delete","🗑 Delete"],["clear","Clear"]];
+const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan", "delete"].includes(k));
 
 async function bulkStudents(action, list) {
   const n = list.length, ids = list.map(s => s.id), who = `${n} student${n > 1 ? "s" : ""}`;
@@ -578,6 +578,19 @@ async function bulkStudents(action, list) {
       <label>Message<textarea name="body" rows="6">Hi all,\n\n\n\nThanks,\n${esc(ctx.school.name)}</textarea></label>`, async f => {
       location.href = `mailto:?bcc=${emails.map(encodeURIComponent).join(",")}&subject=${encodeURIComponent(f.subject.value)}&body=${encodeURIComponent(f.body.value.replace(/\n/g, "\r\n"))}`;
     }, "Open in mail app");
+  }
+  if (action === "delete") {
+    if (!isOwner()) return toast("Only the owner can delete students", true);
+    const names = list.slice(0, 12).map(fullName).join(", ") + (n > 12 ? ` and ${n - 12} more` : "");
+    sheet(`Delete ${who} permanently?`, `<p style="margin-top:0">This deletes ${n === 1 ? "this student" : "these students"} and everything recorded for them: attendance, gradings, invoices, forms and notes. <b>It can't be undone.</b></p>
+      <p class="note">${esc(names)}</p>
+      <p class="note">Want to keep their history? Use <b>Archive / restore</b> instead.</p>
+      <label class="inline-check"><input type="checkbox" name="ok" required> I understand ${n === 1 ? "this student is" : `these ${n} students are`} deleted for good</label>`, async () => {
+      for (let i = 0; i < ids.length; i += 100) await q(sb.from("students").delete().in("id", ids.slice(i, i + 100)));
+      toast(`${who} deleted`); route();
+    }, `Delete ${who}`);
+    const btn = document.querySelector(".sheet-wrap:last-child .sheet [type=submit]"); if (btn) btn.classList.add("danger");
+    return;
   }
   if (action === "archive") {
     const allArchived = list.every(s => !s.active);
@@ -1369,7 +1382,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 43</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 44</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1456,7 +1469,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 43</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 44</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -3768,8 +3781,14 @@ async function viewStudents(startFilter) {
     age: (a, b) => !a.dob - !b.dob || (b.dob || "").localeCompare(a.dob || "") };
   const away = s => { const l = last.get(s.id); return l ? daysAgo(l) : daysAgo(s.joined); };
   const isLapsed = s => s.active && !onHold(s) && away(s) >= LAPSED_DAYS;
-  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],["archived","Archived"]];
-  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), hold: s => s.active && (onHold(s) || !!holdTag(s)), archived: s => !s.active };
+  // The same person in twice (same name, and the same birthday or none), usually from importing twice.
+  const dupIds = new Set(); {
+    const groups = new Map();
+    students.forEach(s => { const k = `${s.first_name} ${s.last_name}`.toLowerCase().replace(/[^a-z0-9]/g, ""); if (k) groups.set(k, [...(groups.get(k) || []), s]); });
+    groups.forEach(g => { if (g.length < 2) return; const dobs = new Set(g.map(s => s.dob).filter(Boolean)); if (dobs.size <= 1) g.forEach(s => dupIds.add(s.id)); });
+  }
+  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],...(dupIds.size ? [["dupes","Doubled up"]] : []),["archived","Archived"]];
+  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), hold: s => s.active && (onHold(s) || !!holdTag(s)), dupes: s => dupIds.has(s.id), archived: s => !s.active };
   const counts = Object.fromEntries(FILTERS.map(([k]) => [k, students.filter(match[k]).length]));
   let term = "", filter = match[startFilter] ? startFilter : counts.review ? "review" : "active", selecting = false;
   const sel = new Set();
@@ -3803,7 +3822,8 @@ async function viewStudents(startFilter) {
       hold: `<b>${counts.hold}</b> on hold. Billing skips them. ${helpBtn("hold")}`,
       review: `<b>${counts.review}</b> signed up online. Open each one to check their details.`,
       overdue: `<b>${counts.overdue}</b> with an overdue payment`,
-      archived: `<b>${counts.archived}</b> archived`
+      archived: `<b>${counts.archived}</b> archived`,
+      dupes: `<b>${counts.dupes}</b> students who appear more than once (same name and birthday), usually from importing twice. Open each copy to see which has their classes, then select the extra copies and tap <b>Delete</b>.`
     }[filter];
     if (!students.length) { list.innerHTML = `<div class="empty"><h2>No students yet</h2><p>Add your first student, or share your online sign-up form from Settings.</p><a class="btn" href="#/student/new">Add student</a></div>`; return; }
     list.innerHTML = rows.map(s => {
@@ -3814,7 +3834,7 @@ async function viewStudents(startFilter) {
         + (isLapsed(s) && filter !== "lapsed" ? ' <span class="tag warn">Not seen</span>' : "") + holdTag(s)
         + (isOverdue(s) ? ' <span class="tag warn">Payment overdue</span>' : "");
       const plan = (s.dob ? ", age " + ageOn(s.dob) : "") + (s.plan_id && P.get(s.plan_id) ? ", " + P.get(s.plan_id).name : "");
-      const fam = s.families ? ", " + s.families.name : "";
+      const fam = (s.families ? ", " + s.families.name : "") + (filter === "dupes" ? `, ${stats.get(s.id)?.total_classes || 0} classes` : "");
       if (selecting) return `<label class="inv pick ${sel.has(s.id) ? "on" : ""}"><input type="checkbox" data-sel="${s.id}" ${sel.has(s.id) ? "checked" : ""}>
         <span><strong>${esc(fullName(s))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span></span></label>`;
       const nudge = filter === "lapsed" ? `<div class="actions">${nudgeButtons(s)}${s.last_contacted ? `<span class="note">Messaged ${daysAgo(s.last_contacted) === 0 ? "today" : daysAgo(s.last_contacted) + " days ago"}</span>` : ""}</div>` : "";
@@ -4844,7 +4864,17 @@ async function viewImport() {
     const ia = document.getElementById("im-art-sel");
     if (ia) bindStyleFields(ia, document.getElementById("im-sys-sel"), document.getElementById("im-prev"));
   }
-  function cleanRank(b) { return String(b || "").replace(/[-–(,]?\s*\d+\s*(stripes?|tips?|degrees?)\)?/i, "").trim().replace(/\s+belt$/i, "").trim(); }
+  // Gymdesk can export the whole rank history in one cell: "Mukyu - Ballina Dojo [31/08/2020]⏎10th Kyu - Ballina Dojo [02/03/2021]". Keep the latest.
+function latestRank(b) {
+  const raw = String(b || "").trim();
+  const parts = raw.split(/\r?\n|;|\|/).map(x => x.trim()).filter(Boolean);
+  if (parts.length < 2 && !/\[[^\]]*\d[^\]]*\]\s*$/.test(raw)) return raw;
+  const dated = parts.map((x, i) => { const m = x.match(/\[([^\]]+)\]\s*$/); const d = m ? parseDateAny(m[1], "dmy") || parseDateAny(m[1], "mdy") : null; return { x, i, d }; });
+  const pick = dated.every(p => p.d) ? dated.sort((a, b) => a.d.localeCompare(b.d) || a.i - b.i).pop() : dated[dated.length - 1];
+  return pick.x.replace(/\s*\[[^\]]*\]\s*$/, "").replace(/\s+-\s+[^-]+$/, "").trim();
+}
+function cleanRank(b) {
+  b = latestRank(b); return String(b || "").replace(/[-–(,]?\s*\d+\s*(stripes?|tips?|degrees?)\)?/i, "").trim().replace(/\s+belt$/i, "").trim(); }
   function guessBelt(raw, list) {
     const r = raw.toLowerCase();
     return list.find(x => x.toLowerCase() === r) || list.find(x => r.includes(x.toLowerCase()) || x.toLowerCase().includes(r)) || "__keep";
@@ -5031,6 +5061,7 @@ async function viewImport() {
     let top = 0, hits = [];
     for (const s of students) { const sc = nameScore(fileName, fileDob, s); if (sc > top) { top = sc; hits = [s]; } else if (sc && sc === top) hits.push(s); }
     if (!top) return null;
+    if (hits.length > 1) { const act = hits.filter(s => s.active !== false); if (act.length >= 1) hits = act; }
     if (hits.length > 1) { const rich = hits.filter(s => s.email || s.family_id); if (rich.length === 1) hits = rich; else return { amb: hits }; }
     return { s: hits[0], how: nameNorm(fileName) === nameNorm(`${hits[0].first_name} ${hits[0].last_name}`) ? "same" : "close" };
   }
@@ -5044,8 +5075,13 @@ async function viewImport() {
     const low = x => String(x || "").toLowerCase().replace(/\s+/g, " ").trim();
     const fuzzy = new Map();   // name|dob in the file -> result, worked out once per person
     const byEmail = new Map(), byName = new Map(), byNameDob = new Map(), byId = new Map(students.map(s => [s.id, s]));
-    students.forEach(s => { if (s.email) byEmail.set(s.email.toLowerCase(), s.id);
-      const n = low(`${s.first_name} ${s.last_name}`); byName.set(n, byName.has(n) ? null : s.id); if (s.dob) byNameDob.set(n + "|" + s.dob, s.id); });
+    const better = (oldId, s) => { const o = byId.get(oldId); return !o || (!o.active && s.active); };
+    const group = new Map();
+    students.forEach(s => { if (s.email && (!byEmail.has(s.email.toLowerCase()) || better(byEmail.get(s.email.toLowerCase()), s))) byEmail.set(s.email.toLowerCase(), s.id);
+      const n = low(`${s.first_name} ${s.last_name}`); group.set(n, [...(group.get(n) || []), s]);
+      if (s.dob && (!byNameDob.has(n + "|" + s.dob) || better(byNameDob.get(n + "|" + s.dob), s))) byNameDob.set(n + "|" + s.dob, s.id); });
+    // Same name twice: use the active one if exactly one is active; otherwise ask.
+    group.forEach((g, n) => { const act = g.filter(s => s.active); byName.set(n, g.length === 1 ? g[0].id : act.length === 1 ? act[0].id : null); });
     const rows = [], people = new Map(), badDates = [], classNames = new Map();
     st.rows.forEach((r, i) => {
       const date = parseDateAny(val(r, "date"), st.order);
@@ -6963,7 +6999,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 43</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 44</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
