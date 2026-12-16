@@ -1142,3 +1142,27 @@ header.top{z-index:8}
 .video-card .sub{display:block;color:var(--muted);font-size:14px;margin-top:2px}
 .video-ic{flex:none;width:46px;height:46px;border-radius:12px;display:grid;place-items:center;background:rgba(214,40,57,.1);color:#d62839}
 .video-ic .ico{width:26px;height:26px}
+
+/* Build 41: style picker, import belt matching, Belt check */
+.style-prev{margin-top:10px;max-height:200px}
+.style-prev[hidden]{display:none}
+.im-belt{display:flex;align-items:center;gap:12px}
+.im-belt label{flex:1;min-width:0}
+.im-bp{flex:0 0 44px;display:flex;align-items:center;justify-content:center;padding-top:22px}
+.im-bp-none{width:40px;height:14px;border-radius:4px;border:1px dashed var(--line-strong);color:var(--muted);font-size:11px;line-height:12px;text-align:center}
+.im-sure summary{cursor:pointer;padding:2px 0}
+.im-sure[open] summary{margin-bottom:8px}
+.im-belts-setup h3{font-size:17px}
+.bc-g{margin:18px 0 0}
+.bc-h{display:flex;align-items:center;gap:10px;margin:0 2px 8px}
+.bc-t{flex:1;min-width:0;display:flex;flex-direction:column}
+.bc-t small{color:var(--muted);font-size:12.5px}
+.bc-n{font-weight:700;font-size:14px}
+.bc-g.warn .bc-t b{color:#b54708}
+:root[data-theme=dark] .bc-g.warn .bc-t b{color:#f5a65b}
+.bc-list{padding:4px 14px}
+.bc-row{display:flex;align-items:center;gap:12px;margin:0;padding:11px 0;border-bottom:1px solid var(--line);font-size:15px;cursor:pointer}
+.bc-row:last-child{border-bottom:0}
+.bc-row input{width:22px;height:22px;min-height:0;margin:0;flex:0 0 22px;accent-color:var(--red,#d62839)}
+.bc-warn{color:#b54708}
+:root[data-theme=dark] .bc-warn{color:#f5a65b}

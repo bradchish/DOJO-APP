@@ -108,6 +108,9 @@ const HELP = {
     <ol><li>Pick a belt, then add items. Paste several at once, one per line. Start a line with a category and a colon to group it, e.g. <i>Forms: First form</i>.</li>
     <li>To tick items off, tap an item and tick the students who've passed it, or open a student's page and tick items there.</li></ol>
     <p>Students see the syllabus for their <b>next</b> belt. Parents see their progress on the members page. In Settings › Grading you can make a finished syllabus part of "Ready for grading".</p>`],
+  beltcheck: ["Belt check", `<p>Every active student, grouped by the belt they're on. Students on a belt that isn't in your list (often after an import) show at the top.</p>
+    <ol><li>Tick the students on the wrong belt. <b>Tick all</b> ticks a whole group.</li><li>Tap <b>Move to a belt</b>, pick the belt and stripes, then <b>Move</b>.</li></ol>
+    <p>This only fixes their belt. Add the date they last graded if you know it: it's saved as a grading so grading readiness counts from then.</p>`],
   stripes: ["Stripes", `<p>Stripes (or tips) are small steps between belts, great for keeping kids motivated between gradings.</p>
     <p>Tap <b>+1 stripe</b> on a student's page, or select several students in People and use <b>Record grading › Add one stripe</b>. Set the most stripes a belt can have in Settings › Grading (0 turns stripes off). Recording a new belt resets stripes.</p>`],
   readiness: ["Grading readiness", `<p>Shows how close each student is to their next grading, using your rules in Settings › Grading: classes attended and months since their last grading${""}, plus the syllabus if you've switched that on.</p>
@@ -650,6 +653,49 @@ async function invoiceGradingFees(items, fee, date) {
     description: `Grading fee – ${s.first_name}, ${belt} (${fmtDate(date)})`, amount: fee, due_on: addDays(todayIso(), 14) }))));
 }
 
+/* ---------- People › Belt check: everyone grouped by belt; fix belts in a few taps without recording a grading ---------- */
+async function viewBeltCheck() {
+  const v = loading();
+  const students = await fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,dob,rank_system,family_id").eq("active", true).order("first_name").order("id"));
+  const order = allBelts(), sel = new Set();
+  let groups = [];
+  function draw() {
+    const by = new Map(order.map(b => [b, []])), other = new Map(), none = [];
+    students.forEach(s => { if (!s.belt) none.push(s); else if (by.has(s.belt)) by.get(s.belt).push(s); else { if (!other.has(s.belt)) other.set(s.belt, []); other.get(s.belt).push(s); } });
+    groups = [...[...other].map(([b, l]) => ({ t: b, note: "Not in your belt list", list: l, warn: true })), { t: "No belt", list: none, warn: true },
+      ...order.map(b => ({ t: b, pic: beltSvg(rankOf(b), 0, null, 44), list: by.get(b) }))].filter(g => g.list.length);
+    const fix = groups.filter(g => g.warn).reduce((n, g) => n + g.list.length, 0);
+    v.innerHTML = `<a class="link" href="#/students">‹ People</a>${head("h2", "Belt check", "beltcheck", "")}
+      <p class="muted page-sub" style="margin-top:4px">Everyone grouped by their belt. Tick anyone on the wrong belt, then tap <b>Move to a belt</b>. This doesn't record a grading unless you add the date they last graded.</p>
+      ${!order.length ? `<div class="card notice"><p style="margin:0">You haven't set up your belts yet. <a href="#/settings/grading">Set up your belts</a> first.</p></div>` : ""}
+      ${fix ? `<p class="stat bc-warn"><b>${fix}</b> student${fix === 1 ? " needs" : "s need"} a belt from your list.</p>` : order.length ? `<p class="stat">✓ Everyone is on a belt from your list.</p>` : ""}
+      ${groups.map((g, i) => `<section class="bc-g${g.warn ? " warn" : ""}"><div class="bc-h">${g.pic || ""}<span class="bc-t"><b>${esc(g.t)}</b>${g.note ? `<small>${esc(g.note)}</small>` : ""}</span>
+          <span class="muted bc-n">${g.list.length}</span><button type="button" class="linkbtn" data-gall="${i}">${g.list.every(s => sel.has(s.id)) ? "Untick all" : "Tick all"}</button></div>
+        <div class="card bc-list">${g.list.map(s => `<label class="bc-row"><input type="checkbox" data-sid="${s.id}" ${sel.has(s.id) ? "checked" : ""}><span><b>${esc(fullName(s))}</b>${s.stripes ? ` <span class="muted">· ${s.stripes} stripe${s.stripes > 1 ? "s" : ""}</span>` : ""}</span></label>`).join("")}</div></section>`).join("")}
+      ${!students.length ? `<div class="empty"><h2>No students yet</h2><p>Add or import students first.</p></div>` : ""}`;
+    bulkBar(sel.size, [["move", "Move to a belt"], ["clear", "Clear"]], guard(async k => {
+      if (k === "clear") { sel.clear(); return draw(); }
+      const list = students.filter(s => sel.has(s.id)), n = list.length;
+      sheet(`Move ${n} student${n > 1 ? "s" : ""}`, `<div class="grid2"><label>Belt<select name="belt">${order.map(b => opt(b, b)).join("")}</select></label>
+        <label>Stripes<select name="stripes">${stripeOpts(0)}</select></label></div>
+        <label>Date they last graded (optional)<input type="date" name="graded_on" max="${todayIso()}"></label>
+        <p class="note">Leave the date empty to just fix their belt. With a date, it's saved as their last grading, so grading readiness counts from then.</p>`, async f => {
+        const belt = f.belt.value, stripes = Number(f.stripes.value) || 0, date = f.graded_on.value;
+        if (!belt) throw new Error("Set up your belts first");
+        if (date) await q(sb.from("gradings").insert(list.map(s => ({ student_id: s.id, belt, stripes, graded_on: date, notes: "Set in Belt check", prev_belt: s.belt, prev_stripes: s.stripes || 0 }))));
+        const ids = list.map(s => s.id);
+        for (let i = 0; i < ids.length; i += 200) await q(sb.from("students").update({ belt, stripes }).in("id", ids.slice(i, i + 200)));
+        list.forEach(s => { s.belt = belt; s.stripes = stripes; });
+        sel.clear(); toast(`${n} student${n > 1 ? "s" : ""} moved to ${belt}`); draw();
+      }, "Move");
+    }));
+  }
+  v.addEventListener("change", e => { const c = e.target.closest("[data-sid]"); if (!c) return; c.checked ? sel.add(c.dataset.sid) : sel.delete(c.dataset.sid); draw(); });
+  v.addEventListener("click", e => { const b = e.target.closest("[data-gall]"); if (!b) return; const g = groups[+b.dataset.gall], all = g.list.every(s => sel.has(s.id));
+    g.list.forEach(s => all ? sel.delete(s.id) : sel.add(s.id)); draw(); });
+  draw();
+}
+
 // Record a grading for many students at once: next belt, one more stripe, or a chosen belt.
 function bulkGrading(list) {
   const belts = allBelts(), n = list.length;
@@ -903,7 +949,7 @@ function trackNav(h) {
   else if (navTrail[n - 1] !== h) { navTrail.push(h); if (navTrail.length > 40) navTrail.shift(); }
 }
 const BACK_LABELS = { home: "Home", more: "More", settings: "Settings", students: "People", checkin: "Check-in", classes: "Training", payments: "Payments",
-  inbox: "Messages", families: "Families", leads: "Leads", forms: "Forms", gradings: "Grading", "grading-day": "Grading day", setup: "Setup guide", alerts: "Notifications",
+  inbox: "Messages", "belt-check": "Belt check", families: "Families", leads: "Leads", forms: "Forms", gradings: "Grading", "grading-day": "Grading day", setup: "Setup guide", alerts: "Notifications",
   reports: "Reports", "parent-access": "Give parents access", emails: "Emails sent", news: "Announcements", "follow-ups": "Follow-ups", bill: "Create invoices",
   student: "Student", family: "Family", invoice: "Invoice", lead: "Lead", library: "Library", events: "Events", syllabus: "Syllabus", shop: "Shop", help: "Help" };
 const pageOfHash = h => String(h || "").replace(/^#\//, "").split(/[/?#]/)[0] || "home";
@@ -1005,12 +1051,12 @@ async function route() {
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
       forms: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more", emails: "more",
-      grading: "classes", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
+      grading: "classes", "belt-check": "students", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, "parent-access": viewParentAccess, emails: viewEmails, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
-       grading: viewGrading, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
+       grading: viewGrading, "belt-check": viewBeltCheck, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
        bill: viewBill, library: () => viewLibrary(id), inbox: () => viewInbox(id), import: viewImport,
        invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide, help: viewHelp, homework: viewHomework, shop: viewShop, events: viewEvents, org: viewOrg }[page] || viewHome)();
@@ -1272,6 +1318,7 @@ function moreItems() {
     owner && ["Money", "card", "#/payments", "Payments", "Invoices, who owes what, and payments in", "invoice invoices paid unpaid overdue owe owing money payments received"],
     owner && ["Money", "invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go", "bill billing invoice invoices term fees charge"],
     owner && ["Money", "bag", "#/shop", "Shop", "Uniforms, gear and grading fees", "shop store uniform gi gear gloves pads sell products"],
+    ["Club", "belt", "#/belt-check", "Belt check", "Everyone grouped by belt; fix belts in a few taps", "belt belts rank ranks check fix move wrong import grade kyu"],
     ["Club", "chat", "#/inbox", "Messages", "Parents' questions and the dojo chat", "messages message chat inbox parents reply"],
     ["Club", "megaphone", "#/news", "Announcements", "News for parents on the members page", "announcements announce news post notice"],
     ["Club", "clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones", "follow ups followups missing absent birthdays milestones retention"],
@@ -1322,7 +1369,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 40</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 41</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1409,7 +1456,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 40</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 41</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1657,10 +1704,17 @@ function viewWelcome(mode) {
 function viewSetup() {
   root.innerHTML = `<div class="auth"><h1>Name your ${clubWord()}</h1><p class="muted" style="margin-bottom:18px">You can change this later in Settings.${IN_ANDROID_APP ? "" : ` Your ${cfg.TRIAL_DAYS || 14}-day free trial starts now.`}</p>
     <form id="f"><label>Dojo name<input name="name" required maxlength="100" placeholder="e.g. Northside Martial Arts"></label>
+    ${styleFieldsHtml("art", "sys", "setup-prev")}
+    <p class="note">This sets up your belt ranks. You can change any of them later in Settings › Grading.</p>
     <button class="btn" type="submit">Create my dojo</button> <button class="btn ghost" type="button" id="out">Sign out</button></form></div>`;
-  document.getElementById("f").onsubmit = guard(async e => {
+  const form = document.getElementById("f");
+  bindStyleFields(form.art, form.sys, document.getElementById("setup-prev"));
+  form.onsubmit = guard(async e => {
     e.preventDefault();
-    await q(sb.rpc("create_school", { school_name: e.target.name.value }));
+    const sid = await q(sb.rpc("create_school", { school_name: e.target.name.value }));
+    if (form.art.value && form.sys.value && sid) {
+      try { await saveStyleRanks(sid, null, form.art.value, form.sys.value); } catch (err) { console.warn("Belts not set", err); }
+    }
     ctx = null; location.hash = "#/classes"; toast("Welcome! Start by adding your weekly classes."); route();
   });
   document.getElementById("out").onclick = signOutNow;
@@ -2090,6 +2144,93 @@ const ART_SYSTEMS = {
 };
 const ART_OF_STYLE = { karate: "karate", judo: "judo", taekwondo: "taekwondo", bjj: "bjj", aikido: "aikido", kungfu: "kungfu", muaythai: "muaythai", custom: "other" };
 const systemRanks = sys => resolveRanks(sys.ranks.map(r => normRank(r))).map(r => ({ ...r, la: true, l: autoBeltName(r) }));
+// Pick a martial art and its style (used when a club is created and in the import). Kids-only systems are left out here.
+const styleSystems = art => Object.entries(ART_SYSTEMS[art]?.systems || {}).filter(([, x]) => !x.kids);
+function styleFieldsHtml(artName, sysName, prevId) {
+  const art0 = ART_OF_STYLE[clubType().style] || "karate";
+  return `<label>Martial art<select name="${artName}" id="${artName}-sel">${opt("", "I'll set up my belts later")}${Object.entries(ART_SYSTEMS).filter(([k]) => styleSystems(k).length).map(([k, a]) => opt(k, a.label, art0)).join("")}</select></label>
+    <label class="style-sys">Style or organisation<select name="${sysName}" id="${sysName}-sel"></select></label>
+    <div class="tpl-prev style-prev" id="${prevId}" aria-live="polite"></div>`;
+}
+function bindStyleFields(artSel, sysSel, prev) {
+  const fill = () => {
+    const list = styleSystems(artSel.value);
+    sysSel.innerHTML = list.map(([k, x]) => opt(k, x.label)).join("");
+    sysSel.closest("label").hidden = !list.length; show();
+  };
+  const show = () => {
+    const sys = ART_SYSTEMS[artSel.value]?.systems[sysSel.value];
+    prev.hidden = !sys;
+    prev.innerHTML = sys ? systemRanks(sys).map(r => `<span class="tpl-r">${beltSvg(r, 0, null, 34)}<span>${esc(r.n)}</span></span>`).join("") : "";
+  };
+  artSel.onchange = fill; sysSel.onchange = show; fill();
+}
+// Saves a style's ranks as the club's adult belts. Kids ranks the club already has stay as they are.
+async function saveStyleRanks(schoolId, prev, art, sysKey) {
+  const adults = systemRanks(ART_SYSTEMS[art].systems[sysKey]).map(normRank);
+  return saveRankList(schoolId, prev, adults, { art, style: sysKey });
+}
+async function saveRankList(schoolId, prev, adults, extra = {}) {
+  const old = prev || {};
+  const ranks = { kids_on: !!old.kids_on, kids_until: old.kids_until || 14, style: extra.style ?? old.style ?? "", art: extra.art ?? old.art ?? "", adults, kids: (old.kids || []).map(normRank) };
+  const belts = [...new Set([...(ranks.kids_on ? ranks.kids : []), ...adults].map(r => r.n))];
+  await q(sb.from("schools").update({ ranks, belts }).eq("id", schoolId));
+  return { ranks, belts };
+}
+// Ranks typed in another app, in a sensible order: kyu/gup counting down, then dan, else by belt colour.
+const COLOUR_ORDER = ["white", "grey", "gray", "yellow", "gold", "orange", "red", "pink", "light green", "green", "light blue", "blue", "navy", "purple", "brown", "maroon", "black"];
+function rankSortKey(name) {
+  const w = rankWords(name);
+  if (w.num) return w.num.k === "dan" || w.num.k === "poom" || w.num.k === "degree" ? 2000 + w.num.v : 1000 - w.num.v;
+  const i = w.main.length ? COLOUR_ORDER.indexOf(w.main[0]) : -1;
+  return i < 0 ? 900 : i * 10 + (w.stripe ? 5 : 0);
+}
+const ranksFromNames = names => [...names].sort((a, b) => rankSortKey(a) - rankSortKey(b) || a.localeCompare(b)).map(n => normRank({ n: n.slice(0, 40) }));
+// Reads a rank name: its number (9th Kyu, 2nd Dan, Gup 3), main colours, and whether it mentions a stripe.
+const RANK_COLOURS = COLOUR_NAMES.map(([n]) => n.toLowerCase()).concat(["gray", "camo"]).sort((a, b) => b.length - a.length);
+function rankWords(raw) {
+  const t = " " + String(raw || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim() + " ";
+  let num = null, m = t.match(/ (\d+)\s*(?:st|nd|rd|th)? ?(kyu|gup|geup|dan|poom|degree|level|grade|sash|khan) /) || t.match(/ (kyu|gup|geup|dan|poom|level|grade) ?(\d+) /);
+  if (m) num = /^\d/.test(m[1]) ? { k: m[2], v: +m[1] } : { k: m[1], v: +m[2] };
+  if (num && num.k === "geup") num.k = "gup";
+  const found = []; let rest = t;
+  for (const c of RANK_COLOURS) { let i; while ((i = rest.indexOf(" " + c + " ")) >= 0) { found.push([i, c]); rest = rest.slice(0, i + 1) + " ".repeat(c.length) + rest.slice(i + 1 + c.length); } }
+  found.sort((a, b) => a[0] - b[0]);
+  const st = t.search(/ (stripes?|tips?|tags?|bars?|tabs?) /), stripe = st >= 0;
+  let stripeColour = null, main = found.map(f => f[1]);
+  if (stripe) { const before = found.filter(f => f[0] < st); if (before.length > 1 || (before.length && found.length > 1 && / with | w /.test(t))) { stripeColour = before[before.length - 1][1]; main = found.filter(f => f !== before[before.length - 1]).map(f => f[1]); } }
+  return { t: t.trim(), num, main, stripe, stripeColour };
+}
+const normName = x => String(x || "").toLowerCase().replace(/\bbelt\b/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+// Best grade for a rank from another app. sure = we'd bet on it; otherwise the person checks it.
+function matchRank(raw, ranks) {
+  if (!ranks.length) return { belt: "__keep", sure: false };
+  raw = String(raw || "").replace(/\b(sho|ni|san|yon|go|roku|shichi|hachi)\s*-?\s*dan\b/i, (m, w) => `${["sho", "ni", "san", "yon", "go", "roku", "shichi", "hachi"].indexOf(w.toLowerCase()) + 1} dan`);
+  if (/\b(beginners?|novice|no belt|mukyu|unranked|new starter)\b/i.test(raw)) {
+    const b = ranks.find(r => /beginner|mukyu|novice|no belt/i.test(r.n + " " + (r.l || "")));
+    return b ? { belt: b.n, sure: true } : { belt: ranks[0].n, sure: false };
+  }
+  const R = rankWords(raw), nn = normName(raw);
+  const exact = ranks.find(r => normName(r.n) === nn || (r.l && normName(r.l) === nn));
+  if (exact) return { belt: exact.n, sure: true };
+  const scored = ranks.map(r => {
+    const K = rankWords(r.n), col = colourName(r.c1).toLowerCase(), col2 = r.c2 ? colourName(r.c2).toLowerCase() : "";
+    let sc = 0;
+    if (R.num && K.num) { if (R.num.k !== K.num.k && !(["kyu", "gup", "level", "grade"].includes(R.num.k) && ["kyu", "gup", "level", "grade"].includes(K.num.k))) return [r, -99]; if (R.num.v !== K.num.v) return [r, -99]; sc += 60; }
+    if (R.main.length) {
+      const named = K.main.length ? K.main : [col, col2].filter(Boolean);
+      if (R.main[0] === named[0] || R.main[0] === col) sc += 10; else if (named.includes(R.main[0])) sc += 3; else sc -= 20;
+      const r2 = R.main[1] || "", k2 = named[1] || col2;
+      if (r2 && k2) sc += r2 === k2 ? 4 : -4; else if (r2 || k2) sc -= 3;
+    } else if (!R.num) sc -= 20;
+    if (R.stripe && r.sn) sc += 4 + (R.stripeColour && R.stripeColour === colourName(r.sc).toLowerCase() ? 2 : 0);
+    else if (R.stripe && !r.sn) sc -= 3; else if (!R.stripe && r.sn) sc -= 4;
+    return [r, sc];
+  }).filter(([, sc]) => sc > 0).sort((a, b) => b[1] - a[1]);
+  if (!scored.length) return { belt: "__keep", sure: false };
+  const [best, second] = scored;
+  return { belt: best[0].n, sure: best[1] >= 60 || (best[1] >= 10 && (!second || best[1] - second[1] >= 3)) };
+}
 // Build a list of grades: optional white beginner belt, N coloured grades, then black belt (dan) grades.
 function buildTemplate({ style = "karate", grades, dans, word, beginner = true }) {
   const S = STYLES[style] || STYLES.custom, N = Math.max(1, Math.min(30, Number(grades) || S.grades)), D = Math.max(0, Math.min(10, Number(dans ?? S.dans) || 0));
@@ -4160,7 +4301,7 @@ async function viewGrading() {
   const sel = new Set();
 
   v.innerHTML = `${trainNav("grading")}
-    <div class="hrow-wrap">${head("h2", "Grading readiness", "readiness", "")}<a class="btn ghost small" href="#/certificate/pick">🏅 Create certificate</a></div>
+    <div class="hrow-wrap">${head("h2", "Grading readiness", "readiness", "")}<span class="rk-head-btns"><a class="btn ghost small" href="#/belt-check">Belt check</a><a class="btn ghost small" href="#/certificate/pick">🏅 Create certificate</a></span></div>
     <p class="stat"><b>${ready}</b> of ${rows.length} students are ready: at least <b>${ctx.school.grading_min_classes}</b> classes and <b>${ctx.school.grading_min_months}</b> months since their last grading${ctx.school.grading_need_syllabus ? ", and their syllabus finished" : ""}.${isOwner() ? ` <a href="#/settings">Change</a>` : ""}</p>
     ${tipHtml("grade-select", "Tap <b>Select</b> to pick several students, then record their grading or make certificates for all of them at once.")}
     <div class="bar" style="justify-content:space-between"><label style="margin:0"><input type="checkbox" id="g-only">Only show students who are ready</label><span id="sel-slot"></span></div>
@@ -4608,9 +4749,17 @@ function autoMatch(headers, fields) {
 
 let lastImportView = null;
 async function viewImport() {
-  const v = loading(), school = ctx.school, belts = allBelts();
+  const v = loading(), school = ctx.school;
+  let belts = allBelts();
+  const rankList = () => { const R = rankSet(); const seen = new Set(); return [...R.adults, ...(R.kids || [])].filter(r => !seen.has(r.n) && seen.add(r.n)); };
   let last = null; try { last = JSON.parse(localStorage.getItem("kc-import-" + school.id) || "null"); } catch { /* ignore */ }
-  const st = { step: 0, what: "members", app: "gymdesk", headers: [], rows: [], map: {}, order: "mdy", beltMap: {}, opts: { inactive: true, leads: true, access: true, skipDupes: true } };
+  const st = { step: 0, what: "members", app: "gymdesk", headers: [], rows: [], map: {}, order: "mdy", beltMap: {}, beltSure: {}, allBelt: "", allStripes: 0,
+    opts: { inactive: true, leads: true, access: true, skipDupes: true, updateBelts: false } };
+  async function useNewRanks(res) {
+    ctx.school.ranks = res.ranks; ctx.school.belts = res.belts; belts = allBelts(); st.beltMap = {}; st.beltSure = {};
+    try { localStorage.removeItem("kc-set-index"); } catch { /* ignore */ }
+    toast("Belts set up. Check the matches below."); draw();
+  }
   const appOf = () => IMPORT_APPS.find(a => a.id === st.app);
   const fields = () => st.what === "members" ? IMPORT_FIELDS : ATT_FIELDS;
   const val = (r, k) => { const i = st.map[k]; if (Array.isArray(i)) return i.map(j => String(r[j] ?? "").trim()).filter(Boolean).join(", "); return i === undefined || i === "" ? "" : String(r[i] ?? "").trim(); };
@@ -4658,21 +4807,36 @@ async function viewImport() {
         <p class="note">Columns you don't match are left behind. Medical, address and notes columns are added to each student's notes.</p>`;
     }
     if (st.step === 2 && st.what === "members") {
-      const raw = [...new Set(st.rows.map(r => cleanRank(val(r, "belt"))).filter(Boolean))].sort();
-      raw.forEach(b => { if (!(b in st.beltMap)) st.beltMap[b] = guessBelt(b, belts); });
-      body = raw.length ? `<p class="stat">Match the ranks from your old app to your belts. Unmatched ranks are kept as written.</p>
-        <div class="card">${raw.map(b => `<div class="map-row"><label>${esc(b)} <span class="muted">(${st.rows.filter(r => cleanRank(val(r, "belt")) === b).length})</span>
-          <select data-belt="${esc(b)}">${belts.map(x => opt(x, x, st.beltMap[b])).join("")}${opt("__keep", `Keep as "${b}"`, st.beltMap[b])}${opt("__none", "No belt", st.beltMap[b])}</select></label></div>`).join("")}</div>
-        <p class="note">Your belt list is in Settings › School. Belts not in that list don't count for grading readiness.</p>`
-        : `<p class="stat">There's no belt or rank column, so everyone starts on <b>${esc(belts[0] || "the first belt")}</b>. You can record belts later.</p>`;
+      const raw = [...new Set(st.rows.map(r => cleanRank(val(r, "belt"))).filter(Boolean))].sort((a, b) => rankSortKey(a) - rankSortKey(b) || a.localeCompare(b));
+      const setup = !belts.length ? `<div class="card notice im-belts-setup"><h3 style="margin-top:0">First, set up your belts</h3>
+          <p class="note" style="margin-top:0">You haven't set up your belt ranks yet. Pick your style${raw.length ? ", or use the ranks from your file" : ""}. You can change them later in Settings › Grading.</p>
+          ${styleFieldsHtml("im-art", "im-sys", "im-prev")}
+          <div class="actions"><button type="button" class="btn" id="im-use-tpl">Use these belts</button>${raw.length ? `<button type="button" class="btn ghost" id="im-use-file">Use the ${raw.length} ranks in my file</button>` : ""}</div></div>` : "";
+      const R = rankList(), rankBy = n => R.find(r => r.n === n);
+      raw.forEach(b => { if (!(b in st.beltMap)) { const m = matchRank(b, R); st.beltMap[b] = m.belt; st.beltSure[b] = m.sure; } });
+      const count = b => st.rows.filter(r => cleanRank(val(r, "belt")) === b).length;
+      const row = b => { const rk = rankBy(st.beltMap[b]);
+        return `<div class="map-row im-belt"><span class="im-bp">${rk ? beltSvg(rk, 0, null, 40) : `<span class="im-bp-none">?</span>`}</span><label>${esc(b)} <span class="muted">(${count(b)})</span>
+          <select data-belt="${esc(b)}">${belts.map(x => opt(x, x, st.beltMap[b])).join("")}${opt("__keep", `Keep as "${b}"`, st.beltMap[b])}${opt("__none", "No belt", st.beltMap[b])}</select></label></div>`; };
+      const sure = raw.filter(b => st.beltSure[b]), unsure = raw.filter(b => !st.beltSure[b]);
+      body = raw.length ? `${setup}${belts.length ? `<p class="stat">We matched <b>${sure.length}</b> of ${raw.length} rank${raw.length === 1 ? "" : "s"} from your file${unsure.length ? `. Check the ${unsure.length} we weren't sure about` : ""}.</p>
+        ${unsure.length ? `<div class="card"><p class="flabel" style="margin-top:0">Check these</p>${unsure.map(row).join("")}</div>` : ""}
+        ${sure.length ? `<details class="card im-sure"${unsure.length ? "" : " open"}><summary><b>${sure.length} matched automatically</b> <span class="muted">· tap to check</span></summary>${sure.map(row).join("")}</details>` : ""}
+        <p class="note">Your belts are in <a href="#/settings/grading">Settings › Grading</a>. Ranks you keep as written don't count for grading readiness. Stripes in the rank (e.g. "Blue, 2 stripes") come across too.</p>` : ""}`
+        : `${setup}${belts.length ? `<div class="card"><p class="stat" style="margin-top:0">There's no belt or rank column in this file.</p>
+          <div class="grid2"><label>Everyone in this file is<select id="im-allbelt">${opt("", `On their first belt (${belts[0]})`, st.allBelt)}${belts.map(b => opt(b, b, st.allBelt)).join("")}</select></label>
+          <label>Stripes<select id="im-allst">${stripeOpts(st.allStripes)}</select></label></div>
+          <p class="note">Handy when your old app can export a list of everyone on one belt: import each list and pick its belt. You can also fix belts afterwards in People › Belt check.</p></div>` : ""}`;
     }
     const lastStep = st.what === "members" ? 3 : 2;
     if (st.step === lastStep) body = `<div id="im-preview"><p class="muted">Checking…</p></div>`;
     v.innerHTML = `<a class="link" href="#/settings" style="margin-top:0">‹ Settings</a>${head("h2", "Import from another app", "import", "")}${bar}${body}
       <div class="actions sticky-actions">${back}${st.step && st.step < lastStep ? `<button type="button" class="btn" id="im-next">Next</button>` : ""}</div>`;
     if (st.step === lastStep) preview();
+    const ia = document.getElementById("im-art-sel");
+    if (ia) bindStyleFields(ia, document.getElementById("im-sys-sel"), document.getElementById("im-prev"));
   }
-  function cleanRank(b) { return String(b || "").replace(/[-–(,]?\s*\d+\s*(stripes?|tips?|degrees?)\)?/i, "").replace(/\s+belt$/i, "").trim(); }
+  function cleanRank(b) { return String(b || "").replace(/[-–(,]?\s*\d+\s*(stripes?|tips?|degrees?)\)?/i, "").trim().replace(/\s+belt$/i, "").trim(); }
   function guessBelt(raw, list) {
     const r = raw.toLowerCase();
     return list.find(x => x.toLowerCase() === r) || list.find(x => r.includes(x.toLowerCase()) || x.toLowerCase().includes(r)) || "__keep";
@@ -4685,14 +4849,17 @@ async function viewImport() {
 
   // Works out exactly what will be created, without saving anything.
   async function plan() {
-    const existing = await fetchAll(() => sb.from("students").select("id,first_name,last_name,email,dob,family_id").order("id"));
+    const existing = await fetchAll(() => sb.from("students").select("id,first_name,last_name,email,dob,family_id,belt,stripes").order("id"));
     const plans = await loadPlans();
     const key = (f, l, d) => `${f} ${l}`.toLowerCase().replace(/\s+/g, " ").trim() + "|" + (d || "");
     const have = new Set(existing.flatMap(s => [key(s.first_name, s.last_name, s.dob), s.email ? "e|" + s.email.toLowerCase() : null]).filter(Boolean));
     // Same name where one side has no birthday also counts as already here.
     const names = new Map(); existing.forEach(s => { const n = key(s.first_name, s.last_name, ""); names.set(n, (names.get(n) || []).concat(s.dob || "")); });
     const sameName = (f, l, d) => (names.get(key(f, l, "")) || []).some(x => !x || !d);
-    const out = { students: [], leads: [], dupes: 0, bad: [], families: new Map() };
+    const findExisting = (f, l, d, em) => existing.find(s => key(s.first_name, s.last_name, s.dob) === key(f, l, d))
+      || (em && existing.find(s => (s.email || "").toLowerCase() === em))
+      || (() => { const m = existing.filter(s => key(s.first_name, s.last_name, "") === key(f, l, "") && (!s.dob || !d)); return m.length === 1 ? m[0] : null; })();
+    const out = { students: [], leads: [], dupes: 0, bad: [], families: new Map(), updates: [] };
     const seen = new Set(), app = appOf().name, today = todayIso();
     st.rows.forEach((r, i) => {
       const { first, last } = nameOf(r);
@@ -4708,10 +4875,19 @@ async function viewImport() {
       }
       if (status === "inactive" && !st.opts.inactive) return;
       const k = key(first, last, dob);
-      if (seen.has(k) || (st.opts.skipDupes && (have.has(k) || sameName(first, last, dob) || (email && have.has("e|" + email))))) { out.dupes++; return; }
-      seen.add(k);
       const rawBelt = cleanRank(val(r, "belt")), mapped = rawBelt ? st.beltMap[rawBelt] || "__keep" : null;
-      const belt = mapped === "__none" ? null : mapped === "__keep" ? rawBelt.slice(0, 60) : mapped || belts[0] || null;
+      const fromAll = !rawBelt && st.allBelt;
+      const belt = fromAll ? st.allBelt : mapped === "__none" ? null : mapped === "__keep" ? rawBelt.slice(0, 60) : mapped || belts[0] || null;
+      const stripes = fromAll ? Number(st.allStripes) || 0 : stripesOf(r);
+      if (seen.has(k) || (st.opts.skipDupes && (have.has(k) || sameName(first, last, dob) || (email && have.has("e|" + email))))) {
+        out.dupes++;
+        // Already here: optionally bring their belt up to date from this file.
+        const ex = !seen.has(k) && findExisting(first, last, dob, email);
+        if (ex && st.opts.updateBelts && (rawBelt || fromAll) && belt && belts.includes(belt) && (ex.belt !== belt || (ex.stripes || 0) !== stripes))
+          out.updates.push({ id: ex.id, belt, stripes, name: `${first} ${last}`.trim(), from: ex.belt });
+        seen.add(k); return;
+      }
+      seen.add(k);
       const planName = val(r, "plan"), pl = planName && plans.find(p => p.name.toLowerCase() === planName.toLowerCase());
       const notes = [val(r, "medical") && `Medical/injuries: ${val(r, "medical")}`, val(r, "address") && `Address: ${val(r, "address")}`,
         planName && !pl && `Plan in ${app}: ${planName}`, val(r, "notes"), `Imported from ${app} on ${fmtDate(today)}.`].filter(Boolean).join("\n");
@@ -4722,7 +4898,7 @@ async function viewImport() {
         payer_name: pname || null, payer_email: pemail || null, payer_phone: pphone || null });
       if (fkey) { const F = out.families.get(fkey); F.payer_email = F.payer_email || pemail || null; F.payer_phone = F.payer_phone || pphone || null; F.payer_name = F.payer_name || pname || null; }
       out.students.push({ fkey, row: { first_name: first, last_name: last, email: email || null, phone: val(r, "phone") || null, dob, joined: joined || today,
-        belt, stripes: stripesOf(r), emergency_name: nullIfEmpty(val(r, "emergency_name")), emergency_phone: nullIfEmpty(val(r, "emergency_phone")),
+        belt, stripes, emergency_name: nullIfEmpty(val(r, "emergency_name")), emergency_phone: nullIfEmpty(val(r, "emergency_phone")),
         plan_id: pl?.id || null, notes, active: status !== "inactive", archived_on: status === "inactive" ? today : null } });
     });
     return out;
@@ -4737,7 +4913,8 @@ async function viewImport() {
         <div class="tile"><span>Former members</span><b>${inactive}</b><small>${st.opts.inactive ? "archived" : "left out"}</small></div>
         <div class="tile"><span>Families</span><b>${p.families.size}</b><small>parents linked</small></div>
         <div class="tile"><span>Leads</span><b>${p.leads.length}</b><small>${st.opts.leads ? "to People › Leads" : "left out"}</small></div></div>
-      ${p.dupes ? `<p class="note">${p.dupes} already in ${esc(APP)} (same name and birthday, or same email) will be skipped.</p>` : ""}
+      ${p.updates.length ? `<div class="tile-note card"><p style="margin:0"><b>${p.updates.length}</b> student${p.updates.length === 1 ? "" : "s"} already in ${esc(APP)} will move to the belt in this file${p.updates.length <= 6 ? `: ${esc(p.updates.map(u => `${u.name} (${u.belt})`).join(", "))}` : ""}.</p></div>` : ""}
+      ${p.dupes ? `<p class="note">${p.dupes} already in ${esc(APP)} (same name and birthday, or same email) ${p.updates.length ? "won't be added again" : "will be skipped"}.</p>` : ""}
       ${p.bad.length ? `<details class="card"><summary><strong>${p.bad.length} thing${p.bad.length > 1 ? "s" : ""} to check</strong></summary>${p.bad.slice(0, 50).map(x => `<p class="note">${esc(x)}</p>`).join("")}</details>` : ""}
       ${kept.length ? `<p class="note">Kept as written (not in your belt list): ${esc(kept.join(", "))}.</p>` : ""}
       ${over ? `<div class="card notice warnbox"><p>Your ${esc(planOf(usage.plan)?.name || "")} plan covers ${usage.limit} active students. You have ${usage.used}, and this adds ${active}. <a href="#/settings/subscription">Move up a plan</a> first, or untick some below.</p></div>` : ""}
@@ -4745,16 +4922,37 @@ async function viewImport() {
         <label><input type="checkbox" data-opt="inactive" ${st.opts.inactive ? "checked" : ""}>Bring former members across as archived (keeps their history; they don't count towards your plan)</label>
         <label><input type="checkbox" data-opt="leads" ${st.opts.leads ? "checked" : ""}>Add leads and visitors to People › Leads</label>
         <label><input type="checkbox" data-opt="access" ${st.opts.access ? "checked" : ""}>Give parents (and adult students) access to the members page</label>
-        <label><input type="checkbox" data-opt="skipDupes" ${st.opts.skipDupes ? "checked" : ""}>Skip people already in ${esc(APP)}</label></div></div>
+        <label><input type="checkbox" data-opt="skipDupes" ${st.opts.skipDupes ? "checked" : ""}>Skip people already in ${esc(APP)}</label>
+        ${st.opts.skipDupes && (st.map.belt !== undefined || st.allBelt) ? `<label><input type="checkbox" data-opt="updateBelts" ${st.opts.updateBelts ? "checked" : ""}>Already in ${esc(APP)}: update their belt to the one in this file</label>` : ""}</div></div>
       <p class="flabel">First few students</p><div class="card">${p.students.slice(0, 5).map(s => `<div class="hist"><span><strong>${esc(s.row.first_name)} ${esc(s.row.last_name)}</strong>
         <span class="sub muted">${[s.row.belt, s.row.dob ? "born " + fmtDate(s.row.dob) : "", s.fkey ? "family: " + p.families.get(s.fkey).name : "", s.row.active ? "" : "archived"].filter(Boolean).map(esc).join(" · ")}</span></span></div>`).join("")}</div>
-      <button class="btn" id="im-go" ${p.students.length + p.leads.length && !over ? "" : "disabled"}>Import ${p.students.length} student${p.students.length === 1 ? "" : "s"}${p.leads.length && st.opts.leads ? ` and ${p.leads.length} lead${p.leads.length === 1 ? "" : "s"}` : ""}</button>`;
+      <button class="btn" id="im-go" ${p.students.length + p.leads.length + p.updates.length && !over ? "" : "disabled"}>${importLabel(p)}</button>`;
     box.querySelectorAll("[data-opt]").forEach(c => c.onchange = () => { st.opts[c.dataset.opt] = c.checked; preview(); });
     const go = document.getElementById("im-go"); if (go) go.onclick = guard(() => runImport(p));
+  }
+  function importLabel(p) {
+    const parts = [];
+    if (p.students.length || !p.updates.length) parts.push(`Import ${p.students.length} student${p.students.length === 1 ? "" : "s"}`);
+    if (p.leads.length && st.opts.leads) parts.push(`${p.leads.length} lead${p.leads.length === 1 ? "" : "s"}`);
+    if (p.updates.length) parts.push(`${parts.length ? "update" : "Update"} ${p.updates.length} belt${p.updates.length === 1 ? "" : "s"}`);
+    return parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0];
+  }
+  async function applyBeltUpdates(list) {
+    const groups = new Map();
+    list.forEach(u => { const k = u.belt + "|" + u.stripes; groups.set(k, (groups.get(k) || []).concat(u.id)); });
+    for (const [k, ids] of groups) { const [belt, stripes] = [k.slice(0, k.lastIndexOf("|")), +k.slice(k.lastIndexOf("|") + 1)];
+      for (let i = 0; i < ids.length; i += 200) await q(sb.from("students").update({ belt, stripes }).in("id", ids.slice(i, i + 200))); }
   }
   async function runImport(p) {
     const batch = crypto.randomUUID(), go = document.getElementById("im-go");
     go.disabled = true; go.textContent = "Importing…";
+    if (p.updates.length) await applyBeltUpdates(p.updates);
+    if (!p.students.length && !(p.leads.length && st.opts.leads)) {
+      v.innerHTML = `<h2>Belts updated ✅</h2><p class="stat">${p.updates.length} student${p.updates.length === 1 ? "" : "s"} moved to their belt from this file.</p>
+        <div class="actions"><a class="btn" href="#/belt-check">Open Belt check</a><button type="button" class="btn ghost" id="im-again">Import another file</button></div>`;
+      document.getElementById("im-again").onclick = () => { st.step = 0; st.headers = []; st.rows = []; st.allBelt = ""; st.beltMap = {}; st.beltSure = {}; draw(); };
+      return;
+    }
     const chunks = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
     const famIds = new Map(), famList = [...p.families.entries()];
     for (const part of chunks(famList, 200)) {
@@ -4779,13 +4977,14 @@ async function viewImport() {
       }
     }
     const active = p.students.filter(s => s.row.active).length;
-    const summary = `${p.students.length} students (${active} active), ${famList.length} families${p.leads.length && st.opts.leads ? `, ${p.leads.length} leads` : ""}`;
+    const summary = `${p.students.length} students (${active} active), ${famList.length} families${p.leads.length && st.opts.leads ? `, ${p.leads.length} leads` : ""}${p.updates.length ? `, ${p.updates.length} belts updated` : ""}`;
     try { localStorage.setItem("kc-import-" + school.id, JSON.stringify({ batch, at: new Date().toISOString(), summary })); } catch { /* ignore */ }
     const activeIds = ids.filter((id, i) => p.students[i].row.active);
     v.innerHTML = `<h2>Done! 🎉</h2><p class="stat">Imported ${esc(summary)}.${access ? ` ${access} parent login${access === 1 ? "" : "s"} set up.` : ""}</p>
       <div class="card"><h3 style="margin-top:0">Next steps</h3><ol class="next-steps">
         <li><b>Tell parents.</b> Email everyone how to see their child's progress and invoices in ${esc(APP)}.<br><button type="button" class="btn small" id="im-welcome" style="margin-top:8px">Email parents their login steps</button></li>
         <li><b>Bring attendance across</b> so grading readiness is right from day one. <button type="button" class="linkbtn" id="im-att">Import attendance history</button></li>
+        <li><b>Check belts.</b> See everyone grouped by belt and move anyone on the wrong one in a few taps. <a href="#/belt-check">Open Belt check</a></li>
         <li><b>Check People</b> for anything that needs tidying. <a href="#/students">Open People</a></li>
         <li><b>Plans and billing:</b> give students their plans (People › Select › Set plan), then set up Payments.</li></ol>
         <p class="note">Something wrong? You can undo this whole import from Settings › Import for the next two weeks.</p></div>`;
@@ -4851,10 +5050,21 @@ async function viewImport() {
     if (t.id === "im-file" && t.files[0]) { try { await loadFile(t.files[0]); } catch (err) { toast(err.message, true); t.value = ""; } }
     if (t.dataset.map) { const k = t.dataset.map; st.map[k] = t.multiple ? [...t.selectedOptions].map(o => +o.value) : t.value === "" ? undefined : +t.value; draw(); }
     if (t.id === "im-order") st.order = t.value;
-    if (t.dataset.belt) st.beltMap[t.dataset.belt] = t.value;
+    if (t.dataset.belt) { st.beltMap[t.dataset.belt] = t.value; draw(); }
+    if (t.id === "im-allbelt") { st.allBelt = t.value; if (t.value) st.opts.updateBelts = true; }
+    if (t.id === "im-allst") st.allStripes = Number(t.value) || 0;
   }));
   v.addEventListener("click", guard(async e => {
     const t = e.target;
+    if (t.id === "im-use-tpl") {
+      const a = document.getElementById("im-art-sel"), y = document.getElementById("im-sys-sel");
+      if (!a.value || !y.value) { toast("Choose your martial art and style first", true); return; }
+      await useNewRanks(await saveStyleRanks(school.id, ctx.school.ranks, a.value, y.value));
+    }
+    if (t.id === "im-use-file") {
+      const raw = [...new Set(st.rows.map(r => cleanRank(val(r, "belt"))).filter(Boolean))];
+      await useNewRanks(await saveRankList(school.id, ctx.school.ranks, ranksFromNames(raw)));
+    }
     if (t.id === "im-paste-go") { try { useRows(parseCsv(document.getElementById("im-paste").value)); } catch (err) { toast(err.message, true); } }
     if (t.id === "im-back") { st.step--; if (st.what === "attendance" && st.step === 2) st.step = 1; draw(); }
     if (t.id === "im-next") {
@@ -6641,7 +6851,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 40</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 41</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
