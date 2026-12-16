@@ -1166,3 +1166,62 @@ header.top{z-index:8}
 .bc-row input{width:22px;height:22px;min-height:0;margin:0;flex:0 0 22px;accent-color:var(--red,#d62839)}
 .bc-warn{color:#b54708}
 :root[data-theme=dark] .bc-warn{color:#f5a65b}
+
+/* ---- Build 46: colour for each part of the app ---- */
+.h-red{--h:var(--accent)} .h-blue{--h:#2563c9} .h-green{--h:#15803d} .h-amber{--h:#b45f06} .h-purple{--h:#6d3fc4} .h-teal{--h:#0b7a84} .h-pink{--h:#be2f74} .h-slate{--h:#55627a}
+:root[data-theme=dark] .h-blue{--h:#7aa7f2} :root[data-theme=dark] .h-green{--h:#4cc983} :root[data-theme=dark] .h-amber{--h:#f0a84a} :root[data-theme=dark] .h-purple{--h:#a88af0}
+:root[data-theme=dark] .h-teal{--h:#4fc4cc} :root[data-theme=dark] .h-pink{--h:#ef78ae} :root[data-theme=dark] .h-slate{--h:#a3acbd}
+.trow-ic[class*=" h-"],.qtile span[class*="h-"],.mtile-ic{color:var(--h,var(--accent));background:color-mix(in srgb,var(--h,var(--accent)) 13%,transparent)}
+
+/* More: big tiles for the things used most */
+.mtiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:8px 0 4px}
+.mtile{position:relative;display:flex;flex-direction:column;gap:3px;padding:14px;border-radius:var(--radius);background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);text-decoration:none;color:var(--text);min-width:0;transition:transform .12s ease,border-color .12s ease}
+.mtile:hover{border-color:var(--line-strong);transform:translateY(-1px)}
+.mtile-ic{position:relative;display:grid;place-items:center;width:44px;height:44px;border-radius:13px;margin-bottom:8px}
+.mtile b{font-size:15.5px;font-weight:650}
+.mtile small{font-size:12.5px;line-height:1.3;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mbadge{position:absolute;top:-6px;right:-8px;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--info);color:#fff;font:700 12px/20px var(--font);font-style:normal;text-align:center;box-shadow:0 0 0 2px var(--card)}
+.mbadge.warn{background:var(--accent)}
+@media (max-width:480px){ .mtiles{grid-template-columns:repeat(2,1fr)} }
+
+/* Home: today's classes inside the hero */
+.hero-day{position:relative;z-index:1;display:flex;gap:8px;overflow-x:auto;margin:16px -20px -4px;padding:0 20px 4px;scrollbar-width:none}
+.hero-day::-webkit-scrollbar{display:none}
+.hd-cls{flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:8px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.1);color:#fff;font:600 13.5px/1.25 var(--font);cursor:pointer;text-align:left}
+.hd-cls b{font-size:12px;font-weight:700;opacity:.85;text-transform:uppercase;letter-spacing:.03em}
+.hd-cls.on{background:#fff;color:var(--accent-d);border-color:#fff}
+.hd-cls.done{opacity:.55}
+
+/* Home: this week's check-ins */
+.wk{padding:16px 16px 12px}
+.wk-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.wk-n{font-size:28px;letter-spacing:-.02em}
+.wk-diff{font-size:13px;font-weight:650;color:var(--muted)}
+.wk-diff.up{color:var(--ok)} .wk-diff.down{color:var(--warn)}
+.wk-bars{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:12px;height:120px}
+.wk-col{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0}
+.wk-v{font-size:12px;font-weight:650;color:var(--muted);height:16px}
+.wk-bar{flex:1;width:100%;max-width:34px;display:flex;align-items:flex-end;border-radius:8px;background:var(--soft)}
+.wk-bar i{display:block;width:100%;border-radius:8px;background:color-mix(in srgb,var(--accent) 55%,var(--card))}
+.wk-col.today .wk-bar i{background:var(--accent)}
+.wk-col.today .wk-v,.wk-col.today .wk-l{color:var(--text)}
+.wk-col.future .wk-bar{background:repeating-linear-gradient(135deg,var(--soft) 0 4px,transparent 4px 8px)}
+.wk-l{font-size:12px;font-weight:650;color:var(--muted)}
+
+/* KPI numbers with a touch of colour */
+.kpis.card div:nth-child(2) b{color:var(--ok)}
+
+/* People: initials */
+.inv>a.srow{display:flex;gap:12px;align-items:flex-start}
+.srow-t{flex:1;min-width:0}
+.av{flex:none;display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font:700 15px/1 var(--font);letter-spacing:.02em;color:var(--h);background:color-mix(in srgb,var(--h) 14%,transparent)}
+
+/* Training: classes by day, time first */
+.day-h{margin-top:16px}
+.day-h.is-today{color:var(--accent)}
+.day-h .pill{font-size:11px;letter-spacing:0;text-transform:none;margin-left:6px}
+.row.cls{justify-content:flex-start}
+.cls-time{flex:none;min-width:68px;padding:6px 8px;border-radius:10px;background:var(--soft);text-align:center;font-weight:700;font-size:15px;line-height:1.1}
+.cls-time small{display:block;font-size:11px;font-weight:650;color:var(--muted);text-transform:uppercase}
+.cls-t{flex:1;min-width:0}
+.row.cls>.muted{margin-left:auto}

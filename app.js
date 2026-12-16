@@ -1362,18 +1362,19 @@ async function viewEmails() {
 // The More page's items, shared with the Settings search so each page can find the other's things.
 function moreItems() {
   const owner = isOwner();
+  // Most used first. "Top" items are the big tiles at the top of More.
   return [
-    owner && ["Money", "card", "#/payments", "Payments", "Invoices, who owes what, and payments in", "invoice invoices paid unpaid overdue owe owing money payments received"],
-    owner && ["Money", "invoice", "#/bill", "Create invoices", "Bill everyone on a plan in one go", "bill billing invoice invoices term fees charge"],
-    owner && ["Money", "bag", "#/shop", "Shop", "Uniforms, gear and grading fees", "shop store uniform gi gear gloves pads sell products"],
-    ["Club", "belt", "#/belt-check", "Belt check", "Everyone grouped by belt; fix belts in a few taps", "belt belts rank ranks check fix move wrong import grade kyu"],
-    ["Club", "chat", "#/inbox", "Messages", "Parents' questions and the dojo chat", "messages message chat inbox parents reply"],
-    ["Club", "megaphone", "#/news", "Announcements", "News for parents on the members page", "announcements announce news post notice"],
-    ["Club", "clock", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones", "follow ups followups missing absent birthdays milestones retention"],
-    ["Club", "key", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress", "parents parent access login invite emails members page"],
-    owner && ["Club", "mail", "#/emails", "Emails sent", "A record of invoices, reminders and messages emailed", "emails email sent log record reminders delivered bounced"],
-    owner && ["Club", "chart", "#/reports", "Reports", "Members, attendance and money over time", "reports report statistics stats attendance income revenue members growth"],
-    ["Help", "video", VIDEOS_URL, "Video guides", "Step-by-step videos for every part of the app, on YouTube", "videos video youtube guides tutorials how to help watch learn"]
+    ["Top", "chat h-purple", "#/inbox", "Messages", "Parents' questions and the dojo chat", "messages message chat inbox parents reply"],
+    owner && ["Top", "card h-green", "#/payments", "Payments", "Invoices, who owes what, and payments in", "invoice invoices paid unpaid overdue owe owing money payments received"],
+    ["Top", "clock h-amber", "#/follow-ups", "Follow-ups", "Missing students, birthdays and milestones", "follow ups followups missing absent birthdays milestones retention"],
+    ["Top", "megaphone h-red", "#/news", "Announcements", "News for parents on the members page", "announcements announce news post notice"],
+    ["Top", "belt h-amber", "#/belt-check", "Belt check", "Everyone grouped by belt; fix belts in a few taps", "belt belts rank ranks check fix move wrong import grade kyu"],
+    owner && ["Top", "chart h-teal", "#/reports", "Reports", "Members, attendance and money over time", "reports report statistics stats attendance income revenue members growth"],
+    owner && ["Money", "invoice h-green", "#/bill", "Create invoices", "Bill everyone on a plan in one go", "bill billing invoice invoices term fees charge"],
+    owner && ["Money", "bag h-green", "#/shop", "Shop", "Uniforms, gear and grading fees", "shop store uniform gi gear gloves pads sell products"],
+    ["Club", "key h-blue", "#/parent-access", "Give parents access", "How parents sign in to see their child's progress", "parents parent access login invite emails members page"],
+    owner && ["Club", "mail h-blue", "#/emails", "Emails sent", "A record of invoices, reminders and messages emailed", "emails email sent log record reminders delivered bounced"],
+    ["Help", "video h-red", VIDEOS_URL, "Video guides", "Step-by-step videos for every part of the app, on YouTube", "videos video youtube guides tutorials how to help watch learn"]
   ].filter(Boolean).map(([grp, ic, href, t, sub, k]) => ({ grp, ic, href, t, sub, ext: /^https?:/.test(href), text: `${t} ${sub} ${k}`.toLowerCase() }));
 }
 // Settings sections for searching from the More page. Settings saves what it actually shows for this login; this is the fallback.
@@ -1395,15 +1396,25 @@ const SET_KEYS = { school: "name club dojo statistics stats numbers students fam
   account: "password email login name sign out signout logout delete account remove two-step 2fa authenticator", notify: "notifications notification bell alerts emails email messages",
   social: "social media socials facebook instagram tiktok twitter x youtube post hashtags share", support: "help contact support privacy policy feedback setup guide video videos youtube tutorials", org: "organisation organization branches affiliated head club linked",
   look: "appearance theme dark light colours colors mode" };
-const SET_ICONS = { school: "home", grading: "belt", certs: "trophy", locations: "pin", org: "building", social: "megaphone", fees: "card", plans: "clipboard", payonline: "invoice", subscription: "star", members: "users", online: "forms", trials: "leads", checkin: "tablet", staff: "userplus", instructors: "user", look: "moon", notify: "bell", account: "key", data: "upload", support: "help" };
+const SET_ICONS = { school: "home h-red", grading: "belt h-amber", certs: "trophy h-amber", locations: "pin h-red", org: "building h-red", social: "megaphone h-red", fees: "card h-green", plans: "clipboard h-green", payonline: "invoice h-green", subscription: "star h-green",
+  members: "users h-blue", online: "forms h-blue", trials: "leads h-blue", checkin: "tablet h-blue", staff: "userplus h-purple", instructors: "user h-purple", look: "moon h-slate", notify: "bell h-slate", account: "key h-slate", data: "upload h-teal", support: "help h-slate" };
 function settingsIndex() {
   try { const c = JSON.parse(localStorage.getItem("kc-set-index") || "null"); if (c && c.sid === ctx.school.id && c.role === (ctx.role || "owner") && c.items?.length) return c.items; } catch { /* ignore */ }
   const keys = isOwner() ? Object.keys(SET_INDEX) : ["members", "org", "notify", "look", "account", "support"];
   return keys.map(k => ({ k, t: SET_INDEX[k][0], l: SET_INDEX[k][1], text: `${SET_INDEX[k].join(" ")} ${SET_KEYS[k] || ""}`.toLowerCase() }));
 }
 const searchHit = (text, q) => { const w = q.trim().toLowerCase().split(/\s+/).filter(Boolean); return !w.length || w.every(x => text.includes(x)); };
-const tRow = (ic, href, t, sub, extra = "") => `<a class="trow" href="${href}"${/^https?:/.test(href) ? ' target="_blank" rel="noopener"' : ""}${extra}><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${esc(t)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
+const icHue = ic => { const [n, h] = String(ic).split(" "); return [n, h ? " " + h : ""]; };
+const tRow = (ic, href, t, sub, extra = "") => `<a class="trow" href="${href}"${/^https?:/.test(href) ? ' target="_blank" rel="noopener"' : ""}${extra}><span class="trow-ic${icHue(ic)[1]}">${ico(icHue(ic)[0])}</span><span class="trow-t"><b>${esc(t)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
 
+// Little counts on the More tiles: unread messages, overdue invoices, students missing.
+async function moreBadges(v) {
+  const set = (href, n, warn) => { const b = v.querySelector(`[data-badge="${href}"]`); if (b && n) { b.textContent = n > 99 ? "99+" : n; b.hidden = false; b.classList.toggle("warn", !!warn); } };
+  const [threads, reads] = await Promise.all([sb.from("threads").select("id,kind,last_at,last_from_staff").order("last_at", { ascending: false }).limit(50).then(r => r.data || []),
+    sb.from("thread_reads").select("*").then(r => r.data || [])]);
+  set("#/inbox", threads.filter(t => unreadOf(t, reads)).length);
+  if (isOwner()) set("#/payments", await sb.from("invoices").select("id", { count: "exact", head: true }).is("paid_on", null).eq("draft", false).lt("due_on", todayIso()).then(r => r.count || 0), true);
+}
 function viewMore() {
   const v = document.getElementById("view"), items = moreItems();
   const group = (title, rows) => rows.length ? `<h3 class="sec-h">${title}</h3><div class="card tlist">${rows.join("")}</div>` : "";
@@ -1412,13 +1423,16 @@ function viewMore() {
     <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="more-q" placeholder="Search, e.g. invoices, belts, password" aria-label="Search More and Settings" autocomplete="off"></div>
     <div id="more-res" hidden></div>
     <div id="more-main">
+    <div class="mtiles">${items.filter(i => i.grp === "Top").map(i => { const [n, h] = icHue(i.ic);
+      return `<a class="mtile" href="${i.href}"><span class="mtile-ic${h}">${ico(n)}<em class="mbadge" data-badge="${i.href}" hidden></em></span><b>${esc(i.t)}</b><small>${esc(i.sub)}</small></a>`; }).join("")}</div>
     ${group("Money", byGrp("Money"))}
     ${group("Club", byGrp("Club"))}
     ${group("Help", byGrp("Help"))}
-    <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
+    <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 45</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 46</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
+  moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
     const q = mq.value.trim();
@@ -1445,8 +1459,8 @@ function shell(active) {
 }
 const navRow = (label, items, active) => `<nav class="seg" aria-label="${label}">${items
   .map(([k,l]) => `<a href="#/${k}" class="${k===active?"on":""}" ${k===active?'aria-current="page"':""}>${l}</a>`).join("")}</nav>`;
-const subnav = active => navRow("People", [["students","Students"],["families","Families"],["leads","Leads"],["forms","Forms"]], active);
-const trainNav = active => navRow("Training", [["classes","Classes"],["events","Events"],["grading","Grading"],["gradings","Grading days"],["syllabus","Syllabus"],["library","Library"],["homework","Homework"]], active);
+const subnav = active => navRow("People", [["students","Students"],["leads","Leads"],["families","Families"],["forms","Forms"]], active);
+const trainNav = active => navRow("Training", [["classes","Classes"],["grading","Grading"],["gradings","Grading days"],["events","Events"],["syllabus","Syllabus"],["homework","Homework"],["library","Library"]], active);
 // The members page data, newest version the database has.
 async function loadOverview() {
   let r;
@@ -1504,7 +1518,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 45</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 46</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -3252,19 +3266,24 @@ async function viewHome(mode = "home") {
     celebrateN ? ["star", "#/follow-ups", `${celebrateN} birthday${celebrateN > 1 ? "s" : ""} and milestone${celebrateN > 1 ? "s" : ""}`, "Send a quick congratulations"] : null
   ].filter(Boolean);
   const todoRow = ([ic, href, t, sub, cls]) => `<a class="trow${cls ? " " + cls : ""}" href="${href}"><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${t}</b>${sub ? `<small>${sub}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
-  const quick = [["userplus", "#/student/new", "Add student"], ["megaphone", "#/news", "Announce"], ["chat", "#/inbox", "Messages"], ["calendar", "#/classes", "Timetable"]];
+  const quick = [["userplus h-blue", "#/student/new", "Add student"], ["chat h-purple", "#/inbox", "Messages"], ["megaphone h-red", "#/news", "Announce"],
+    owner ? ["card h-green", "#/payments", "Payments"] : ["calendar h-teal", "#/classes", "Timetable"]];
+  // All of today's classes, so the hero shows the whole day.
+  const todays = classes.filter(c => c.weekday === dow && runsOn(c, today)).sort((a, b) => a.start_time.localeCompare(b.start_time));
+  const dayStrip = todays.length > 1 && inDays === 0 ? `<div class="hero-day">${todays.map(c => `<button type="button" class="hd-cls${endM(c) + 15 < nowM ? " done" : ""}${c.id === next.id ? " on" : ""}" data-hd="${c.id}"><b>${fmtTime(c.start_time)}</b>${esc(c.name)}</button>`).join("")}</div>` : "";
 
   const homeHtml = () => `${planBanner(usage)}
     <section class="hello"><p class="eyebrow">${esc(now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }))}</p><h1>${hello}</h1></section>
     <section class="card hero">
       ${next ? `<p class="eyebrow">${when}</p><h2>${esc(next.name)}</h2><p class="hero-when">${ico("clock")}${esc(classWhen(next))}</p>
-        <div class="actions"><button class="btn" id="go-checkin">${ico("check")}Check in</button><a class="btn ghost" href="#/kiosk">Self check-in</a></div>`
+        <div class="actions"><button class="btn" id="go-checkin">${ico("check")}Check in</button><a class="btn ghost" href="#/kiosk">Self check-in</a></div>${dayStrip}`
       : `<h2>Add your classes</h2><p class="muted">Add your weekly timetable to start checking people in.</p><div class="actions"><a class="btn" href="#/classes">Add classes</a></div>`}
     </section>
     ${owner && students.length < 5 ? `<a class="card trow promo" href="#/import"><span class="trow-ic">${ico("upload")}</span><span class="trow-t"><b>Bring your members across</b><small>Import from another app or a spreadsheet, or we'll do it free</small></span><span class="chev">${ico("chev")}</span></a>` : ""}
     <h3 class="sec-h">Today</h3>
     ${todo.length ? `<div class="card tlist">${todo.map(todoRow).join("")}</div>` : `<div class="card allgood"><span class="trow-ic ok">${ico("check")}</span><span><b>You're all caught up</b><small>Nothing needs you right now.</small></span></div>`}
-    <div class="quick">${quick.map(([ic, h, l]) => `<a class="qtile" href="${h}"><span>${ico(ic)}</span>${l}</a>`).join("")}</div>
+    <div class="quick">${quick.map(([ic, h, l]) => `<a class="qtile" href="${h}"><span class="${icHue(ic)[1].trim()}">${ico(icHue(ic)[0])}</span>${l}</a>`).join("")}</div>
+    <div id="home-week"></div>
     ${owner && thisM ? `<h3 class="sec-h">This month <a class="sec-link" href="#/reports">Full report</a></h3>
       <div class="kpis card"><div><b>${thisM.active}</b><span>active</span></div><div><b>+${thisM.new}</b><span>new</span></div><div><b>${thisM.lost ? "−" + thisM.lost : "0"}</b><span>left</span></div><div><b>${money(rep.owing)}</b><span>owing</span></div></div>` : ""}`;
 
@@ -3300,6 +3319,8 @@ async function viewHome(mode = "home") {
 
   const gc = document.getElementById("go-checkin");
   if (gc) gc.onclick = () => { ci.classId = next.id; ci.date = addDays(today, inDays); location.hash = "#/checkin"; };
+  v.querySelectorAll("[data-hd]").forEach(b => b.onclick = () => { ci.classId = b.dataset.hd; ci.date = today; location.hash = "#/checkin"; });
+  if (mode === "home") weekCard(document.getElementById("home-week")).catch(() => null);
   const more = document.getElementById("miss-show");
   if (more) more.onclick = () => { document.getElementById("miss-more").hidden = false; more.remove(); };
   const sOf = id => students.find(x => x.id === id);
@@ -3336,6 +3357,24 @@ async function viewHome(mode = "home") {
     const ad = t.closest("[data-ann-del]");
     if (ad) { if (!confirm("Delete this announcement? It disappears from the members page.")) return; await q(sb.from("announcements").delete().eq("id", ad.dataset.annDel)); toast("Announcement deleted"); route(); }
   }));
+}
+
+// Home › This week: check-ins for each day, against the same days last week.
+async function weekCard(el) {
+  if (!el) return;
+  const today = todayIso(), mon = mondayOf(today), lastMon = addDays(mon, -7), dayN = Math.round((new Date(today) - new Date(mon)) / 864e5);
+  const rows = await fetchAll(() => sb.from("attendance").select("class_date").gte("class_date", lastMon).lte("class_date", today).order("class_date"));
+  const per = new Map(); rows.forEach(r => per.set(r.class_date, (per.get(r.class_date) || 0) + 1));
+  const days = Array.from({ length: 7 }, (_, i) => { const d = addDays(mon, i); return { d, n: per.get(d) || 0, future: i > dayN, today: i === dayN }; });
+  const thisWk = days.reduce((a, x) => a + x.n, 0), lastWk = Array.from({ length: dayN + 1 }, (_, i) => per.get(addDays(lastMon, i)) || 0).reduce((a, b) => a + b, 0);
+  if (!thisWk && !lastWk) return;
+  const max = Math.max(1, ...days.map(x => x.n)), diff = thisWk - lastWk;
+  const L = ["M", "T", "W", "T", "F", "S", "S"];
+  el.innerHTML = `<h3 class="sec-h">This week <a class="sec-link" href="#/checkin">Check-in</a></h3>
+    <div class="card wk"><div class="wk-top"><div><b class="wk-n">${thisWk}</b><span class="muted"> check-in${thisWk === 1 ? "" : "s"}</span></div>
+      <span class="wk-diff ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${diff > 0 ? "▲ " + diff : diff < 0 ? "▼ " + -diff : "Same"} vs last week so far</span></div>
+      <div class="wk-bars" role="img" aria-label="Check-ins each day this week: ${days.filter(x => !x.future).map((x, i) => `${DAYS[(i + 1) % 7]} ${x.n}`).join(", ")}">${days.map((x, i) => `<div class="wk-col${x.today ? " today" : ""}${x.future ? " future" : ""}" title="${fmtDate(x.d)}: ${x.n} check-in${x.n === 1 ? "" : "s"}">
+        <span class="wk-v">${x.future || !x.n ? "" : x.n}</span><span class="wk-bar"><i style="height:${x.future ? 0 : Math.max(x.n ? 6 : 0, Math.round(x.n / max * 100))}%"></i></span><span class="wk-l">${L[i]}</span></div>`).join("")}</div></div>`;
 }
 
 function announcementSheet(classes) {
@@ -3929,8 +3968,8 @@ async function viewStudents(startFilter) {
       if (selecting) return `<label class="inv pick ${sel.has(s.id) ? "on" : ""}"><input type="checkbox" data-sel="${s.id}" ${sel.has(s.id) ? "checked" : ""}>
         <span><strong>${esc(fullName(s))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span></span></label>`;
       const nudge = filter === "lapsed" ? `<div class="actions">${nudgeButtons(s)}${s.last_contacted ? `<span class="note">Messaged ${daysAgo(s.last_contacted) === 0 ? "today" : daysAgo(s.last_contacted) + " days ago"}</span>` : ""}</div>` : "";
-      return `<div class="inv"><a href="#/student/${s.id}"><strong>${esc(fullName(s))}</strong>${tags}
-        <span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span><span class="sub">Last seen: ${seen}</span></a>${nudge}</div>`;
+      return `<div class="inv"><a class="srow" href="#/student/${s.id}">${initialsAv(s)}<span class="srow-t"><strong>${esc(fullName(s))}</strong>${tags}
+        <span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span><span class="sub">Last seen: ${seen}</span></span></a>${nudge}</div>`;
     }).join("") || `<p class="muted">Nobody here.</p>`;
   }
   document.getElementById("s-q").oninput = e => { term = e.target.value; draw(); };
@@ -6337,6 +6376,13 @@ function timetableImage(classes, ws, school) {
   return new Promise(r => cv.toBlob(r, "image/png"));
 }
 // A simple square card (title and a few lines) for posts without a picture.
+// A coloured circle with someone's initials (the colour stays the same for each person).
+const AV_HUES = ["h-blue", "h-purple", "h-teal", "h-green", "h-amber", "h-red", "h-pink"];
+function initialsAv(s) {
+  const n = `${s.first_name || ""} ${s.last_name || ""}`.trim(), ini = n.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
+  let h = 0; for (const ch of String(s.id || n)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `<span class="av ${AV_HUES[h % AV_HUES.length]}" aria-hidden="true">${esc(ini)}</span>`;
+}
 function textCardImage(title, lines = []) {
   const W = 1080, cv = document.createElement("canvas"); cv.width = W; cv.height = W;
   const g = cv.getContext("2d"), F = "'Helvetica Neue', Arial, sans-serif", school = ctx.school.name;
@@ -6365,8 +6411,9 @@ async function viewClasses() {
     const today = todayIso(), all = shown(), weekly = all.filter(c => classKind(c) === "weekly").sort((a, b) => a.weekday - b.weekday || a.start_time.localeCompare(b.start_time));
     const special = all.filter(c => classKind(c) !== "weekly").sort((a, b) => a.starts_on.localeCompare(b.starts_on) || a.start_time.localeCompare(b.start_time));
     const upcoming = special.filter(c => classCurrent(c, today)), finished = special.filter(c => !classCurrent(c, today));
-    const row = c => `<button type="button" class="row cls" data-cls="${c.id}"><span><strong>${esc(c.name)}</strong>${c.audience ? ` <span class="tag">${esc(c.audience)}</span>` : ""}
-      <span class="sub">${classKind(c) === "weekly" ? DAYS[c.weekday] : esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}${c.term_only ? " · 🏫 " + termTag(c) : ""}${c.counts_to_plan === false ? " · not counted in plans" : ""}</span></span><span class="muted">Edit</span></button>`;
+    const row = c => `<button type="button" class="row cls" data-cls="${c.id}"><span class="cls-time">${fmtTime(c.start_time).replace(/(am|pm)$/, "<small>$1</small>")}</span><span class="cls-t"><strong>${esc(c.name)}</strong>${c.audience ? ` <span class="tag">${esc(c.audience)}</span>` : ""}
+      <span class="sub">${classKind(c) === "weekly" ? (c.end_time ? `Until ${fmtTime(c.end_time)} · ${fmtHours(classLength(c))}` : `<span style="color:var(--warn)">Add a finish time</span>`)
+        : `${esc(classDates(c))} ${fmtTime(c.start_time)}${c.end_time ? " – " + fmtTime(c.end_time) + ` (${fmtHours(classLength(c))})` : ` · <span style="color:var(--warn)">add a finish time</span>`}`}${c.location_text ? " · 📍 " + esc(c.location_text) : c.location_id && kc14.locs.length > 1 ? " · 📍 " + esc(locName(c.location_id)) : ""}${c.capacity ? ` · up to ${c.capacity}` : ""}${c.booking ? " · 📌 booking" : ""}${c.instructor ? " · " + esc(c.instructor) : ""}${c.term_only ? " · 🏫 " + termTag(c) : ""}${c.counts_to_plan === false ? " · not counted in plans" : ""}</span></span><span class="muted">Edit</span></button>`;
     v.innerHTML = `${trainNav("classes")}${tipHtml("classes", "Tap a class to edit it. A class can run on several days: tick Mon, Wed and Fri in one go. To cancel a single date or set who's teaching, tap it on the timetable.")}
       <div class="hrow-wrap"><div class="seg" id="cls-mode" role="group" aria-label="View">${[["list", "List"], ["timetable", "Timetable"]].map(([k, l]) => `<button type="button" data-mode="${k}" class="${mode === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="actions" style="margin:0"><button type="button" class="btn small" id="cls-add">+ Add a class</button></div></div>
@@ -6374,7 +6421,8 @@ async function viewClasses() {
       ${mode === "timetable" ? `${weekNav(ttWeek)}${timetableHtml(all, ttWeek, { editable: true, ...wk, locs: kc14.locs })}
         <div class="actions" style="margin-top:12px"><button type="button" class="btn ghost small" id="tt-post">📣 Post this week's timetable</button><a class="btn ghost small" href="#/members/timetable">See what parents see</a></div>
         <p class="note">Tap a class to see bookings, cancel that date, or change who's teaching. Parents see this timetable on their members page.</p>`
-      : `<h2>Weekly classes</h2><div class="list">${weekly.map(row).join("") || `<p class="muted">No weekly classes yet.</p>`}</div>
+      : `<h2>Weekly classes</h2>${weekly.length ? [1, 2, 3, 4, 5, 6, 0].filter(d => weekly.some(c => c.weekday === d)).map(d => `<h3 class="sec-h day-h${d === new Date().getDay() ? " is-today" : ""}">${DAYS[d]}${d === new Date().getDay() ? ` <span class="pill">Today</span>` : ""}</h3>
+          <div class="list">${weekly.filter(c => c.weekday === d).map(row).join("")}</div>`).join("") : `<p class="muted">No weekly classes yet.</p>`}
         <h2>One-off and short-run classes</h2>${desc("Holiday classes, a 4-week beginners course, or every Monday between two dates. They show on the timetable only on their dates. For seminars and competitions, use Events.")}
         <div class="list">${upcoming.map(row).join("") || `<p class="muted">None coming up. Add one with + Add a class › How often.</p>`}</div>
         ${finished.length ? `<details class="card"><summary>Finished (${finished.length})</summary><div class="list" style="margin-top:10px">${finished.map(row).join("")}</div></details>` : ""}
@@ -7104,15 +7152,15 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 45</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 46</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
     if (i >= 0) groups[i] = groups[i].replace(/<\/div><\/details>$/, `<form id="f-push" class="sform">${pushBoxHtml(myN, STAFF_PUSH)}<div class="sform-foot"><button class="btn small" type="submit">Save</button></div></form></div></details>`); }
   // Settings is a short menu. Each section opens on its own page with only its own controls.
   const SET_ICO = SET_ICONS;
-  const SET_CATS = [["Your club", ["school", "grading", "certs", "locations", "org", "social"]], ["Money", ["fees", "plans", "payonline", "subscription"]],
-    ["Members and sign-ups", ["members", "online", "trials", "checkin"]], ["Staff", ["staff", "instructors"]], ["You and the app", ["look", "notify", "account", "data", "support"]]];
+  const SET_CATS = [["Your club", ["grading", "school", "certs", "social", "locations", "org"]], ["Members and sign-ups", ["online", "checkin", "members", "trials"]],
+    ["Money", ["plans", "fees", "payonline", "subscription"]], ["Staff", ["staff", "instructors"]], ["You and the app", ["data", "account", "notify", "look", "support"]]];
   const solo = want && groups.some(g => g.includes(`id="set-${want}"`)) ? want : null;
   v.innerHTML = solo ? `<div class="page-h"><a class="back" href="#/settings">${ico("back")}Settings</a><h1 id="set-title"></h1><p class="muted page-sub" id="set-line"></p></div>
       <div class="sgroups solo">${groups.join("")}</div>`
