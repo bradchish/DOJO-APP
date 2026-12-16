@@ -528,8 +528,8 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-tip-
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["delete","🗑 Delete"],["clear","Clear"]];
-const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan", "delete"].includes(k));
+const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["merge","Merge two"],["delete","🗑 Delete"],["clear","Clear"]];
+const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan", "delete", "merge"].includes(k));
 
 async function bulkStudents(action, list) {
   const n = list.length, ids = list.map(s => s.id), who = `${n} student${n > 1 ? "s" : ""}`;
@@ -578,6 +578,20 @@ async function bulkStudents(action, list) {
       <label>Message<textarea name="body" rows="6">Hi all,\n\n\n\nThanks,\n${esc(ctx.school.name)}</textarea></label>`, async f => {
       location.href = `mailto:?bcc=${emails.map(encodeURIComponent).join(",")}&subject=${encodeURIComponent(f.subject.value)}&body=${encodeURIComponent(f.body.value.replace(/\n/g, "\r\n"))}`;
     }, "Open in mail app");
+  }
+  if (action === "merge") {
+    if (n !== 2) return toast("Tick exactly two students to merge (two copies of the same person)", true);
+    const st = await loadStats(ids);
+    const line = x => `${fullName(x)}${x.dob ? `, born ${fmtDate(x.dob)}` : ""} · ${st.get(x.id)?.total_classes || 0} classes · ${x.active ? "active" : "archived"}${x.email || x.families ? " · has contact details" : ""}`;
+    const keep0 = (st.get(list[1].id)?.total_classes || 0) > (st.get(list[0].id)?.total_classes || 0) && list[1].active ? 1 : list[0].active ? 0 : list[1].active ? 1 : 0;
+    sheet("Merge into one student", `<p style="margin-top:0">For two copies of the same person. Classes, gradings, invoices, forms, parent logins and everything else move onto the one you keep. Then the other copy is deleted.</p>
+      <p class="flabel">Keep</p><div class="checks">${list.map((x, i) => `<label><input type="radio" name="keep" value="${x.id}" ${i === keep0 ? "checked" : ""}><span>${esc(line(x))}</span></label>`).join("")}</div>
+      <p class="note">Blank details on the one you keep (birthday, email, phone, emergency contact) are filled from the other.</p>`, async f => {
+      const keep = f.querySelector("[name=keep]:checked").value, drop = ids.find(x => x !== keep);
+      await q(sb.rpc("merge_students", { p_keep: keep, p_drop: drop }));
+      toast("Merged"); route();
+    }, "Merge");
+    return;
   }
   if (action === "delete") {
     if (!isOwner()) return toast("Only the owner can delete students", true);
@@ -664,6 +678,27 @@ async function invoiceGradingFees(items, fee, date) {
   await q(sb.from("invoices").insert(items.map(({ s, belt }) => ({
     student_id: s.family_id ? null : s.id, family_id: s.family_id || null,
     description: `Grading fee – ${s.first_name}, ${belt} (${fmtDate(date)})`, amount: fee, due_on: addDays(todayIso(), 14) }))));
+}
+
+// Before the first student: pick a belt system, or say the club doesn't use belts.
+function beltsFirst(v, then) {
+  v.innerHTML = `<a class="link" href="#/students" style="margin-top:0">‹ People</a><h2>First, your belts</h2>
+    <p class="stat">Every student needs a belt or grade so ${esc(APP)} can track gradings and who's ready. Pick your martial art and style. You can change any grade later in Settings › Grading.</p>
+    <div class="card">${styleFieldsHtml("bf-art", "bf-sys", "bf-prev")}
+      <div class="actions"><button type="button" class="btn" id="bf-use">Use these belts</button><a class="btn ghost" href="#/settings/grading">Build my own</a></div></div>
+    <p class="note">No belts or grades in your club (e.g. fitness or boxing classes)? <button type="button" class="linkbtn" id="bf-none">We don't use belts</button></p>`;
+  bindStyleFields(document.getElementById("bf-art-sel"), document.getElementById("bf-sys-sel"), document.getElementById("bf-prev"));
+  document.getElementById("bf-use").onclick = guard(async () => {
+    const a = document.getElementById("bf-art-sel").value, y = document.getElementById("bf-sys-sel").value;
+    if (!a || !y) return toast("Choose your martial art and style first", true);
+    const res = await saveStyleRanks(ctx.school.id, ctx.school.ranks, a, y);
+    ctx.school.ranks = res.ranks; ctx.school.belts = res.belts; try { localStorage.removeItem("kc-set-index"); } catch { /* ignore */ }
+    toast("Belts set up"); then();
+  });
+  document.getElementById("bf-none").onclick = guard(async () => {
+    const ranks = { ...(ctx.school.ranks || {}), none: true };
+    await q(sb.from("schools").update({ ranks }).eq("id", ctx.school.id)); ctx.school.ranks = ranks; then();
+  });
 }
 
 /* ---------- People › Belt check: everyone grouped by belt; fix belts in a few taps without recording a grading ---------- */
@@ -1382,7 +1417,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 44</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 45</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1469,7 +1504,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 44</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 45</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -2475,7 +2510,7 @@ async function pProgress(main, data, { refresh, kids }) {
       || (awardsEarned(st.total_classes || 0, b.streak).length ? "" : `<p class="muted">The first badge comes at 10 classes!</p>`)}
       ${b.next ? `<span class="badge locked"><b aria-hidden="true">🔒</b>${esc(b.next.label)}<small>${b.next.togo} to go</small></span>` : ""}</div></section>
     <section class="card"><h2>Training</h2>
-      <div class="kpis"><div><b>${st.total_classes || 0}</b><span>classes</span></div><div><b>${fmtHours(st.minutes_trained || 0)}</b><span>on the mat</span></div><div><b>${b.streak}</b><span>week streak</span></div></div>
+      <div class="kpis"><div><b>${st.total_classes || 0}</b><span>classes</span></div>${st.minutes_trained ? `<div><b>${fmtHours(st.minutes_trained)}</b><span>on the mat</span></div>` : ""}<div><b>${b.streak}</b><span>week streak</span></div></div>
       <p class="flabel">Classes each week</p>${weeklyBars(att)}
       ${att.length ? `<p class="flabel">Recent classes</p>${att.slice(0, 5).map(a => `<div class="hist"><span>${esc(a.class)}</span><span class="muted">${fmtDate(a.class_date)}</span></div>`).join("")}
         ${att.length > 5 ? `<details><summary class="note">Show more</summary>${att.slice(5, 60).map(a => `<div class="hist"><span>${esc(a.class)}</span><span class="muted">${fmtDate(a.class_date)}</span></div>`).join("")}</details>` : ""}` : ""}</section>
@@ -2724,6 +2759,33 @@ async function bindParentAccess({ familyId = null, studentId = null, defaultEmai
 
 /* ---------- membership forms ---------- */
 // Field types a dojo can put on a form.
+// Where a form answer can be saved on the student's record (filled in by the database when a parent submits).
+const FIELD_MAPS = [["", "Nowhere (keep it on the form)"], ["first_name", "First name"], ["last_name", "Surname"], ["dob", "Date of birth"], ["email", "Email"], ["phone", "Phone"],
+  ["address", "Home address"], ["emergency_name", "Emergency contact name"], ["emergency_phone", "Emergency contact phone"], ["medical", "Medical conditions or injuries"]];
+const MAP_OK = { first_name: ["text"], last_name: ["text"], dob: ["date"], email: ["email", "text"], phone: ["phone", "text"], address: ["text", "textarea"],
+  emergency_name: ["text"], emergency_phone: ["phone", "text"], medical: ["textarea", "text"] };
+// A short details form for families: everything goes straight into each student's record.
+function detailsTemplate() {
+  const f = (type, label, extra = {}) => ({ id: fid(), type, label, required: false, ...extra });
+  return {
+    title: "Student details",
+    intro: "Please check and complete these details. They go straight into our records, so we can contact you and look after your child at training.",
+    fields: [
+      f("heading", "Student"),
+      f("text", "First name", { required: true, maps: "first_name" }), f("text", "Surname", { required: true, maps: "last_name" }),
+      f("date", "Date of birth", { required: true, maps: "dob" }),
+      f("phone", "Mobile (the student's own, or a parent's)", { maps: "phone" }), f("email", "Email", { maps: "email" }),
+      f("text", "Home address (street, suburb and postcode)", { maps: "address" }),
+      f("heading", "Emergency contact"),
+      f("text", "Emergency contact name", { required: true, maps: "emergency_name" }), f("phone", "Emergency contact phone", { required: true, maps: "emergency_phone" }),
+      f("heading", "Health"),
+      f("textarea", "Medical conditions, allergies or injuries we should know about (write \"None\" if there aren't any)", { required: true, maps: "medical" }),
+      f("heading", "Photos"),
+      f("yesno", "I give permission for photos and videos of the student to be used on the club's social media, website and promotional material.", { required: true }),
+      f("checkbox", "These details are correct", { required: true })
+    ]
+  };
+}
 const FIELD_TYPES = [
   ["heading", "Section heading"], ["paragraph", "Text to read (e.g. terms)"], ["text", "Short answer"], ["textarea", "Long answer"],
   ["date", "Date"], ["email", "Email"], ["phone", "Phone"], ["yesno", "Yes / No question"], ["yesno_group", "List of Yes / No questions"],
@@ -2754,11 +2816,11 @@ function membershipTemplate() {
     intro: "Please fill in this form for each person training. If they are under 18, a parent or guardian should fill it in and sign.",
     fields: [
       f("heading", "Member details"),
-      f("text", "First name", { required: true }), f("text", "Surname", { required: true }),
-      f("date", "Date of birth", { required: true }), f("text", "Street address"), f("text", "Suburb"), f("text", "Postcode"),
-      f("phone", "Mobile"), f("phone", "Home or work phone"), f("email", "Email"), f("text", "Occupation"),
+      f("text", "First name", { required: true, maps: "first_name" }), f("text", "Surname", { required: true, maps: "last_name" }),
+      f("date", "Date of birth", { required: true, maps: "dob" }), f("text", "Street address"), f("text", "Suburb"), f("text", "Postcode"),
+      f("phone", "Mobile", { maps: "phone" }), f("phone", "Home or work phone"), f("email", "Email", { maps: "email" }), f("text", "Occupation"),
       f("heading", "Emergency contact"),
-      f("text", "Emergency contact name", { required: true }), f("phone", "Emergency contact phone", { required: true }),
+      f("text", "Emergency contact name", { required: true, maps: "emergency_name" }), f("phone", "Emergency contact phone", { required: true, maps: "emergency_phone" }),
       f("heading", "Medical questions"),
       f("yesno_group", "Do you have, or have you ever had:", { options: ["Diabetes", "Asthma", "Stroke", "Heart trouble", "Major injury", "Arthritis", "Osteoporosis", "Thyroid condition", "Liver or kidney disease", "Currently pregnant"] }),
       f("textarea", "Any other diseases or conditions"),
@@ -2863,7 +2925,7 @@ async function viewFillForm(token, previewId) {
     if (data.completed_at && !data.can_update) { box.innerHTML = `<h1>Already done, thank you!</h1><p class="muted">${esc(data.title)} for ${esc(data.student.first_name)} was filled in on ${fmtDate(data.completed_at)}.</p>
       <p class="muted">To view or update it, sign in to the members page (tap <b>Parents</b>) with the email address the ${clubWord()} has for you, then open <b>Me › Forms</b>.</p><a class="btn" href="#/p/me">Sign in</a>`; return; }
   }
-  const updating = !!(data.completed_at && data.can_update), prev = data.answers || {};
+  const updating = !!(data.completed_at && data.can_update), prev = data.answers || data.form?.prefill || {};
   const fields = data.form.fields || [];
   box.innerHTML = `${previewId ? `<p class="note">Preview: this is what parents see. <a href="#/form-edit/${previewId}">Back to editing</a></p>` : ""}
     <p class="muted" style="margin:0">${esc(data.school)}</p><h1>${esc(data.title)}</h1>
@@ -2907,7 +2969,13 @@ async function viewForms() {
     fetchAll(() => sb.from("form_requests").select("id,form_id,student_id,title,sent_at,completed_at,created_at, students(first_name,last_name)").order("created_at", { ascending: false }).order("id"))
   ]);
   const waiting = reqs.filter(r => !r.completed_at);
+  const missing = await fetchAll(() => sb.from("students").select("id").eq("active", true).or("dob.is.null,emergency_phone.is.null").order("id"));
   v.innerHTML = `${subnav("forms")}
+    <div class="card onboard"><h3 style="margin-top:0">📋 Let families fill in their own details</h3>
+      <p class="note" style="margin-top:0">Send the <b>Student details</b> form. Parents fill in birthdays, contact details, address, emergency contact and medical notes on their phone, and the answers go straight into each student's record.</p>
+      ${missing.length ? `<p class="stat" style="margin:6px 0"><b>${missing.length}</b> active student${missing.length === 1 ? " is" : "s are"} missing a birthday or emergency contact.</p>` : ""}
+      <div class="actions"><button type="button" class="btn" id="ob-send" ${missing.length ? "" : "data-all=1"}>${missing.length ? `Send it to those ${missing.length}` : "Send it to every active student"}</button>
+        ${missing.length ? `<button type="button" class="btn ghost" id="ob-all" data-all="1">Send to everyone</button>` : ""}</div></div>
     <p class="stat">Build forms and send them to parents to fill in (and sign) on their phone: membership applications, <b>feedback surveys</b>, <b>"Are you coming to training?"</b> replies for gradings, camps or holiday classes, permission slips and more.</p>
     <div class="actions" style="margin-bottom:14px"><button class="btn" id="new-tpl">+ New form</button></div>
     <div class="list">${forms.map(fm => {
@@ -2927,11 +2995,21 @@ async function viewForms() {
     <h3>Recently completed</h3>
     <div class="card">${reqs.filter(r => r.completed_at).slice(0, 30).map(r => `<div class="hist"><a href="#/response/${r.id}">${esc(r.students ? fullName(r.students) : "Student")} · ${esc(r.title)}</a><span class="muted">${fmtDate(r.completed_at)}</span></div>`).join("") || `<p class="muted">None yet.</p>`}</div>`;
   const create = guard(async tpl => {
-    const rec = tpl === "membership" ? membershipTemplate() : tpl === "feedback" ? feedbackTemplate() : tpl === "rsvp" ? rsvpTemplate()
+    const rec = tpl === "details" ? detailsTemplate() : tpl === "membership" ? membershipTemplate() : tpl === "feedback" ? feedbackTemplate() : tpl === "rsvp" ? rsvpTemplate()
       : { title: "New form", intro: "", fields: [{ id: fid(), type: "text", label: "Question", required: false }] };
     const row = await q(sb.from("forms").insert(rec).select("id").single());
     location.hash = "#/form-edit/" + row.id;
   });
+  const sendDetails = guard(async all => {
+    let fm = (await q(sb.from("forms").select("id,title,intro,fields").eq("active", true).eq("title", "Student details").order("created_at").limit(1)))[0];
+    if (!fm) fm = await q(sb.from("forms").insert(detailsTemplate()).select("id,title,intro,fields").single());
+    const ids = all ? (await fetchAll(() => sb.from("students").select("id").eq("active", true).order("id"))).map(x => x.id) : missing.map(x => x.id);
+    if (!ids.length) return toast("No active students yet", true);
+    if (!confirm(`Create ${ids.length} link${ids.length === 1 ? "" : "s"} for the Student details form? Next you'll email or text them to each family.`)) return;
+    sendLinksSheet(await createFormRequests(fm, ids));
+  });
+  document.getElementById("ob-send").onclick = e => sendDetails(!!e.currentTarget.dataset.all);
+  const obAll = document.getElementById("ob-all"); if (obAll) obAll.onclick = () => sendDetails(true);
   document.getElementById("own-up").onclick = () => sheet("Upload a form file", `<label>Your form (PDF, Word or a photo)<input type="file" name="file" required accept="application/pdf,.pdf,.doc,.docx,image/*"></label>
       <label>Name (leave blank to use the file name)<input name="title" maxlength="150" placeholder="e.g. Medical information form"></label>
       <label class="inline-check"><input type="checkbox" name="parents" checked>Parents can download it from the Library</label>
@@ -2948,7 +3026,8 @@ async function viewForms() {
       const r = await filesFn({ action: "delete", file_id: d.dataset.owndel }); if (r.error) return toast(r.error, true); toast("Deleted"); route(); }
   }));
   document.getElementById("new-tpl").onclick = () => sheet("New form", `<div class="checks">
-      <label><input type="radio" name="tpl" value="membership" checked><span><b>Membership application</b><span class="sub muted">Details, medical questions, emergency contact, photo consent and signature</span></span></label>
+      <label><input type="radio" name="tpl" value="details" checked><span><b>Student details</b><span class="sub muted">Birthday, contact, address, emergency contact and medical. Answers fill in the student's record</span></span></label>
+      <label><input type="radio" name="tpl" value="membership"><span><b>Membership application</b><span class="sub muted">Details, medical questions, emergency contact, photo consent and signature</span></span></label>
       <label><input type="radio" name="tpl" value="feedback"><span><b>Feedback survey</b><span class="sub muted">How training's going, what to improve, would they recommend you</span></span></label>
       <label><input type="radio" name="tpl" value="rsvp"><span><b>Coming to training?</b><span class="sub muted">Yes / no replies for a grading, camp or holiday class</span></span></label>
       <label><input type="radio" name="tpl" value="blank"><span><b>Blank form</b><span class="sub muted">Start from scratch</span></span></label></div>
@@ -2977,6 +3056,7 @@ async function viewFormEdit(id) {
         : `<label>${fl.type === "heading" ? "Heading" : "Question"}<input data-k="label" value="${esc(fl.label)}" maxlength="300"></label>`}
       ${hasOpts(fl.type) ? `<label>${fl.type === "choice" ? "Options" : "Questions"} (one per line)<textarea data-k="options" rows="4">${esc((fl.options || []).join("\n"))}</textarea></label>` : ""}
       ${["heading", "paragraph"].includes(fl.type) ? "" : `<label class="inline-check"><input type="checkbox" data-k="required" ${fl.required ? "checked" : ""}>Must be answered</label>`}
+      ${["text", "textarea", "date", "email", "phone"].includes(fl.type) ? `<label class="fe-maps">Also save the answer to the student's record<select data-k="maps">${FIELD_MAPS.filter(([k]) => !k || MAP_OK[k].includes(fl.type)).map(([k, l]) => opt(k, l, fl.maps || "")).join("")}</select></label>` : ""}
     </div>`).join("") || `<p class="muted">No questions yet.</p>`;
   }
   list.oninput = list.onchange = e => {
@@ -2985,6 +3065,7 @@ async function viewFormEdit(id) {
     dirty = true;
     if (k === "required") fl.required = e.target.checked;
     else if (k === "options") fl.options = e.target.value.split("\n").map(x => x.trim()).filter(Boolean);
+    else if (k === "maps") { if (e.target.value) fl.maps = e.target.value; else delete fl.maps; }
     else fl[k] = e.target.value;
     if (k === "type" && e.type === "change") { if (hasOpts(fl.type) && !fl.options) fl.options = ["Option 1", "Option 2"]; draw(); }
   };
@@ -3025,10 +3106,20 @@ async function sendFormSheet(ids) {
   sheet(`Send a form to ${ids.length} student${ids.length > 1 ? "s" : ""}`, `<label>Form<select name="form_id">${forms.map(f => opt(f.id, f.title)).join("")}</select></label>
     <p class="note">Each student gets their own link. Next you'll email or text the links. Brothers and sisters are grouped into one message to their parent.</p>`, async f => {
     const fm = forms.find(x => x.id === f.form_id.value);
-    const rows = await q(sb.from("form_requests").insert(ids.map(sid => ({ form_id: fm.id, student_id: sid, title: fm.title, form_snapshot: { intro: fm.intro, fields: fm.fields } })))
-      .select("id,token,title,student_id, students(id,first_name,last_name,email,phone, families(name,payer_name,payer_email,payer_phone))"));
+    const rows = await createFormRequests(fm, ids);
     setTimeout(() => sendLinksSheet(rows), 50);
   }, "Create links");
+}
+// One link per student. Questions that save to the record start with what's already on file (not birthday or medical details).
+async function createFormRequests(fm, ids) {
+  const PREFILL = ["first_name", "last_name", "email", "phone", "address", "emergency_name", "emergency_phone"];
+  const mapped = (fm.fields || []).filter(x => PREFILL.includes(x.maps));
+  const recs = mapped.length ? await q(sb.from("students").select("id," + PREFILL.join(",")).in("id", ids)) : [];
+  const by = new Map(recs.map(r => [r.id, r]));
+  return q(sb.from("form_requests").insert(ids.map(sid => { const st = by.get(sid) || {};
+      const prefill = Object.fromEntries(mapped.filter(x => st[x.maps]).map(x => [x.id, st[x.maps]]));
+      return { form_id: fm.id, student_id: sid, title: fm.title, form_snapshot: { intro: fm.intro, fields: fm.fields, ...(mapped.length ? { prefill } : {}) } }; }))
+      .select("id,token,title,student_id, students(id,first_name,last_name,email,phone, families(name,payer_name,payer_email,payer_phone))"));
 }
 function sendLinksSheet(rows) {
   const groups = new Map();
@@ -3965,6 +4056,7 @@ async function planChangeSheet(s, plans) {
 /* ---------- one student ---------- */
 async function viewStudent(id, leadId) {
   const v = loading(), isNew = !id || id === "new";
+  if (isNew && !allBelts().length && !ctx.school.ranks?.none) return beltsFirst(v, () => viewStudent(id, leadId));
   let belts = beltsFor({}), prof = null, allowNow = null;
   let s = { first_name:"", last_name:"", email:"", phone:"", dob:"", emergency_name:"", emergency_phone:"", belt: belts[0] || "", stripes:0, notes:"", active:true, joined: todayIso(), plan_id: null, family_id: null };
   let att = [], grades = [], classMap = new Map(), invs = [], waivers = [], lead = null, st = null, freqs = [], sylItems = [], mySkills = new Set(), docs = [], consent = null;
@@ -4023,7 +4115,7 @@ async function viewStudent(id, leadId) {
 
   v.innerHTML = `<a class="link" href="#/students" style="margin-top:0">‹ All students</a>
     <h2 style="margin-bottom:2px" class="stu-h">${isNew ? "New student" : `${avatar(s, prof, 40)}<span>${esc(fullName(s))}</span>`}</h2>
-    ${isNew ? "" : `<p class="stat">${age != null ? `Age ${age}${isBirthday(s.dob, todayIso()) ? " 🎂 birthday today!" : ""} · ` : ""}Training since ${fmtDate(s.joined)} · ${totalClasses} classes</p>
+    ${isNew ? "" : `<p class="stat">${age != null ? `Age ${age}${isBirthday(s.dob, todayIso()) ? " 🎂 birthday today!" : ""} · ` : ""}Training since ${fmtDate(s.joined)} · ${totalClasses} classes <button type="button" class="linkbtn" id="cls-adj">Change</button></p>
     ${c.email || c.phone ? `<div class="actions" style="margin:-4px 0 14px">${c.phone ? `<a class="btn ghost small" href="tel:${esc(c.phone.replace(/[^\d+]/g, ""))}">Call${c.viaParent ? " parent" : ""}</a><a class="btn ghost small" href="${esc(smsHref(c.phone, ""))}">Text${c.viaParent ? " parent" : ""}</a>` : ""}${c.email ? `<a class="btn ghost small" href="mailto:${esc(c.email)}">Email${c.viaParent ? " parent" : ""}</a>` : ""}</div>` : ""}`}
     ${lead ? `<p class="note" style="margin-bottom:12px">From the enquiry by ${esc(lead.name)}. Saving marks it as joined.</p>` : ""}
     ${s.needs_review ? `<div class="card notice"><p><strong>Signed up online ${fmtDate(s.created_at)}.</strong> Check their details, belt and plan below, then mark as checked.</p>
@@ -4043,6 +4135,8 @@ async function viewStudent(id, leadId) {
       <p class="flabel sf-h">Emergency contact</p>
       <div class="grid2"><label>Name<input name="emergency_name" value="${esc(s.emergency_name)}" aria-label="Emergency contact name"></label>
       <label>Phone<input type="tel" name="emergency_phone" value="${esc(s.emergency_phone)}" aria-label="Emergency phone"></label></div>
+      <label>Home address<input name="address" maxlength="300" value="${esc(s.address)}" autocomplete="street-address"></label>
+      <label>Medical conditions or injuries<textarea name="medical" rows="2" maxlength="2000" placeholder="e.g. Asthma, uses a puffer">${esc(s.medical)}</textarea></label>
       ${isNew ? "" : `<div class="actions sec-save"><button class="btn small" type="submit">Save</button></div>`}
       <p class="flabel sf-h">Membership</p>
       <div class="grid2"><label>Plan<select name="plan_id">${opt("", plans.length ? "No plan (usual fee)" : "No plans yet", s.plan_id)}${plans.map(p => opt(p.id, planLabel(p), s.plan_id)).join("")}</select></label>
@@ -4113,6 +4207,7 @@ async function viewStudent(id, leadId) {
       email: nullIfEmpty(f.email.value), phone: nullIfEmpty(f.phone.value), dob: nullIfEmpty(f.dob.value),
       joined: f.joined.value, emergency_name: nullIfEmpty(f.emergency_name.value),
       emergency_phone: nullIfEmpty(f.emergency_phone.value), notes: nullIfEmpty(f.notes.value),
+      address: nullIfEmpty(f.address.value), medical: nullIfEmpty(f.medical.value),
       plan_id: nullIfEmpty(f.plan_id.value), family_id: nullIfEmpty(f.family_id.value)
     };
     if (f.rank_system) rec.rank_system = nullIfEmpty(f.rank_system.value);
@@ -4196,6 +4291,17 @@ async function viewStudent(id, leadId) {
     if (fee) await invoiceGradingFees([{ s, belt }], fee, f.graded_on.value);
     toast(fee ? "Grading recorded and fee invoiced" : "Grading recorded"); route();
   });
+  const adj = document.getElementById("cls-adj");
+  if (adj) adj.onclick = () => {
+    const extra = s.classes_adjust || 0, recorded = totalClasses - extra;
+    sheet(`${s.first_name}'s total classes`, `<p style="margin-top:0">${recorded} class${recorded === 1 ? " is" : "es are"} recorded in ${esc(APP)}${extra ? `, plus ${extra > 0 ? extra : `minus ${-extra}`} added by hand` : ""}.</p>
+      <label>Total classes<input type="number" name="total" min="0" max="20000" required value="${totalClasses}" inputmode="numeric"></label>
+      <p class="note">Use this for classes from before you used ${esc(APP)}, or a paper roll. It changes their total and milestones. Classes since their last grading still come from the roll.</p>`, async f => {
+      const want = Math.max(0, Math.round(Number(f.total.value) || 0));
+      await q(sb.from("students").update({ classes_adjust: want - recorded }).eq("id", id));
+      toast(`${s.first_name}'s total is now ${want} classes`); route();
+    }, "Save");
+  };
   document.getElementById("arch").onclick = guard(async () => {
     await q(sb.from("students").update({ active: !s.active }).eq("id", id));
     toast(s.active ? "Archived" : "Restored"); route();
@@ -4927,8 +5033,7 @@ function cleanRank(b) {
       }
       seen.add(k);
       const planName = val(r, "plan"), pl = planName && plans.find(p => p.name.toLowerCase() === planName.toLowerCase());
-      const notes = [val(r, "medical") && `Medical/injuries: ${val(r, "medical")}`, val(r, "address") && `Address: ${val(r, "address")}`,
-        planName && !pl && `Plan in ${app}: ${planName}`, val(r, "notes"), `Imported from ${app} on ${fmtDate(today)}.`].filter(Boolean).join("\n");
+      const notes = [planName && !pl && `Plan in ${app}: ${planName}`, val(r, "notes"), `Imported from ${app} on ${fmtDate(today)}.`].filter(Boolean).join("\n");
       // Family: a family column, else the parent's email, else the parent's name and phone.
       const pname = val(r, "parent_name"), pphone = val(r, "parent_phone"), fam = val(r, "family");
       const fkey = fam ? "f|" + fam.toLowerCase() : pemail ? "e|" + pemail : pname && pphone ? "p|" + (pname + pphone).toLowerCase() : null;
@@ -4936,7 +5041,7 @@ function cleanRank(b) {
         payer_name: pname || null, payer_email: pemail || null, payer_phone: pphone || null });
       if (fkey) { const F = out.families.get(fkey); F.payer_email = F.payer_email || pemail || null; F.payer_phone = F.payer_phone || pphone || null; F.payer_name = F.payer_name || pname || null; }
       out.students.push({ fkey, row: { first_name: first, last_name: last, email: email || null, phone: val(r, "phone") || null, dob, joined: joined || today,
-        belt, stripes, emergency_name: nullIfEmpty(val(r, "emergency_name")), emergency_phone: nullIfEmpty(val(r, "emergency_phone")),
+        belt, stripes, address: nullIfEmpty(val(r, "address").slice(0, 300)), medical: nullIfEmpty(val(r, "medical").slice(0, 2000)), emergency_name: nullIfEmpty(val(r, "emergency_name")), emergency_phone: nullIfEmpty(val(r, "emergency_phone")),
         plan_id: pl?.id || null, notes, active: status !== "inactive", archived_on: status === "inactive" ? today : null } });
     });
     return out;
@@ -6999,7 +7104,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 44</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 45</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
