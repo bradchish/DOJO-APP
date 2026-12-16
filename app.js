@@ -1322,7 +1322,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders", "#/settings", "Settings", "Your club, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 39</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 40</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
   const run = () => {
@@ -1409,7 +1409,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 39</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 40</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -2057,8 +2057,8 @@ const ITF = [T("10th Gup", "white"), T("9th Gup", "white", 1), T("8th Gup", "yel
   T("4th Gup", "blue"), T("3rd Gup", "blue", 1), T("2nd Gup", "red"), T("1st Gup", "red", 1)];
 const ART_SYSTEMS = {
   karate: { label: "Karate", build: "karate", systems: {
-    kyokushin: { label: "Kyokushin", ranks: [T("Mukyu (beginner)", "white"), T("10th Kyu", "orange"), T("9th Kyu", "orange", 1), T("8th Kyu", "blue"), T("7th Kyu", "blue", 1),
-      T("6th Kyu", "yellow"), T("5th Kyu", "yellow", 1), T("4th Kyu", "green"), T("3rd Kyu", "green", 1), T("2nd Kyu", "brown"), T("1st Kyu", "brown", 1), ...DANS(3)] },
+    kyokushin: { label: "Kyokushin", ranks: [T("Mukyu (beginner)", "white"), T("10th Kyu", "orange"), T("9th Kyu", "orange", 1, { sc: "black" }), T("8th Kyu", "blue"), T("7th Kyu", "blue", 1, { sc: "black" }),
+      T("6th Kyu", "yellow"), T("5th Kyu", "yellow", 1, { sc: "black" }), T("4th Kyu", "green"), T("3rd Kyu", "green", 1, { sc: "black" }), T("2nd Kyu", "brown"), T("1st Kyu", "brown", 1, { sc: "black" }), ...DANS(3)] },
     shotokan_kugb: { label: "Shotokan (KUGB order)", ranks: [T("Beginner", "white"), T("9th Kyu", "orange"), T("8th Kyu", "red"), T("7th Kyu", "yellow"), T("6th Kyu", "green"),
       T("5th Kyu", "purple"), T("4th Kyu", "purple", 1, { sc: "white" }), T("3rd Kyu", "brown"), T("2nd Kyu", "brown", 1, { sc: "white" }), T("1st Kyu", "brown", 2, { sc: "white" }), ...DANS(3)] },
     shotokan_jka: { label: "Shotokan (JKA / ISKF order)", ranks: [T("9th Kyu", "white"), T("8th Kyu", "yellow"), T("7th Kyu", "orange"), T("6th Kyu", "green"), T("5th Kyu", "purple"),
@@ -6641,7 +6641,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 39</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 40</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
