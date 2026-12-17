@@ -252,10 +252,10 @@ function payerOf(i) {
 function payLines(school, inv) {
   const m = school.payment_methods || {}, out = [];
   let link = null;
-  if (m.bank?.on) out.push(`Bank transfer: ${[m.bank.name, m.bank.bsb && "BSB " + m.bank.bsb, m.bank.account && "Account " + m.bank.account].filter(Boolean).join(", ")}`);
   if (m.payid?.on) out.push(`PayID: ${m.payid.id || ""}${m.payid.name ? " (" + m.payid.name + ")" : ""}`);
-  if (m.card?.on) out.push("Card or EFTPOS at the ${clubWord()}");
-  if (m.cash?.on) out.push("Cash at the ${clubWord()}");
+  if (m.bank?.on) out.push(`Bank transfer: ${[m.bank.name, m.bank.bsb && "BSB " + m.bank.bsb, m.bank.account && "Account " + m.bank.account].filter(Boolean).join(", ")}`);
+  if (m.card?.on) out.push(`Card or EFTPOS at the ${clubWord()}`);
+  if (m.cash?.on) out.push(`Cash at the ${clubWord()}`);
   if (m.link?.on && /^https:\/\//.test(m.link.url || "")) {
     link = String(m.link.url).replace(/\{amount\}/g, inv ? Number(inv.amount).toFixed(2) : "").replace(/\{invoice\}/g, inv ? invNo(inv) : "");
     out.push(`${m.link.label || "Pay online"}: ${link}`);
@@ -264,12 +264,32 @@ function payLines(school, inv) {
   if (!out.length && school.payment_details) out.push(String(school.payment_details));
   return { lines: out, link, label: m.link?.label || "Pay online" };
 }
+// Bank transfer and PayID: the free way to pay. Shown with copy buttons and the invoice's reference.
+const hasBankPay = school => { const m = school?.payment_methods || {}; return !!((m.payid?.on && m.payid.id) || (m.bank?.on && (m.bank.bsb || m.bank.account))); };
+function payBoxHtml(school, inv) {
+  const m = school?.payment_methods || {};
+  const row = (label, val) => `<div class="pb-row"><span>${label}</span><b>${esc(val)}</b><button type="button" class="pb-copy" data-copy="${esc(val)}" aria-label="Copy ${label}">Copy</button></div>`;
+  const ways = [];
+  if (m.payid?.on && m.payid.id) ways.push(`<div class="pb-way"><p class="pb-h">PayID <span class="tag ok">Instant</span></p>${row("PayID", m.payid.id)}${m.payid.name ? `<p class="pb-note">Your bank should show the name <b>${esc(m.payid.name)}</b>.</p>` : ""}</div>`);
+  if (m.bank?.on && (m.bank.bsb || m.bank.account)) ways.push(`<div class="pb-way"><p class="pb-h">${ways.length ? "Or bank transfer" : "Bank transfer"}</p>${m.bank.name ? row("Name", m.bank.name) : ""}${m.bank.bsb ? row("BSB", m.bank.bsb) : ""}${m.bank.account ? row("Account", m.bank.account) : ""}</div>`);
+  if (!ways.length) return "";
+  return `<div class="paybox">${inv ? `<div class="pb-ref">${row("Reference", invNo(inv))}${row("Amount", Number(inv.amount).toFixed(2))}</div>` : ""}${ways.join("")}
+    <p class="pb-note">${inv ? `Please use <b>${invNo(inv)}</b> as the reference so the ${clubWord()} knows it's you.` : "Please use your invoice number as the reference."}</p></div>`;
+}
+const otherPayLines = (school, inv) => payLines(school, inv).lines.filter(l => !/^(PayID|Bank transfer):/.test(l) && !/https?:\/\//.test(l));
 const payHtml = (school, inv) => {
   const p = payLines(school, inv);
   if (!p.lines.length) return "";
-  return `${p.link ? `<p><a class="btn small" href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.label)}</a></p>` : ""}
-    <p class="paper-label">How to pay</p><p style="white-space:pre-line">${p.lines.filter(l => !p.link || !l.endsWith(p.link)).map(esc).join("\n")}</p>`;
+  const box = payBoxHtml(school, inv), other = box ? otherPayLines(school, inv) : p.lines.filter(l => !p.link || !l.endsWith(p.link));
+  return `<p class="paper-label">How to pay</p>${box}${p.link ? `<p><a class="btn small" href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.label)}</a></p>` : ""}
+    ${other.length ? `${box ? `<p class="flabel">Other ways to pay</p>` : ""}<p style="white-space:pre-line">${other.map(esc).join("\n")}</p>` : ""}`;
 };
+// Copy buttons anywhere in the app.
+document.addEventListener("click", e => {
+  const b = e.target.closest?.("[data-copy]"); if (!b) return;
+  const t = b.dataset.copy, done = () => { const old = b.textContent; b.textContent = "Copied ✓"; b.classList.add("done"); setTimeout(() => { b.textContent = old; b.classList.remove("done"); }, 1400); };
+  (navigator.clipboard?.writeText(t) || Promise.reject()).then(done).catch(() => { const ta = document.createElement("textarea"); ta.value = t; document.body.append(ta); ta.select(); try { document.execCommand("copy"); done(); } catch { /* ignore */ } ta.remove(); });
+});
 
 // Emails through KyuConnect (the send-email function). Each returns {sent, failed, skipped} or {error}.
 async function sendEmailFn(body) {
@@ -528,8 +548,8 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-tip-
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["merge","Merge two"],["delete","🗑 Delete"],["clear","Clear"]];
-const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan", "delete", "merge"].includes(k));
+const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["autoinv","🔁 Automatic invoicing"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["merge","Merge two"],["delete","🗑 Delete"],["clear","Clear"]];
+const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan", "delete", "merge", "autoinv"].includes(k));
 
 async function bulkStudents(action, list) {
   const n = list.length, ids = list.map(s => s.id), who = `${n} student${n > 1 ? "s" : ""}`;
@@ -537,6 +557,17 @@ async function bulkStudents(action, list) {
   if (action === "cert") return certsFor(ids);
   if (action === "access") return bulkParentAccess(list);
   if (action === "bill") return bulkBilling(ids);
+  if (action === "autoinv") {
+    const b = ctx.school.billing || {}, on = (b.mode || "off") !== "off";
+    return sheet(`Automatic invoicing for ${who}`, `<div class="checks"><label><input type="radio" name="ai" value="on" checked><span><b>Invoice automatically</b><span class="sub muted">Each new ${({ term: "term", quarter: "quarter" })[b.cycle] || "billing period"}, using their plan or the usual fee</span></span></label>
+      <label><input type="radio" name="ai" value="off"><span><b>Don't invoice automatically</b><span class="sub muted">You can still invoice them yourself in Payments</span></span></label></div>
+      ${on ? (b.who === "all" ? `<p class="note">Right now your club invoices every active member. To invoice only the people you choose, change it in <a href="#/settings/fees">Settings › Fees and payments › Automatic billing</a>.</p>` : "")
+        : `<p class="note">Automatic billing is off. Turn it on in <a href="#/settings/fees">Settings › Fees and payments › Automatic billing</a> and choose when invoices go out.</p>`}`, async f => {
+      const val = f.querySelector("[name=ai]:checked").value === "on";
+      await q(sb.from("students").update({ auto_invoice: val }).in("id", ids));
+      toast(`${who}: automatic invoicing ${val ? "on" : "off"}`); route();
+    }, "Save");
+  }
   if (action === "plan") {
     const plans = await loadPlans();
     return sheet(`Set plan for ${who}`, `<label>Plan<select name="plan_id">${opt("", "No plan (usual fee)")}${plans.map(p => opt(p.id, planLabel(p))).join("")}</select></label>`, async f => {
@@ -1430,7 +1461,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 48</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 49</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1518,7 +1549,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 48</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 49</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -1996,20 +2027,25 @@ async function drawClubStats() {
 function paymentSettingsHtml(sc) {
   const m = sc.payment_methods || {};
   const on = (k, label, body = "") => `<div class="pm"><label class="inline-check"><input type="checkbox" name="pm_${k}" ${m[k]?.on ? "checked" : ""}><b>${label}</b></label>${body ? `<div class="pm-body">${body}</div>` : ""}</div>`;
-  return `<p class="note" style="margin-top:0">Tick the ways members can pay. They appear on every invoice, in invoice emails and on the parents' members page.</p>
-    ${on("bank", "Bank transfer", `<label>Account name<input name="pm_bank_name" value="${esc(m.bank?.name)}" maxlength="80"></label>
-      <div class="grid2"><label>BSB<input name="pm_bank_bsb" value="${esc(m.bank?.bsb)}" maxlength="10" inputmode="numeric"></label><label>Account number<input name="pm_bank_account" value="${esc(m.bank?.account)}" maxlength="20" inputmode="numeric"></label></div>`)}
+  return `<div class="pm-free"><p class="pm-free-h">Free: straight into your bank account <span class="tag ok">No fees</span></p>
+    <p class="note" style="margin-top:0">Parents pay by PayID or bank transfer using the invoice number as the reference. Upload your bank statement in Payments and ${esc(APP)} marks the invoices paid for you.</p>
     ${on("payid", "PayID", `<div class="grid2"><label>PayID (email, mobile or ABN)<input name="pm_payid_id" value="${esc(m.payid?.id)}" maxlength="100"></label><label>Name it shows<input name="pm_payid_name" value="${esc(m.payid?.name)}" maxlength="80"></label></div>`)}
+    ${on("bank", "Bank transfer", `<label>Account name<input name="pm_bank_name" value="${esc(m.bank?.name)}" maxlength="80"></label>
+      <div class="grid2"><label>BSB<input name="pm_bank_bsb" value="${esc(m.bank?.bsb)}" maxlength="10" inputmode="numeric"></label><label>Account number<input name="pm_bank_account" value="${esc(m.bank?.account)}" maxlength="20" inputmode="numeric"></label></div>`)}</div>
+    <p class="flabel" style="margin-top:14px">Other ways (optional)</p>
     ${on("link", "Pay online (any provider)", `<label>Payment link<input name="pm_link_url" type="url" value="${esc(m.link?.url)}" placeholder="https://…" maxlength="500"></label>
       <label>Button text<input name="pm_link_label" value="${esc(m.link?.label || "Pay online")}" maxlength="40"></label>
       <p class="note">Use the payment page from Square, PayPal, Stripe, Ezidebit or your bank. If your provider's link can include the amount or reference, type <b>{amount}</b> or <b>{invoice}</b> where they go, e.g. <code>https://paypal.me/yourdojo/{amount}</code>.</p>`)}
     ${on("card", "Card or EFTPOS at the dojo")}
     ${on("cash", "Cash at the dojo")}
-    <label>Anything else members should know (optional)<textarea name="pm_notes" rows="2" maxlength="500" placeholder="e.g. Please pay by the first class of each term.">${esc(m.notes ?? sc.payment_details ?? "")}</textarea></label>`;
+    <label>Anything else members should know (optional)<textarea name="pm_notes" rows="2" maxlength="500" placeholder="e.g. Please pay by the first class of each term.">${esc(m.notes ?? sc.payment_details ?? "")}</textarea></label>
+    <p class="note">Card payments through Stripe are under Settings › Online payments. Card fees come out of what you receive, and since October 2026 they can't be passed on to parents.</p>`;
 }
 function readPaymentSettings(f) {
   const v = n => f[n] ? f[n].value.trim() : "";
   const url = v("pm_link_url");
+  if (f.pm_payid.checked && !v("pm_payid_id")) throw new Error("Type your PayID (email, mobile or ABN), or untick PayID");
+  if (f.pm_bank.checked && !(v("pm_bank_bsb") && v("pm_bank_account"))) throw new Error("Type your BSB and account number, or untick Bank transfer");
   if (f.pm_link.checked && !/^https:\/\//.test(url)) throw new Error("The payment link must start with https://");
   return { payment_methods: {
     bank: { on: f.pm_bank.checked, name: v("pm_bank_name"), bsb: v("pm_bank_bsb"), account: v("pm_bank_account") },
@@ -2020,7 +2056,7 @@ function readPaymentSettings(f) {
 
 // Settings › Automatic billing: invoices created (and emailed) for each new month or school term.
 function automationSettingsHtml(sc) {
-  const b = sc.billing || {}, mode = b.mode || "off", cycle = b.cycle || "month";
+  const b = sc.billing || {}, mode = b.mode || "off", cycle = b.cycle || "month", who = b.who || "selected";
   return `<label>Your state or territory (for school terms and holidays)<select name="school_state">${AU_STATES.map(([k, l]) => opt(k, l, sc.state || "NSW")).join("")}</select></label>
     <p class="note" style="margin-top:-4px">Used by "school terms only" classes, term plans and term billing.</p>
     <div class="checks ab-modes">
@@ -2028,6 +2064,9 @@ function automationSettingsHtml(sc) {
       <label><input type="radio" name="ab_mode" value="review" ${mode === "review" ? "checked" : ""}>Prepare them for me to check and send (drafts)</label>
       <label><input type="radio" name="ab_mode" value="auto" ${mode === "auto" ? "checked" : ""}>Fully automatic: create and email them</label></div>
     <div class="ab-more">
+    <p class="flabel">Who gets invoiced automatically</p>
+    <div class="checks"><label><input type="radio" name="ab_who" value="selected" ${who === "selected" ? "checked" : ""}><span><b>Only members I turn on</b><span class="sub muted">Open a student and tick "Invoice automatically", or use People › Select › Automatic invoicing for several at once. <span id="ab-count"></span></span></span></label>
+      <label><input type="radio" name="ab_who" value="all" ${who === "all" ? "checked" : ""}><span><b>Every active member</b><span class="sub muted">Except anyone on hold.</span></span></label></div>
     <div class="grid2"><label>Bill every<select name="ab_cycle">${BILL_EVERY.map(([k, l]) => opt(k, l, cycle)).join("")}</select></label>
       <label class="ab-days-only">Number of days<input name="ab_cycle_days" type="number" min="1" max="365" value="${b.cycle_days ?? 10}"></label></div>
     <p class="note" style="margin-top:-4px">This is the usual schedule. A plan can have its own (Settings › Membership plans › Billed every), e.g. a weekly or quarterly plan.</p>
@@ -2045,7 +2084,7 @@ function automationSettingsHtml(sc) {
 function readAutomationSettings(f) {
   const n = (k, d) => { const x = parseInt(f[k].value, 10); return Number.isFinite(x) ? x : d; };
   return { state: f.school_state.value, reply_email: nullIfEmpty(f.reply_email.value),
-    billing: { mode: f.ab_mode.value || "off", cycle: f.ab_cycle.value, cycle_days: Math.min(365, Math.max(1, n("ab_cycle_days", 10))), anchor: f.ab_anchor.value || nextMonday(),
+    billing: { mode: f.ab_mode.value || "off", who: f.ab_who?.value || "selected", cycle: f.ab_cycle.value, cycle_days: Math.min(365, Math.max(1, n("ab_cycle_days", 10))), anchor: f.ab_anchor.value || nextMonday(),
       day: Math.min(28, Math.max(1, n("ab_day", 1))), days_before: n("ab_days_before", 14),
       due_days: n("ab_due_days", 14), description: f.ab_desc.value.trim() || "Membership fee", reminders: f.ab_reminders.checked, reminder_days: n("ab_reminder_days", 7) } };
 }
@@ -2628,9 +2667,14 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
     ${invs.length ? `<section class="card" id="payments"><h2>Payments</h2>
       <p class="stat">${owing ? `Owing <b>${money(owing)}</b>` : "All paid up. Thank you!"}</p>
       ${invs.slice(0, 12).map(i => `<div class="hist"><span>${esc(i.description)} ${statusTag(i)}<span class="sub muted">${invNo(i)}${i.paid_on ? " · paid " + fmtDate(i.paid_on) : ""}</span></span><strong>${money(i.amount)}</strong></div>`).join("")}
-      ${owing && paySchool ? `${unpaid.map(i => { const pl = payLines(paySchool, i); return pl.link ? `<p><a class="btn small" href="${esc(pl.link)}" target="_blank" rel="noopener">${esc(pl.label)}: ${invNo(i)} (${money(i.amount)})</a></p>` : ""; }).join("")}
+      ${owing && paySchool ? (hasBankPay(paySchool) ? `<h3>To pay</h3>${unpaid.map(i => { const pl = payLines(paySchool, i);
+          return `<div class="owe-card"><div class="owe-top"><span><b>${esc(i.description)}</b><span class="sub muted">${invNo(i)} · due ${fmtDate(i.due_on)}</span></span><strong>${money(i.amount)}</strong></div>
+            ${payBoxHtml(paySchool, i)}${pl.link ? `<p><a class="btn small ghost" href="${esc(pl.link)}" target="_blank" rel="noopener">${esc(pl.label)}</a></p>` : ""}
+            ${isStaff ? "" : `<div class="actions owe-act"><button type="button" class="btn small" data-ipaid="${i.id}" data-ino="${invNo(i)}">I've paid this</button><span class="paid-flag" data-flag="${i.id}"></span></div>`}</div>`; }).join("")}
+        ${otherPayLines(paySchool, null).length ? `<p class="flabel">Other ways to pay</p><p style="white-space:pre-line">${otherPayLines(paySchool, null).map(esc).join("\n")}</p>` : ""}`
+        : `${unpaid.map(i => { const pl = payLines(paySchool, i); return pl.link ? `<p><a class="btn small" href="${esc(pl.link)}" target="_blank" rel="noopener">${esc(pl.label)}: ${invNo(i)} (${money(i.amount)})</a></p>` : ""; }).join("")}
         ${payLines(paySchool, null).lines.length ? `<h3>How to pay</h3><p style="white-space:pre-line">${payLines(paySchool, null).lines.filter(l => !/^https?:/.test(l.split(": ").pop())).map(esc).join("\n")}</p>` : ""}
-        <p class="note">Please use the invoice number (e.g. ${invNo(unpaid[0])}) as your payment reference.</p>` : ""}
+        <p class="note">Please use the invoice number (e.g. ${invNo(unpaid[0])}) as your payment reference.</p>`) : ""}
       ${isStaff ? "" : payOnlineHtml(data, kids, unpaid)}</section>` : kids.some(k => k.school?.pay_ready) && !isStaff ? `<section class="card" id="payments"><h2>Payments</h2>${payOnlineHtml(data, kids, [])}</section>` : ""}
     <section class="card"><h2>Forms</h2>${forms.map(x => `<div class="hist" style="align-items:center"><span>${esc(x.title)}<span class="sub muted">for ${esc(x.student)}${x.completed_at ? ` · done ${fmtDate(x.updated_at || x.completed_at)}` : ""}</span></span>
         <a class="btn small ${x.completed_at ? "ghost" : ""}" href="#/form/${x.token}">${x.completed_at ? "View or update" : "Fill in"}</a></div>`).join("") || `<p class="muted">No forms yet.</p>`}</section>
@@ -2685,6 +2729,18 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
     f.onsubmit = guard(async e => { e.preventDefault(); const file = f.photo.files[0]; await saveProf(f, file ? await photoToDataUrl(file) : undefined); });
     const np = f.querySelector("[data-nophoto]"); if (np) np.onclick = guard(() => saveProf(f, null));
   });
+  // "I've paid this": the club sees it in Payments and on their bell, and confirms when it's in the bank.
+  const showFlags = flags => flags.forEach(x => { const el = main.querySelector(`[data-flag="${x.id}"]`), b = main.querySelector(`[data-ipaid="${x.id}"]`);
+    if (el) el.innerHTML = `✓ You told the ${clubWord()} you paid on ${fmtDate(x.parent_paid_at)}. They'll confirm once it's in their account.`; if (b) b.hidden = true; });
+  if (main.querySelector("[data-ipaid]")) {
+    sb.rpc("guardian_paid_flags").then(({ data: fl }) => showFlags(Array.isArray(fl) ? fl : [])).catch(() => null);
+    main.querySelectorAll("[data-ipaid]").forEach(b => b.onclick = guard(async () => {
+      if (!confirm(`Let the ${clubWord()} know you've paid ${b.dataset.ino}? They'll check their bank and mark it paid.`)) return;
+      await q(sb.rpc("guardian_mark_paid", { p_invoice: b.dataset.ipaid, p_note: null }));
+      showFlags([{ id: b.dataset.ipaid, parent_paid_at: new Date().toISOString() }]);
+      toast("Thanks! We've let them know.");
+    }));
+  }
   // Health details: the same questions as the membership form; saving updates the record and lets the club know.
   const hl = document.getElementById("p-health-list");
   if (hl) sb.rpc("guardian_health").then(({ data: hs, error }) => {
@@ -3811,7 +3867,7 @@ async function deleteAccountSheet() {
 /* ---------- notifications: a list of what needs your attention, under the 🔔 ---------- */
 const STAFF_ALERTS = [["messages", "Messages from parents"], ["signups", "New online sign-ups"], ["forms", "Forms filled in"], ["trials", "Trial classes today"],
   ["leads", "New enquiries"], ["birthdays", "Birthdays today"], ["allowance", "Students who've used their classes"], ["profiles", "Profile changes by parents"], ["overdue", "Overdue payments"],
-  ["homework", "Homework videos to check"], ["autopay", "Automatic payments that failed"]];
+  ["homework", "Homework videos to check"], ["autopay", "Automatic payments that failed"], ["paidclaim", "Parents saying they've paid"]];
 const PARENT_ALERTS = [["messages", "Messages from the dojo"], ["classnow", "A class is on now (check in)"], ["forms", "Forms to fill in"], ["invoices", "Invoices due"],
   ["announcements", "Announcements"], ["gradings", "Gradings and belts"], ["allowance", "Classes left on your plan"], ["birthdays", "Birthdays"]];
 let myNotifyCache = null;
@@ -3842,6 +3898,7 @@ async function staffAlerts(force) {
     sb.from("student_profiles").select("student_id,updated_at").eq("updated_by", "parent").gte("updated_at", since).then(ok),
     sb.from("files").select("id,student_id,title,created_at").eq("category", "Homework").is("reviewed_at", null).gte("created_at", since).then(ok),
     own ? sb.from("invoices").select("id,number,autopay_tried_at").is("paid_on", null).not("autopay_error", "is", null).gte("autopay_tried_at", since).then(ok) : []]);
+  const claims = own ? await sb.from("invoices").select("id,number,amount,parent_paid_at, students(first_name,last_name), families(name,payer_name)").is("paid_on", null).not("parent_paid_at", "is", null).gte("parent_paid_at", since).then(ok).catch(() => []) : [];
   const healthUp = await sb.from("students").select("id,first_name,last_name,health,medical,medications,health_updated_at,health_updated_by").in("health_updated_by", ["parent", "form", "signup"]).gte("health_updated_at", since).then(ok).catch(() => []);
   const S = new Map(studs.map(s => [s.id, s])), nm = id => S.get(id) ? fullName(S.get(id)) : "A student", items = [];
   const add = (k, icon, title, href, at) => { if (alertOn(n, k)) items.push({ k, icon, title, href, at }); };
@@ -3853,6 +3910,7 @@ async function staffAlerts(force) {
   studs.filter(s => isBirthday(s.dob, today)).forEach(s => add("birthdays", "🎂", `<b>${esc(fullName(s))}</b> has a birthday today${ageOn(s.dob) ? ` (${ageOn(s.dob)})` : ""}`, "#/student/" + s.id, today + "T00:00:00"));
   Object.entries(allow).filter(([, a]) => !a.off && a.used >= a.limit).forEach(([id, a]) => add("allowance", "🎫", `<b>${esc(nm(id))}</b> has used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${esc(a.label)}`, "#/student/" + id, today + "T00:00:00"));
   profs.forEach(p => add("profiles", "👤", `A parent updated <b>${esc(nm(p.student_id))}</b>'s profile`, "#/student/" + p.student_id, p.updated_at));
+  claims.forEach(i => add("paidclaim", "💸", `<b>${esc(i.families?.payer_name || i.families?.name || (i.students ? fullName(i.students) : "A parent"))}</b> says they've paid <b>${esc(invNo(i))}</b> (${money(i.amount)}). Check your bank, then confirm.`, "#/invoice/" + i.id, i.parent_paid_at));
   healthUp.forEach(st => add("profiles", "⚕", `<b>${esc(fullName(st))}</b>'s health details were ${st.health_updated_by === "signup" ? "given at sign-up" : "updated"}${healthYes(st).length ? `: ${esc(healthYes(st).map(k => HEALTH_LABEL[k]).join(", "))}` : ""}`, "#/student/" + st.id, st.health_updated_at));
   hw.forEach(f => add("homework", "🎥", `<b>${esc(nm(f.student_id))}</b> sent a homework video: ${esc(f.title)}`, "#/homework", f.created_at));
   apf.forEach(i => add("autopay", "⚠️", `Automatic payment failed for <b>${esc(invNo(i))}</b>`, "#/invoice/" + i.id, i.autopay_tried_at));
@@ -3985,7 +4043,7 @@ function pGuide(main, data, { kids }) {
 async function viewStudents(startFilter) {
   const v = loading();
   const [students, stats, isOverdue, plans, usage] = await Promise.all([
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted,hold_from,hold_until,rank_system,health,medical,medications,clearance_on, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted,hold_from,hold_until,rank_system,health,medical,medications,clearance_on,auto_invoice, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
     loadStats(), overdueCheck(), loadPlans(), isOwner() ? loadUsage() : null
   ]);
   const P = new Map(plans.map(p => [p.id, p]));
@@ -4003,8 +4061,8 @@ async function viewStudents(startFilter) {
     students.forEach(s => { const k = `${s.first_name} ${s.last_name}`.toLowerCase().replace(/[^a-z0-9]/g, ""); if (k) groups.set(k, [...(groups.get(k) || []), s]); });
     groups.forEach(g => { if (g.length < 2) return; const dobs = new Set(g.map(s => s.dob).filter(Boolean)); if (dobs.size <= 1) g.forEach(s => dupIds.add(s.id)); });
   }
-  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],["health","Health"],...(dupIds.size ? [["dupes","Doubled up"]] : []),["archived","Archived"]];
-  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), hold: s => s.active && (onHold(s) || !!holdTag(s)), dupes: s => dupIds.has(s.id), health: s => s.active && hasHealthNote(s), archived: s => !s.active };
+  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],...(isOwner() ? [["autoinv","Auto invoicing"]] : []),["health","Health"],...(dupIds.size ? [["dupes","Doubled up"]] : []),["archived","Archived"]];
+  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), hold: s => s.active && (onHold(s) || !!holdTag(s)), dupes: s => dupIds.has(s.id), health: s => s.active && hasHealthNote(s), autoinv: s => s.active && s.auto_invoice, archived: s => !s.active };
   const counts = Object.fromEntries(FILTERS.map(([k]) => [k, students.filter(match[k]).length]));
   let term = "", filter = match[startFilter] ? startFilter : counts.review ? "review" : "active", selecting = false;
   const sel = new Set();
@@ -4039,6 +4097,7 @@ async function viewStudents(startFilter) {
       review: `<b>${counts.review}</b> signed up online. Open each one to check their details.`,
       overdue: `<b>${counts.overdue}</b> with an overdue payment`,
       archived: `<b>${counts.archived}</b> archived`,
+      autoinv: `<b>${counts.autoinv}</b> active student${counts.autoinv === 1 ? " is" : "s are"} invoiced automatically. ${(ctx.school.billing?.mode || "off") === "off" ? `Automatic billing is off: <a href="#/settings/fees">turn it on</a>.` : ctx.school.billing?.who === "all" ? `(Your club currently invoices <b>everyone</b>: change it in <a href="#/settings/fees">Settings</a>.)` : ""} To add more, tap <b>Select</b>, tick them, then <b>Automatic invoicing</b>.`,
       health: `<b>${counts.health}</b> active student${counts.health === 1 ? "" : "s"} with a health condition, allergy, injury or medication${(() => { const n = students.filter(x => x.active && needsClearance(x)).length; return n ? `, <b>${n}</b> still need a doctor's clearance` : ""; })()}.`,
       dupes: `<b>${counts.dupes}</b> students who appear more than once (same name and birthday), usually from importing twice. Open each copy to see which has their classes, then select the extra copies and tap <b>Delete</b>.`
     }[filter];
@@ -4272,6 +4331,8 @@ async function viewStudent(id, leadId) {
       <p class="flabel sf-h">Membership</p>
       <div class="grid2"><label>Plan<select name="plan_id">${opt("", plans.length ? "No plan (usual fee)" : "No plans yet", s.plan_id)}${plans.map(p => opt(p.id, planLabel(p), s.plan_id)).join("")}</select></label>
       <label>Family<select name="family_id">${opt("", "Not in a family", s.family_id)}${families.map(f => opt(f.id, f.name, s.family_id)).join("")}</select></label></div>
+      ${isOwner() ? `<label class="inline-check auto-inv"><input type="checkbox" name="auto_invoice" ${s.auto_invoice ? "checked" : ""}><span><b>Invoice automatically</b>
+        <span class="sub muted">${(ctx.school.billing?.mode || "off") === "off" ? `Automatic billing is off. <a href="#/settings/fees">Turn it on</a>.` : ctx.school.billing?.who === "all" ? "Your club currently invoices every active member automatically." : "They'll get an invoice each billing period, emailed with how to pay."}</span></span></label>` : ""}
       ${isNew ? `<div class="grid2"><label>Belt<select name="belt">${beltOpts(s.belt)}</select></label>
       <label>Stripes<select name="stripes">${stripeOpts(s.stripes)}</select></label></div>` : ""}
       ${sysPick}
@@ -4342,7 +4403,7 @@ async function viewStudent(id, leadId) {
       ...(() => { const h = readHealthBlock(document.getElementById("s-health")), health = healthBool(h.checks);
         const changed = JSON.stringify(health) !== JSON.stringify(Object.fromEntries(Object.entries(s.health || {}).filter(([k]) => HEALTH_LABEL[k]))) || (h.other || null) !== (s.medical || null) || (h.meds || null) !== (s.medications || null);
         return { health, medical: nullIfEmpty(h.other), medications: nullIfEmpty(h.meds), ...(changed ? { health_updated_at: new Date().toISOString(), health_updated_by: "staff" } : {}) }; })(),
-      plan_id: nullIfEmpty(f.plan_id.value), family_id: nullIfEmpty(f.family_id.value)
+      plan_id: nullIfEmpty(f.plan_id.value), family_id: nullIfEmpty(f.family_id.value), ...(f.auto_invoice ? { auto_invoice: f.auto_invoice.checked } : {})
     };
     if (f.rank_system) rec.rank_system = nullIfEmpty(f.rank_system.value);
     if (isNew) {
@@ -6597,6 +6658,110 @@ async function socialSheet({ title = "Post to socials", text, image, file = "pos
 /* ---------- payments ---------- */
 let billPrefill = null;   // students picked on the Payments board to invoice next
 
+/* ---------- bank statements: match PayID and bank transfer payments to invoices ---------- */
+const MON3 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function bankDate(v) {
+  const t = String(v || "").trim(); let m;
+  if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  if ((m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/))) { const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`; }
+  if ((m = t.match(/^(\d{1,2})[\s-]([A-Za-z]{3})[A-Za-z]*[\s-](\d{2,4})\b/)) && MON3.includes(m[2].toLowerCase())) {
+    const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${String(MON3.indexOf(m[2].toLowerCase()) + 1).padStart(2, "0")}-${m[1].padStart(2, "0")}`; }
+  return null;
+}
+function bankAmt(v) {
+  let t = String(v ?? "").trim(); if (!t) return null;
+  const neg = /^\(.*\)$/.test(t) || /\bDR$/i.test(t) || /^-/.test(t.replace(/[$\s]/g, ""));
+  t = t.replace(/[()$,\s]|CR$|DR$/gi, "").replace(/^-/, "").replace(/^\+/, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  return (neg ? -1 : 1) * Number(t);
+}
+// Reads a bank statement (CSV rows) into incoming payments: { date, amount, desc }.
+function readBankStatement(rows) {
+  const head = rows[0] || [], isHead = !head.some(c => bankDate(c)) && head.some(c => /date|amount|credit|desc|narrative|details/i.test(c));
+  const out = [];
+  if (isHead) {
+    const h = head.map(c => String(c).trim().toLowerCase()), find = re => h.findIndex(x => re.test(x));
+    const di = find(/date/), ci = find(/credit|deposit|money in|paid in/), ai = find(/^amount|transaction amount|^value/), bi = find(/balance/), dbi = find(/debit|withdrawal|money out/);
+    const textCols = h.map((x, k) => /desc|narrative|details|particulars|memo|reference|merchant|payee|payer|remitter|transaction$/.test(x) && !/type|category|categories|number|balance/.test(x) ? k : -1).filter(k => k >= 0);
+    for (const r of rows.slice(1)) {
+      const date = bankDate(r[di]); if (!date) continue;
+      const amount = ci >= 0 ? bankAmt(r[ci]) : bankAmt(r[ai]); if (!(amount > 0)) continue;
+      const desc = (textCols.length ? textCols : r.map((_, k) => k).filter(k => ![di, ci, ai, bi, dbi].includes(k))).map(k => String(r[k] ?? "").trim()).filter(x => x && bankAmt(x) == null).join(" · ");
+      out.push({ date, amount: Math.round(amount * 100) / 100, desc });
+    }
+  } else {
+    for (const r of rows) {
+      const di = r.findIndex(c => bankDate(c)); if (di < 0) continue;
+      const ai = r.findIndex((c, k) => k > di && bankAmt(c) != null); if (ai < 0) continue;
+      const amount = bankAmt(r[ai]); if (!(amount > 0)) continue;
+      const desc = r.filter((c, k) => k !== di && k !== ai && bankAmt(c) == null && String(c).trim()).map(c => String(c).trim()).join(" · ");
+      out.push({ date: bankDate(r[di]), amount: Math.round(amount * 100) / 100, desc });
+    }
+  }
+  return out;
+}
+const bankPrint = l => `${l.date}|${l.amount.toFixed(2)}|${l.desc.toLowerCase().replace(/\s+/g, " ").slice(0, 120)}`;
+// Works out which invoice each payment is for. how: "ref" (invoice number and amount), "refdiff" (number, different amount),
+// "name" (amount + a name in the description), "amount" (only the amount fits, one invoice), "" (no idea).
+function matchBankLines(lines, invoices) {
+  const byNo = new Map(invoices.map(i => [Number(i.number), i])), used = new Set();
+  const words = i => { const p = payerOf(i), names = [p.name, p.sub, i.description.replace(/^.*\(/, "").replace(/\).*$/, "")].join(" ");
+    return [...new Set(names.toLowerCase().split(/[^a-z']+/).filter(w => w.length >= 3 && !["family", "the", "and", "membership", "fee"].includes(w)))]; };
+  const res = lines.map(l => {
+    const refs = [...l.desc.matchAll(/INV[\s\-#:.]*0*(\d{1,6})/gi)].map(m => Number(m[1]));
+    for (const n of refs) { const i = byNo.get(n); if (i && !used.has(i.id)) { used.add(i.id); return { ...l, inv: i, how: Math.abs(Number(i.amount) - l.amount) < 0.01 ? "ref" : "refdiff" }; } }
+    return { ...l, inv: null, how: "" };
+  });
+  for (const r of res.filter(x => !x.inv)) {
+    const desc = r.desc.toLowerCase(), same = invoices.filter(i => !used.has(i.id) && Math.abs(Number(i.amount) - r.amount) < 0.01);
+    const named = same.filter(i => words(i).some(w => desc.includes(w)));
+    if (named.length === 1) { r.inv = named[0]; r.how = "name"; used.add(named[0].id); }
+    else if (!named.length && same.length === 1) { r.inv = same[0]; r.how = "amount"; used.add(same[0].id); }
+  }
+  return res;
+}
+function bankImport(unpaid) {
+  sheet("Match bank payments", `<p style="margin-top:0">Upload a statement from your bank and ${esc(APP)} finds the payments for your invoices.</p>
+    <ol class="steps-mini"><li>In your internet banking, open the account parents pay into.</li><li>Choose <b>Export</b> or <b>Download</b>, pick <b>CSV</b> and the last month or so.</li><li>Choose that file here.</li></ol>
+    <label>Bank statement (CSV)<input type="file" name="file" accept=".csv,.txt,text/csv" required></label>
+    <p class="note">Works with CommBank, Westpac, NAB, ANZ, Bendigo, ING, Macquarie and most others. Only money coming in is looked at, and nothing is changed until you check the list and confirm.</p>`, async f => {
+    const file = f.file.files[0]; if (!file) throw new Error("Choose your bank statement file");
+    if (file.size > 5e6) throw new Error("That file is too big. Export a shorter date range.");
+    const lines = readBankStatement(parseCsv(await file.text()));
+    if (!lines.length) throw new Error("No money coming in was found in that file. Check it's a CSV statement export from your bank.");
+    const done = new Set((await fetchAll(() => sb.from("bank_lines").select("fingerprint").order("id"))).map(x => x.fingerprint));
+    const fresh = lines.filter(l => !done.has(bankPrint(l))), seenBefore = lines.length - fresh.length;
+    setTimeout(() => bankResults(matchBankLines(fresh, unpaid), unpaid, seenBefore), 50);
+  }, "Check payments");
+}
+function bankResults(res, unpaid, seenBefore) {
+  const TAG = { ref: `<span class="tag ok">Invoice number</span>`, name: `<span class="tag ok">Amount and name</span>`, refdiff: `<span class="tag warn">Different amount: check</span>`, amount: `<span class="tag">Amount only: check</span>` };
+  const sure = r => r.how === "ref" || r.how === "name";
+  const ordered = [...res.filter(r => r.inv), ...res.filter(r => !r.inv)];
+  const invOpts = r => opt("", "Not for an invoice") + unpaid.slice().sort((a, b) => (Math.abs(a.amount - r.amount) < 0.01 ? 0 : 1) - (Math.abs(b.amount - r.amount) < 0.01 ? 0 : 1) || a.number - b.number)
+    .map(i => opt(i.id, `${invNo(i)} · ${payerOf(i).name} · ${money(i.amount)}`, r.inv?.id || "")).join("");
+  const matched = res.filter(r => r.inv).length;
+  sheet("Check and confirm", `<p class="stat" style="margin-top:0"><b>${res.length}</b> payment${res.length === 1 ? "" : "s"} in · <b>${matched}</b> matched to an invoice${seenBefore ? ` · ${seenBefore} already done before` : ""}</p>
+    ${res.length ? `<div class="bk-list">${ordered.map((r, k) => `<div class="bk-row ${r.inv ? "m" : ""}" data-k="${res.indexOf(r)}">
+      <label class="bk-tick"><input type="checkbox" data-tick ${r.inv && sure(r) ? "checked" : ""} ${r.inv ? "" : "disabled"} aria-label="Mark paid"></label>
+      <div class="bk-main"><div class="bk-top"><b>${money(r.amount)}</b><span class="muted">${fmtDate(r.date)}</span>${r.inv ? TAG[r.how] || "" : ""}</div>
+        <p class="bk-desc">${esc(r.desc || "No description")}</p>
+        <select data-pick aria-label="Which invoice">${invOpts(r)}</select></div></div>`).join("")}</div>` : `<p class="muted">Every payment in this file was already matched last time.</p>`}
+    <label class="inline-check"><input type="checkbox" name="hide" checked>Don't show the other payments in this file again</label>
+    <p class="note">Ticked invoices are marked paid by bank transfer on the date the money arrived.</p>`, async f => {
+    const rows = [...f.querySelectorAll(".bk-row")].map(el => ({ r: res[Number(el.dataset.k)], id: el.querySelector("[data-pick]").value, on: el.querySelector("[data-tick]").checked }));
+    const pay = rows.filter(x => x.on && x.id), ids = pay.map(x => x.id);
+    if (new Set(ids).size !== ids.length) throw new Error("Two payments are matched to the same invoice. Change one of them.");
+    for (const x of pay) await q(sb.from("invoices").update({ paid_on: x.r.date, method: "Bank transfer" }).eq("id", x.id).is("paid_on", null));
+    const keep = rows.filter(x => (x.on && x.id) || f.hide.checked).map(x => ({ fingerprint: bankPrint(x.r), line_date: x.r.date, amount: x.r.amount, description: x.r.desc.slice(0, 300), invoice_id: x.on && x.id ? x.id : null }));
+    if (keep.length) { const { error } = await sb.from("bank_lines").upsert(keep, { onConflict: "school_id,fingerprint", ignoreDuplicates: true }); if (error) console.warn(error); }
+    toast(pay.length ? `${pay.length} invoice${pay.length === 1 ? "" : "s"} marked paid` : "Nothing marked paid"); route();
+  }, "Mark ticked invoices paid");
+  // ticking follows the invoice choice
+  setTimeout(() => document.querySelectorAll(".bk-row").forEach(el => { const sel = el.querySelector("[data-pick]"), tk = el.querySelector("[data-tick]");
+    sel.onchange = () => { tk.disabled = !sel.value; tk.checked = !!sel.value; el.classList.toggle("m", !!sel.value); }; }), 30);
+}
+
 async function viewPayments() {
   const v = loading();
   const [invs, students] = await Promise.all([
@@ -6615,7 +6780,13 @@ async function viewPayments() {
 
   const unpaid = real.filter(i => !i.paid_on), overdue = unpaid.filter(i => invStatus(i) === "overdue");
   const got = real.filter(i => i.paid_on && i.paid_on >= monthStart);
+  const claims = unpaid.filter(i => i.parent_paid_at), bankOn = hasBankPay(ctx.school);
   v.innerHTML = `<div class="stat">Owing <b>${money(sum(unpaid))}</b> (${unpaid.length}) · Overdue <b>${money(sum(overdue))}</b> (${overdue.length}) · Received this month <b>${money(sum(got))}</b></div>
+    <div class="card bankcard"><div class="bk-head"><span class="trow-ic h-green">${ico("upload")}</span><div><b>${bankOn ? "Match bank payments" : "Get paid with no fees"}</b>
+      <small>${bankOn ? "Upload a statement from your bank. Payments with an invoice number are found and marked paid." : `Add your PayID or bank details in <a href="#/settings/fees">Settings › Fees and payments</a>. Parents pay straight into your account, and ${esc(APP)} matches the payments for you.`}</small></div>
+      ${bankOn ? `<button class="btn small" id="bank-up" ${unpaid.length ? "" : "disabled"}>Upload statement</button>` : `<a class="btn small" href="#/settings/fees">Set up</a>`}</div>
+      ${claims.length ? `<div class="claims"><p class="flabel">Parents who say they've paid (${claims.length})</p>${claims.map(i => `<div class="claim-row"><a href="#/invoice/${i.id}"><b>${esc(payerOf(i).name)}</b> · ${invNo(i)} · ${money(i.amount)}<span class="sub muted">Said paid ${fmtDate(i.parent_paid_at)}</span></a>
+        <button type="button" class="btn small ghost" data-claim="${i.id}">It's in: mark paid</button></div>`).join("")}</div>` : ""}</div>
     <div class="actions" style="margin-bottom:12px"><a class="btn" href="#/bill">+ Create invoices</a><a class="btn ghost" href="#/shop">🛍 Shop</a>
       ${unsent.length ? `<button class="btn ghost" id="send-unsent">Email ${unsent.length} unsent</button>` : ""}</div>
     ${drafts.length ? `<div class="card notice"><p><strong>${drafts.length} draft invoice${drafts.length > 1 ? "s" : ""}</strong> prepared by automatic billing, waiting for you to check (${money(sum(drafts))}).</p>
@@ -6630,6 +6801,8 @@ async function viewPayments() {
     <div class="bar"><input type="search" id="p-q" placeholder="Search name or invoice" aria-label="Search invoices"><span id="sel-slot"></span></div>
     <div class="list" id="p-list"></div>`;
 
+  const bu = document.getElementById("bank-up"); if (bu) bu.onclick = () => bankImport(unpaid);
+  v.querySelectorAll("[data-claim]").forEach(b => b.onclick = guard(async () => { await q(sb.from("invoices").update({ paid_on: todayIso(), method: "Bank transfer" }).eq("id", b.dataset.claim)); toast("Marked paid"); route(); }));
   // ---- who's paid board ----
   function drawBoard() {
     if (!periods.length) return;
@@ -7018,7 +7191,7 @@ async function viewInvoice(id, payerKey) {
       <div class="paper-line total"><span>Total</span><strong>${money(i.amount)}</strong></div>
       ${i.notes ? `<p>${esc(i.notes)}</p>` : ""}
       ${i.paid_on ? `<p class="paid-stamp">PAID ${fmtDate(i.paid_on)}</p>`
-        : (payLines(school, i).lines.length ? `${payHtml(school, i)}<p>Reference: <strong>${invNo(i)}</strong></p>` : "")}
+        : (payLines(school, i).lines.length ? `${payHtml(school, i)}${hasBankPay(school) ? "" : `<p>Reference: <strong>${invNo(i)}</strong></p>`}` : "")}
     </div>
     <div class="actions no-print" style="margin-bottom:6px">
       ${p.email && !i.paid_on ? `<button class="btn" id="mail">${i.draft ? "Send invoice" : i.emailed_at ? "Email again" : "Email invoice"}</button><button class="btn ghost" id="mail-remind" ${i.emailed_at ? "" : "hidden"}>Send reminder</button>` : p.email ? "" : `<a class="btn ghost" href="${p.href}">Add an email to send</a>`}
@@ -7027,6 +7200,9 @@ async function viewInvoice(id, payerKey) {
     <div class="no-print">
     <h3>Payment</h3>
     ${!i.paid_on && i.autopay_error ? `<p class="tag warn" style="margin-bottom:8px">Automatic payment failed: ${esc(i.autopay_error)}</p>` : ""}
+    ${!i.paid_on && i.parent_paid_at ? `<div class="card notice claim"><p><b>The parent says they paid</b> on ${fmtDate(i.parent_paid_at)}${i.parent_paid_note ? `: "${esc(i.parent_paid_note)}"` : ""}.</p>
+      <p class="note">Check it's in your bank account (or upload your bank statement in Payments), then confirm.</p>
+      <div class="actions"><button class="btn small" id="claim-ok">It's in the bank: mark paid</button><button class="btn ghost small" id="claim-no">Not received</button></div></div>` : ""}
     <div class="card">${i.paid_on
       ? `<p style="margin-bottom:12px">Paid on <b>${fmtDate(i.paid_on)}</b>${i.method ? ` by ${esc(i.method)}` : ""}.</p><button class="btn ghost small" id="unpay">Mark as unpaid</button>`
       : `<form id="pf"><div class="grid2"><label>Date paid<input type="date" name="paid_on" required value="${todayIso()}"></label>
@@ -7061,6 +7237,10 @@ async function viewInvoice(id, payerKey) {
     await q(sb.from("invoices").update({ paid_on: pf.paid_on.value, method: pf.method.value }).eq("id", id));
     toast("Payment recorded"); route();
   });
+  const cOk = document.getElementById("claim-ok"), cNo = document.getElementById("claim-no");
+  if (cOk) cOk.onclick = guard(async () => { await q(sb.from("invoices").update({ paid_on: todayIso(), method: "Bank transfer" }).eq("id", id)); toast("Marked paid"); route(); });
+  if (cNo) cNo.onclick = guard(async () => { if (!confirm("Clear the parent's note that they paid? The invoice stays unpaid, and you can email them a reminder.")) return;
+    await q(sb.from("invoices").update({ parent_paid_at: null, parent_paid_note: null }).eq("id", id)); route(); });
   const unpay = document.getElementById("unpay");
   if (unpay) unpay.onclick = guard(async () => {
     await q(sb.from("invoices").update({ paid_on: null, method: null }).eq("id", id));
@@ -7248,7 +7428,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 48</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 49</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -7395,7 +7575,9 @@ async function viewSettings(id) {
   track(document.getElementById("f-pay"), "Payment methods", schoolSave(f => readPaymentSettings(f)));
   track(document.getElementById("f-auto"), "Automatic billing", schoolSave(f => readAutomationSettings(f)));
   { const fa = document.getElementById("f-auto");
-    if (fa?.ab_cycle) { const cs = () => { const d = fa.querySelector(".ab-days-only"); if (d) d.hidden = fa.ab_cycle.value !== "days"; }; fa.ab_cycle.addEventListener("change", cs); cs(); } }
+    if (fa?.ab_cycle) { const cs = () => { const d = fa.querySelector(".ab-days-only"); if (d) d.hidden = fa.ab_cycle.value !== "days"; }; fa.ab_cycle.addEventListener("change", cs); cs(); }
+    const abc = document.getElementById("ab-count");
+    if (abc) sb.from("students").select("id", { count: "exact", head: true }).eq("active", true).eq("auto_invoice", true).then(({ count }) => { abc.innerHTML = `<b>${count || 0}</b> on now.`; }); }
   track(document.getElementById("f-waiver"), "Waiver", schoolSave(f => ({ waiver_text: f.waiver_text.value.trim() })));
   track(document.getElementById("f-social"), "Social media", schoolSave(f => ({ socials: { ...Object.fromEntries(SOCIALS.map(([k]) => [k, f["so_" + k].value.trim()])),
     hashtags: f.so_hashtags.value.trim(), add_trial: f.so_add_trial.checked } })));

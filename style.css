@@ -1254,3 +1254,50 @@ header.top{z-index:8}
 .tag.health{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn);border-color:transparent}
 .ci-health{color:var(--warn)}
 .hline{color:var(--warn)}
+
+/* ---- Build 49: bank transfer / PayID ---- */
+.paybox{border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:10px 0;background:var(--bg)}
+.pb-ref{padding-bottom:8px;margin-bottom:8px;border-bottom:1px dashed var(--line)}
+.pb-way+.pb-way{margin-top:10px}
+.pb-h{margin:0 0 4px;font-weight:700;font-size:14px;display:flex;align-items:center;gap:8px}
+.pb-h .tag{margin:0}
+.pb-row{display:flex;align-items:center;gap:10px;padding:5px 0}
+.pb-row>span{width:78px;flex:none;color:var(--muted);font-size:13.5px}
+.pb-row>b{flex:1;min-width:0;font-size:16px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.pb-copy{flex:none;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:999px;padding:5px 12px;font:600 13px/1 var(--font);cursor:pointer;min-height:32px}
+.pb-copy:hover{border-color:var(--line-strong)}
+.pb-copy.done{background:var(--ok-bg);color:var(--ok);border-color:transparent}
+.pb-note{margin:6px 0 0;font-size:13.5px;color:var(--muted)}
+.paper .paybox{background:transparent}
+@media print{.pb-copy{display:none}.pb-row>span{width:90px}}
+.owe-card{border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0;background:var(--card)}
+.owe-top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.owe-top strong{font-size:18px}
+.owe-act{align-items:center;flex-wrap:wrap}
+.paid-flag{color:var(--ok);font-weight:600;font-size:14px}
+.pm-free{border:1px solid color-mix(in srgb,var(--ok) 35%,var(--line));background:color-mix(in srgb,var(--ok) 6%,var(--card));border-radius:14px;padding:12px 14px;margin-bottom:4px}
+.pm-free-h{margin:0 0 4px;font-weight:700;display:flex;gap:8px;align-items:center}
+.pm-free-h .tag{margin:0}
+.auto-inv{align-items:flex-start;margin:6px 0 12px}
+.auto-inv .sub{display:block;font-weight:400}
+.bankcard .bk-head{display:flex;gap:12px;align-items:center}
+.bankcard .bk-head>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bankcard .bk-head small{color:var(--muted);font-size:13.5px;line-height:1.35}
+.claims{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.claim-row{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
+.claim-row:last-child{border-bottom:0}
+.claim-row a{text-decoration:none;color:var(--text);min-width:0}
+.claim-row .sub{display:block;font-size:13px}
+.card.claim{border-color:var(--info);background:color-mix(in srgb,var(--info) 7%,var(--card))}
+.steps-mini{margin:6px 0 12px;padding-left:20px;line-height:1.5}
+.bk-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 12px;max-height:55vh;overflow:auto}
+.bk-row{display:flex;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--card)}
+.bk-row.m{border-color:color-mix(in srgb,var(--ok) 40%,var(--line))}
+.bk-tick{padding-top:2px}
+.bk-tick input{width:20px;height:20px}
+.bk-main{flex:1;min-width:0}
+.bk-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bk-top .tag{margin:0}
+.bk-desc{margin:3px 0 6px;font-size:13.5px;color:var(--muted);overflow-wrap:anywhere}
+.bk-main select{margin:0;width:100%}
+.checks label>span>.sub{display:block;font-weight:400;font-size:13.5px;margin-top:1px}
