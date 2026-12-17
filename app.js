@@ -1461,7 +1461,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 49</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 50</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1549,7 +1549,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 49</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 50</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -6700,6 +6700,88 @@ function readBankStatement(rows) {
   }
   return out;
 }
+// ---- PDF statements ----
+// Every line of text in a PDF, top to bottom, as words with their x position.
+async function pdfTextLines(file) {
+  const lib = await import(PDFJS);
+  lib.GlobalWorkerOptions.workerSrc = PDFJS.replace(/pdf\.min\.mjs$/, "pdf.worker.min.mjs");
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const pages = [];
+  for (let p = 1; p <= Math.min(doc.numPages, 80); p++) pages.push((await (await doc.getPage(p)).getTextContent()).items);
+  try { await doc.cleanup?.(); } catch { /* ignore */ }
+  return pdfItemsToLines(pages);
+}
+function pdfItemsToLines(pages) {
+  const out = [];
+  pages.forEach(items => {
+    const its = items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str, x: i.transform[4], y: i.transform[5], w: i.width || i.str.length * 5 }))
+      .sort((a, b) => b.y - a.y || a.x - b.x);
+    const lines = [];
+    for (const it of its) { let l = lines.find(z => Math.abs(z.y - it.y) <= 2.5); if (!l) { l = { y: it.y, items: [] }; lines.push(l); } l.items.push(it); }
+    lines.sort((a, b) => b.y - a.y).forEach(l => {
+      const words = [];
+      l.items.sort((a, b) => a.x - b.x).forEach(it => { const per = it.w / Math.max(1, it.s.length);
+        for (const m of it.s.matchAll(/\S+/g)) words.push({ t: m[0], x: it.x + m.index * per, w: m[0].length * per }); });
+      out.push(words);
+    });
+  });
+  return out;
+}
+// Reads a PDF statement into incoming payments: { date, amount, desc, unsure }.
+function readPdfStatement(lines) {
+  const MON = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
+  const all = lines.map(l => l.map(w => w.t).join(" ")).join("\n");
+  // The statement's year, for dates printed without one (e.g. "05 Jan").
+  const yrs = [...all.matchAll(new RegExp(`\\b\\d{1,2}\\s+${MON}\\s+(20\\d{2})\\b`, "gi"))].map(m => Number(m[2]))
+    .concat([...all.matchAll(/\b\d{1,2}\/\d{1,2}\/(20\d{2})\b/g)].map(m => Number(m[1])));
+  let year = yrs.length ? Math.min(...yrs) : new Date().getFullYear(), lastMonth = 0;
+  const isMoney = t => /^\(?[-+]?\$?\d{1,3}(,\d{3})*\.\d{2}\)?$/.test(t) || /^\(?[-+]?\$?\d+\.\d{2}\)?$/.test(t);
+  const money = (ws, k) => { let v = bankAmt(ws[k].t); const nx = ws[k + 1]?.t || "";
+    if (/^(CR|DR|Cr|Dr|-)$/.test(nx)) v = nx.toUpperCase() === "DR" || nx === "-" ? -Math.abs(v) : Math.abs(v); return v; };
+  const colOf = re => { for (const l of lines) { const w = l.find(x => re.test(x.t)); if (w && l.some(x => /^balance$/i.test(x.t))) return w.x + w.w / 2; } return null; };
+  const crX = colOf(/^(credits?|deposits?|in)$/i), drX = colOf(/^(debits?|withdrawals?|out)$/i);
+  const dateAt = ws => {
+    const a = ws[0]?.t || "", b = ws[1]?.t || "", c = ws[2]?.t || ""; let m;
+    if ((m = a.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/))) return { iso: `${m[3].length === 2 ? "20" + m[3] : m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`, n: 1 };
+    if ((m = a.match(/^(\d{1,2})[\s-]?([A-Za-z]{3})[a-z]*$/)) && MON3.includes(m[2].toLowerCase()) && /\d/.test(a) && /[a-z]/i.test(a)) return dm(m[1], m[2], /^20\d{2}$/.test(b) ? b : null, /^20\d{2}$/.test(b) ? 2 : 1);
+    if (/^\d{1,2}$/.test(a) && MON3.includes(b.slice(0, 3).toLowerCase()) && /^[A-Za-z]{3,9}\.?$/.test(b)) return dm(a, b, /^(20)?\d{2}$/.test(c) ? (c.length === 2 ? "20" + c : c) : null, /^(20)?\d{2}$/.test(c) ? 3 : 2);
+    return null;
+  };
+  function dm(d, mon, y, n) {
+    const mi = MON3.indexOf(mon.slice(0, 3).toLowerCase()) + 1;
+    if (!y) { if (lastMonth && mi < lastMonth - 6) year++; lastMonth = mi; y = year; } else { year = Number(y); lastMonth = mi; }
+    return { iso: `${y}-${String(mi).padStart(2, "0")}-${String(d).padStart(2, "0")}`, n };
+  }
+  const SKIP = /opening balance|closing balance|balance (brought|carried)|brought forward|carried forward|^total|totals|statement (begins|period)/i;
+  const CREDIT = /\b(transfer from|tfr from|trf from|from|deposit|direct credit|credit|osko|payid|refund|interest|received)\b/i;
+  const DEBIT = /\b(transfer to|tfr to|trf to|payment to|withdrawal|purchase|eftpos|visa|mastercard|debit|card|fee|bpay|atm)\b/i;
+  const out = []; let date = null, prevBal = null, last = null;
+  for (const ws of lines) {
+    const d = dateAt(ws); let rest = ws;
+    if (d) { date = d.iso; rest = ws.slice(d.n); }
+    const mk = rest.map((w, k) => isMoney(w.t) ? k : -1).filter(k => k >= 0);
+    const desc = rest.slice(0, mk.length ? mk[0] : rest.length).map(w => w.t).join(" ").trim();
+    if (!mk.length) { if (!d && last && desc && desc.length < 120 && !SKIP.test(desc) && !/^(date|page|\d+ of \d+)/i.test(desc)) last.desc = (last.desc + " " + desc).trim().slice(0, 300); continue; }
+    if (!date) { const v = money(rest, mk[mk.length - 1]); if (/opening|brought forward/i.test(desc)) prevBal = v; continue; }
+    if (SKIP.test(desc)) { if (/opening|brought forward/i.test(desc)) prevBal = money(rest, mk[mk.length - 1]); last = null; continue; }
+    let dir = 0, unsure = false;
+    // The rightmost amount is the balance when there are two or more; the one before it is the transaction.
+    const ai = mk.length > 1 ? mk[mk.length - 2] : mk[0], raw = rest[ai].t, amt = money(rest, ai), amount = Math.abs(amt);
+    const bal = mk.length > 1 ? money(rest, mk[mk.length - 1]) : null;
+    // 1. the balance went up or down by the amount
+    if (bal != null && prevBal != null) { if (Math.abs(bal - prevBal - amount) < 0.011) dir = 1; else if (Math.abs(prevBal - bal - amount) < 0.011) dir = -1; }
+    // 2. which column the amount sits in
+    if (!dir && crX != null && drX != null) { const cx = rest[ai].x + rest[ai].w / 2; dir = Math.abs(cx - crX) < Math.abs(cx - drX) ? 1 : -1; }
+    // 3. a + or - sign
+    if (!dir && /^\+/.test(raw)) dir = 1; else if (!dir && (/^-|^\(/.test(raw) || amt < 0)) dir = -1;
+    // 4. the wording (the club checks these)
+    if (!dir) { dir = DEBIT.test(desc) && !/transfer from|from /i.test(desc) ? -1 : CREDIT.test(desc) ? 1 : 0; unsure = true; }
+    if (bal != null) prevBal = bal;
+    if (dir >= 0 && amount > 0) { last = { date, amount: Math.round(amount * 100) / 100, desc, ...(dir === 0 || unsure ? { unsure: true } : {}) }; out.push(last); }
+    else last = null;
+  }
+  return out;
+}
 const bankPrint = l => `${l.date}|${l.amount.toFixed(2)}|${l.desc.toLowerCase().replace(/\s+/g, " ").slice(0, 120)}`;
 // Works out which invoice each payment is for. how: "ref" (invoice number and amount), "refdiff" (number, different amount),
 // "name" (amount + a name in the description), "amount" (only the amount fits, one invoice), "" (no idea).
@@ -6716,19 +6798,26 @@ function matchBankLines(lines, invoices) {
     const desc = r.desc.toLowerCase(), same = invoices.filter(i => !used.has(i.id) && Math.abs(Number(i.amount) - r.amount) < 0.01);
     const named = same.filter(i => words(i).some(w => desc.includes(w)));
     if (named.length === 1) { r.inv = named[0]; r.how = "name"; used.add(named[0].id); }
-    else if (!named.length && same.length === 1) { r.inv = same[0]; r.how = "amount"; used.add(same[0].id); }
+    else if (!named.length && same.length === 1 && !r.unsure) { r.inv = same[0]; r.how = "amount"; used.add(same[0].id); }
   }
-  return res;
+  return res.filter(r => !r.unsure || r.inv);
 }
 function bankImport(unpaid) {
   sheet("Match bank payments", `<p style="margin-top:0">Upload a statement from your bank and ${esc(APP)} finds the payments for your invoices.</p>
-    <ol class="steps-mini"><li>In your internet banking, open the account parents pay into.</li><li>Choose <b>Export</b> or <b>Download</b>, pick <b>CSV</b> and the last month or so.</li><li>Choose that file here.</li></ol>
-    <label>Bank statement (CSV)<input type="file" name="file" accept=".csv,.txt,text/csv" required></label>
+    <ol class="steps-mini"><li>In your internet banking, open the account parents pay into.</li><li>Download a <b>statement (PDF)</b>, or <b>export the transactions (CSV)</b> if your bank offers it.</li><li>Choose that file here.</li></ol>
+    <label>Bank statement (PDF or CSV)<input type="file" name="file" accept=".pdf,.csv,.txt,application/pdf,text/csv" required></label>
     <p class="note">Works with CommBank, Westpac, NAB, ANZ, Bendigo, ING, Macquarie and most others. Only money coming in is looked at, and nothing is changed until you check the list and confirm.</p>`, async f => {
     const file = f.file.files[0]; if (!file) throw new Error("Choose your bank statement file");
-    if (file.size > 5e6) throw new Error("That file is too big. Export a shorter date range.");
-    const lines = readBankStatement(parseCsv(await file.text()));
-    if (!lines.length) throw new Error("No money coming in was found in that file. Check it's a CSV statement export from your bank.");
+    if (file.size > 15e6) throw new Error("That file is too big. Download a shorter date range.");
+    const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
+    let lines;
+    if (isPdf) {
+      toast("Reading your statement…");
+      const text = await pdfTextLines(file).catch(() => { throw new Error("Couldn't open that PDF. If it has a password, save a copy without one, or try the CSV export."); });
+      if (!text.some(l => l.length)) throw new Error("That PDF is a scanned picture, so the text can't be read. Download the statement from internet banking instead of scanning it.");
+      lines = readPdfStatement(text);
+    } else lines = readBankStatement(parseCsv(await file.text()));
+    if (!lines.length) throw new Error(`No money coming in was found in that file. Check it's a statement for the account parents pay into${isPdf ? "" : ", exported as CSV"}.`);
     const done = new Set((await fetchAll(() => sb.from("bank_lines").select("fingerprint").order("id"))).map(x => x.fingerprint));
     const fresh = lines.filter(l => !done.has(bankPrint(l))), seenBefore = lines.length - fresh.length;
     setTimeout(() => bankResults(matchBankLines(fresh, unpaid), unpaid, seenBefore), 50);
@@ -7428,7 +7517,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 49</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 50</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
