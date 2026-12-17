@@ -1069,6 +1069,7 @@ async function route() {
     // Public pages: no login needed.
     if (page === "signup") return viewSignup(id);
     if (page === "form") return viewFillForm(id);
+    if (page === "paid") return viewPaidClaim(id, extra);
     if (page === "trial") return viewTrial(id);
     if (page === "join" && !(await sb.auth.getSession()).data.session) return viewJoin();
     if (page === "push-keys") return viewPushKeys();
@@ -1461,7 +1462,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 50</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 51</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1549,7 +1550,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 50</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 51</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -3062,6 +3063,33 @@ function consentBox(school, first) {
     I agree to ${esc(school || "the dojo")} storing these details${first ? ` about ${esc(first)}` : ""} securely in ${esc(APP)} to manage the membership.
     They're only seen by the ${clubWord()}${cfg.PRIVACY_URL ? ` (see the <a href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">privacy policy</a>)` : ""}.</label>
     <p class="note">Don't want your details stored online? Leave this unticked and ask the ${clubWord()} for a paper form.</p></div>`;
+}
+
+// From the "I've paid this" button in an invoice email. Opening the link changes nothing (email scanners open links);
+// the parent taps to confirm, and the club checks the money is in before marking it paid.
+async function viewPaidClaim(id, token) {
+  root.innerHTML = `<div class="public paidclaim"><p class="muted">Loading…</p></div>`;
+  const box = root.firstElementChild, UUIDRE = /^[0-9a-f-]{36}$/i;
+  const r = UUIDRE.test(id || "") && UUIDRE.test(token || "") ? await sb.rpc("invoice_claim_info", { p_invoice: id, p_token: token }) : { data: null };
+  const d = r.data;
+  if (!d) { box.innerHTML = `<h1>Link not found</h1><p class="muted">This link may be incomplete. Please check with your ${clubWord()}, or reply to the invoice email.</p>`; return; }
+  const no = "INV-" + String(d.number).padStart(4, "0"), head = `<p class="pc-club">${esc(d.school)}</p>
+    <div class="pc-inv"><span><b>${esc(no)}</b><span class="sub muted">${esc(d.description)} · due ${fmtDate(d.due_on)}</span></span><strong>${money(d.amount)}</strong></div>`;
+  const done = (title, msg) => { box.innerHTML = `${head}<div class="pc-done"><span class="pc-tick">✓</span><h1>${title}</h1><p>${msg}</p></div>`; };
+  if (d.paid) return done("Already paid. Thank you!", `${esc(d.school)} has marked ${esc(no)} as paid.`);
+  if (d.claimed_at) return done("Thanks, they know", `You let ${esc(d.school)} know you paid on ${fmtDate(d.claimed_at)}. They'll mark it paid once it shows in their account.`);
+  const pay = payBoxHtml({ payment_methods: d.pay || {} }, { number: d.number, amount: d.amount });
+  box.innerHTML = `${head}<h1>Have you paid this invoice?</h1>
+    <p class="muted">Tap the button once you've paid, and we'll let ${esc(d.school)} know. They'll mark it paid when the money shows in their account.</p>
+    <form id="pcf"><label>Anything they should know? (optional)<input name="note" maxlength="200" placeholder="e.g. Paid Friday from Sarah's account"></label>
+      <button class="btn big" type="submit">Yes, I've paid ${money(d.amount)}</button></form>
+    ${pay ? `<details class="pc-how"><summary>Not paid yet? How to pay</summary>${pay}</details>` : ""}`;
+  document.getElementById("pcf").onsubmit = async e => {
+    e.preventDefault(); const b = e.target.querySelector("button"); b.disabled = true; b.textContent = "Sending…";
+    const res = await sb.rpc("invoice_claim_paid", { p_invoice: id, p_token: token, p_note: e.target.note.value.trim() || null });
+    if (res.error || !res.data) { b.disabled = false; b.textContent = `Yes, I've paid ${money(d.amount)}`; toast("Couldn't send that just now. Please try again.", true); return; }
+    done("Thank you!", `We've let ${esc(d.school)} know you paid ${esc(no)}. They'll mark it paid once it shows in their account. You can close this page.`);
+  };
 }
 
 async function viewFillForm(token, previewId) {
@@ -7517,7 +7545,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 50</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 51</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));

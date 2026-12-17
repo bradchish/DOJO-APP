@@ -1301,3 +1301,15 @@ header.top{z-index:8}
 .bk-desc{margin:3px 0 6px;font-size:13.5px;color:var(--muted);overflow-wrap:anywhere}
 .bk-main select{margin:0;width:100%}
 .checks label>span>.sub{display:block;font-weight:400;font-size:13.5px;margin-top:1px}
+
+/* ---- Build 51: "I've paid" page from invoice emails ---- */
+.paidclaim{max-width:520px}
+.pc-club{margin:0 0 10px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.pc-inv{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 18px;background:var(--card)}
+.pc-inv .sub{display:block;font-size:13.5px;margin-top:2px}
+.pc-inv strong{font-size:20px}
+.paidclaim .btn.big{width:100%;justify-content:center;font-size:17px;padding:14px;margin-top:8px}
+.pc-how{margin-top:18px}
+.pc-how>summary{cursor:pointer;font-weight:600;color:var(--muted)}
+.pc-done{text-align:center;padding:18px 6px}
+.pc-tick{display:inline-grid;place-items:center;width:64px;height:64px;border-radius:50%;background:var(--ok-bg);color:var(--ok);font-size:32px;font-weight:700;margin-bottom:8px}
