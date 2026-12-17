@@ -1430,7 +1430,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 46</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 47</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1518,7 +1518,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 46</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 47</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -7152,7 +7152,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 46</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 47</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -7173,6 +7173,7 @@ async function viewSettings(id) {
     v.querySelectorAll(".sgroup").forEach(g => { g.hidden = g.dataset.sec !== solo; });
     const g = document.getElementById("set-" + solo); g.open = true;
     document.getElementById("set-title").textContent = g.querySelector(".sg-t b").textContent;
+    { const [n, h] = icHue(SET_ICONS[solo] || "sliders h-slate"); document.getElementById("set-title").insertAdjacentHTML("afterbegin", `<span class="trow-ic${h}" aria-hidden="true">${ico(n)}</span>`); }
     document.getElementById("set-line").textContent = g.querySelector(".sg-t small").textContent;
     const hb = g.querySelector("summary .help"); if (hb) document.getElementById("set-title").append(" ", hb);
     g.addEventListener("toggle", () => { if (!g.open) g.open = true; });
@@ -7183,8 +7184,11 @@ async function viewSettings(id) {
     const placed = new Set(SET_CATS.flatMap(c => c[1]));
     const cats = [...SET_CATS, ["More", [...info.keys()].filter(k => !placed.has(k))]];
     document.getElementById("set-menu").innerHTML = cats.map(([title, keys]) => { const ks = keys.filter(k => info.has(k)); return ks.length ? `<section class="set-cat"><h3 class="sec-h">${title}</h3><div class="card tlist">${ks.map(k =>
-      `<a class="trow" href="#/settings/${k}" data-k="${k}"><span class="trow-ic">${ico(SET_ICO[k] || "sliders")}</span><span class="trow-t"><b>${esc(info.get(k).t)}</b><small>${esc(info.get(k).l)}</small></span><span class="chev">${ico("chev")}</span></a>`).join("")}</div></section>` : ""; }).join("");
+      tRow(SET_ICO[k] || "sliders h-slate", `#/settings/${k}`, info.get(k).t, info.get(k).l, ` data-k="${k}"`)).join("")}</div></section>` : ""; }).join("");
     try { localStorage.setItem("kc-set-index", JSON.stringify({ sid: school.id, role: ctx.role || "owner", items: [...info].map(([k, x]) => ({ k, t: x.t, l: x.l, text: `${x.t} ${x.l} ${KEYS[k] || ""}`.toLowerCase() })) })); } catch { /* ignore */ }
+    const TOP = [["grading", "Belts & grading"], ["online", "Sign-up form"], ["plans", "Plans & prices"], ["checkin", "Self check-in"], ["staff", "Staff logins"], ["data", "Import & backups"]].filter(([k]) => info.has(k)).slice(0, 6);
+    if (TOP.length >= 3) document.getElementById("set-menu").insertAdjacentHTML("beforebegin", `<div class="mtiles set-tiles" id="set-tiles">${TOP.map(([k, t]) => { const [n, h] = icHue(SET_ICO[k]);
+      return `<a class="mtile" href="#/settings/${k}"><span class="mtile-ic${h}">${ico(n)}</span><b>${esc(t)}</b><small>${esc(info.get(k).l)}</small></a>`; }).join("")}</div>`);
     const more = moreItems();
     document.getElementById("set-menu").insertAdjacentHTML("beforeend", `<section class="set-cat set-more" hidden><h3 class="sec-h">On the More page</h3><div class="card tlist">${more.map((i, n) => tRow(i.ic, i.href, i.t, i.sub, ` data-m="${n}"`)).join("")}</div></section>`);
     const sq = document.getElementById("set-q");
@@ -7194,6 +7198,7 @@ async function viewSettings(id) {
       v.querySelectorAll("#set-menu .trow[data-m]").forEach(r => { const hit = !!q && searchHit(more[r.dataset.m].text, q); r.hidden = !hit; if (hit) shown++; });
       v.querySelectorAll(".set-cat").forEach(c => { c.hidden = !c.querySelector(".trow:not([hidden])"); });
       document.getElementById("set-none").hidden = shown > 0;
+      const tl = document.getElementById("set-tiles"); if (tl) tl.hidden = !!words.length;
     };
     runSearch();
     sq.oninput = runSearch;

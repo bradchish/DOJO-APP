@@ -1225,3 +1225,8 @@ header.top{z-index:8}
 .cls-time small{display:block;font-size:11px;font-weight:650;color:var(--muted);text-transform:uppercase}
 .cls-t{flex:1;min-width:0}
 .row.cls>.muted{margin-left:auto}
+/* Settings: tiles for the most-used, icon beside each page title */
+.set-tiles{margin:8px 0 2px}
+.set-tiles[hidden]{display:none}
+#set-title{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:none}
+#set-title .trow-ic{width:44px;height:44px}
