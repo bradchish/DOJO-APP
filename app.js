@@ -1430,7 +1430,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 47</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 48</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1518,7 +1518,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 47</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 48</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -2622,8 +2622,9 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
       ${kids.map(k => { const p = k.profile || {}; return `<form class="kidprof" data-prof="${k.id}"><div class="prof-top">${avatar(k, p, 64)}<div><strong>${esc(fullName(k))}</strong><p class="muted kid-belt">${beltOf(k, k.school)} ${esc(beltText(k))}</p></div></div>
         <div class="grid2"><label>Preferred name<input name="preferred_name" maxlength="40" value="${esc(p.preferred_name)}" placeholder="e.g. Johnny"></label>
           <label>Photo<input type="file" name="photo" accept="image/*"></label></div>
-        <label>Anything instructors should know (allergies, medical, anything else)<input name="instructor_note" maxlength="300" value="${esc(p.instructor_note)}" placeholder="e.g. Asthma: inhaler in bag"></label>
+        <label>Anything else instructors should know (health questions are under Health details)<input name="instructor_note" maxlength="300" value="${esc(p.instructor_note)}" placeholder="e.g. Asthma: inhaler in bag"></label>
         <div class="actions">${isStaff ? `<span class="note">Parents save this from their own login.</span>` : `<button class="btn small" type="submit">Save profile</button>${p.photo ? `<button class="btn ghost small" type="button" data-nophoto="${k.id}">Remove photo</button>` : ""}`}</div></form>`; }).join("")}</section>` : ""}
+    ${kids.length && !isStaff ? `<section class="card" id="p-health"><h2>Health details</h2><p class="note" style="margin-top:0">Keep these up to date so instructors can look after ${kids.length > 1 ? "your children" : esc(kids[0].first_name)} at training. Only you and the ${clubWord()} can see them.</p><div id="p-health-list"><p class="muted">Loading…</p></div></section>` : ""}
     ${invs.length ? `<section class="card" id="payments"><h2>Payments</h2>
       <p class="stat">${owing ? `Owing <b>${money(owing)}</b>` : "All paid up. Thank you!"}</p>
       ${invs.slice(0, 12).map(i => `<div class="hist"><span>${esc(i.description)} ${statusTag(i)}<span class="sub muted">${invNo(i)}${i.paid_on ? " · paid " + fmtDate(i.paid_on) : ""}</span></span><strong>${money(i.amount)}</strong></div>`).join("")}
@@ -2683,6 +2684,26 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
   if (!isStaff) main.querySelectorAll("form[data-prof]").forEach(f => {
     f.onsubmit = guard(async e => { e.preventDefault(); const file = f.photo.files[0]; await saveProf(f, file ? await photoToDataUrl(file) : undefined); });
     const np = f.querySelector("[data-nophoto]"); if (np) np.onclick = guard(() => saveProf(f, null));
+  });
+  // Health details: the same questions as the membership form; saving updates the record and lets the club know.
+  const hl = document.getElementById("p-health-list");
+  if (hl) sb.rpc("guardian_health").then(({ data: hs, error }) => {
+    if (error || !Array.isArray(hs)) { hl.innerHTML = `<p class="muted">Couldn't load health details just now.</p>`; return; }
+    const byId = new Map(hs.map(x => [x.id, x]));
+    hl.innerHTML = kids.map(k => { const h = byId.get(k.id) || {}, answered = Object.keys(h.health || {}).length;
+      return `<details class="hdetails" ${answered ? "" : "open"}><summary>${esc(k.first_name)}${answered ? ` <span class="muted">· ${esc(healthLine(h) || "No conditions")}</span>` : ` <span class="tag warn">Please fill in</span>`}</summary>
+        <form data-hkid="${k.id}">${healthBlockHtml("ph" + k.id.slice(0, 8), h)}<div class="actions"><button class="btn small" type="submit">Save ${esc(k.first_name)}'s health details</button></div></form></details>`; }).join("");
+    hl.querySelectorAll("form[data-hkid]").forEach(fm => fm.onsubmit = guard(async e => {
+      e.preventDefault();
+      const h = readHealthBlock(fm), k = kids.find(x => x.id === fm.dataset.hkid);
+      if (h.missing.length) return toast(`Please answer Yes or No for every question (${h.missing.length} left, e.g. ${h.missing[0]})`, true);
+      await q(sb.rpc("guardian_update_health", { p_student: k.id, p: { checks: h.checks, other: h.other, meds: h.meds } }));
+      pushStaff(k.school_id || k.school?.id, "profiles", `${k.first_name}'s health details were updated`, healthLine({ health: healthBool(h.checks), medical: h.other, medications: h.meds }).slice(0, 140) || "No conditions", "#/student/" + k.id);
+      const yes = Object.values(h.checks).includes("Yes");
+      fm.closest("details").querySelector("summary").innerHTML = `${esc(k.first_name)} <span class="muted">· ${esc(healthLine({ health: healthBool(h.checks), medical: h.other, medications: h.meds }) || "No conditions")}</span>`;
+      toast(yes ? `Saved. ${CLEARANCE_TEXT}` : `${k.first_name}'s health details saved. Thank you!`);
+      fm.closest("details").open = false;
+    }));
   });
   const form = document.getElementById("contact");
   if (form) form.onsubmit = guard(async e => {
@@ -2773,6 +2794,58 @@ async function bindParentAccess({ familyId = null, studentId = null, defaultEmai
 
 /* ---------- membership forms ---------- */
 // Field types a dojo can put on a form.
+/* ---------- health questions (the same list everywhere: forms, sign-up, student record, parents) ---------- */
+const HEALTH = [
+  ["Do they have, or have they ever had:", [["diabetes", "Diabetes"], ["asthma", "Asthma"], ["stroke", "Stroke"], ["heart", "Heart trouble"], ["injury", "Major injury"],
+    ["pregnant", "Currently pregnant"], ["arthritis", "Arthritis"], ["osteoporosis", "Osteoporosis"], ["thyroid", "Thyroid condition"], ["liver_kidney", "Liver or kidney disease"]]],
+  ["Do they experience:", [["chest_pain", "Chest pains"], ["short_breath", "Shortness of breath"], ["faint", "Fainting or dizziness"], ["breathing", "Breathing difficulty"],
+    ["ankles", "Swelling in ankles"], ["heart_racing", "Heart racing or skipping a beat"], ["leg_pain", "Sharp pain in legs"], ["fatigue", "Fatigue"], ["murmur", "Heart murmur"]]],
+  ["Risk factors:", [["smoke", "Smokes"], ["no_exercise", "Not used to regular exercise"], ["high_bp", "High blood pressure"], ["family_heart", "Heart attack or heart disease in the family"]]]
+];
+const HEALTH_LABEL = Object.fromEntries(HEALTH.flatMap(([, rows]) => rows));
+const HEALTH_RISK = new Set(HEALTH[2][1].map(([k]) => k));
+const CLEARANCE_TEXT = "If any answer is yes, please see a doctor and give the instructor a doctor's clearance within 2 weeks of starting training.";
+const isNoneText = t => !t || /^\s*(none|nil|no|n\/?a|nothing|-)\.?\s*$/i.test(t);
+const healthYes = st => HEALTH.flatMap(([, rows]) => rows.map(([k]) => k)).filter(k => st?.health?.[k] === true);
+const hasHealthNote = st => healthYes(st).length > 0 || !isNoneText(st?.medical) || !isNoneText(st?.medications);
+const needsClearance = st => healthYes(st).length > 0 && !st.clearance_on;
+// Short line for lists and check-in: "Asthma, Major injury · Ventolin".
+const healthLine = st => [healthYes(st).map(k => HEALTH_LABEL[k]).join(", "), isNoneText(st?.medical) ? "" : st.medical, isNoneText(st?.medications) ? "" : "Takes: " + st.medications].filter(Boolean).join(" · ");
+// The yes/no grid. prefix keeps radio names unique; checks = { key: true/false }.
+function healthGridHtml(prefix, checks = {}) {
+  return HEALTH.map(([title, rows]) => `<fieldset class="fyng hgrid"><legend>${esc(title)}</legend>${rows.map(([k, l]) => `<div class="yn-row"><span>${esc(l)}</span>
+    <label><input type="radio" name="${prefix}_${k}" data-hk="${k}" value="Yes" ${checks[k] === true ? "checked" : ""}>Yes</label><label><input type="radio" name="${prefix}_${k}" data-hk="${k}" value="No" ${checks[k] === false ? "checked" : ""}>No</label></div>`).join("")}</fieldset>`).join("");
+}
+// The full health block: grid, other conditions, medications.
+function healthBlockHtml(prefix, st = {}, req = "") {
+  return `<div class="hblock" data-hblock="${prefix}">${healthGridHtml(prefix, st.health || {})}
+    <label>Any other conditions, allergies or injuries${req}<textarea data-hf="other" rows="2" maxlength="2000" placeholder='e.g. Peanut allergy, sore left knee. Write "None" if there are none'>${esc(st.medical || "")}</textarea></label>
+    <label>Medications they take<textarea data-hf="meds" rows="2" maxlength="1000" placeholder="e.g. Ventolin puffer when needed">${esc(st.medications || "")}</textarea></label>
+    <p class="note">${esc(CLEARANCE_TEXT)}</p></div>`;
+}
+// Reads a health block. checks: { key: "Yes"/"No" } for answered rows; missing: labels not answered.
+function readHealthBlock(box) {
+  const checks = {}, missing = [];
+  HEALTH.forEach(([, rows]) => rows.forEach(([k, l]) => { const c = box.querySelector(`[data-hk="${k}"]:checked`); if (c) checks[k] = c.value; else missing.push(l); }));
+  return { checks, other: (box.querySelector('[data-hf="other"]')?.value || "").trim(), meds: (box.querySelector('[data-hf="meds"]')?.value || "").trim(), missing };
+}
+const healthBool = checks => Object.fromEntries(Object.entries(checks).map(([k, v]) => [k, v === "Yes"]));
+// Staff summary card on a student's page.
+function healthCardHtml(st) {
+  const yes = healthYes(st), answered = Object.keys(st.health || {}).length;
+  if (!answered && isNoneText(st.medical) && isNoneText(st.medications)) return `<div class="card hcard none"><span class="hc-ic">${ico("help")}</span><div><b>No health questions answered yet</b>
+    <small>Send the Student details form from People › Forms, or fill them in below.</small></div></div>`;
+  const cond = yes.filter(k => !HEALTH_RISK.has(k)), risk = yes.filter(k => HEALTH_RISK.has(k));
+  return `<div class="card hcard ${yes.length || !isNoneText(st.medical) ? "flag" : "ok"}"><span class="hc-ic">${yes.length || !isNoneText(st.medical) ? "⚕" : "✓"}</span><div>
+    <b>${yes.length || !isNoneText(st.medical) ? "Health" : "No health conditions"}</b>
+    ${cond.length ? `<div class="hc-chips">${cond.map(k => `<span class="tag warn">${esc(HEALTH_LABEL[k])}</span>`).join("")}</div>` : ""}
+    ${risk.length ? `<small>Risk factors: ${esc(risk.map(k => HEALTH_LABEL[k]).join(", "))}</small>` : ""}
+    ${isNoneText(st.medical) ? "" : `<small><b>Other:</b> ${esc(st.medical)}</small>`}
+    ${isNoneText(st.medications) ? "" : `<small><b>Medications:</b> ${esc(st.medications)}</small>`}
+    ${yes.length ? (st.clearance_on ? `<small class="hc-ok">✓ Doctor's clearance received ${fmtDate(st.clearance_on)}</small>` : `<small class="hc-warn">⚠ Doctor's clearance not received yet${st.health_updated_at ? ` (answered ${fmtDate(st.health_updated_at)})` : ""}</small>`) : ""}
+    ${st.health_updated_at ? `<small class="muted">Updated ${fmtDate(st.health_updated_at)}${{ parent: " by a parent", form: " from a form", signup: " at online sign-up", staff: " by staff" }[st.health_updated_by] || ""}</small>` : ""}</div></div>`;
+}
+
 // Where a form answer can be saved on the student's record (filled in by the database when a parent submits).
 const FIELD_MAPS = [["", "Nowhere (keep it on the form)"], ["first_name", "First name"], ["last_name", "Surname"], ["dob", "Date of birth"], ["email", "Email"], ["phone", "Phone"],
   ["address", "Home address"], ["emergency_name", "Emergency contact name"], ["emergency_phone", "Emergency contact phone"], ["medical", "Medical conditions or injuries"]];
@@ -2793,7 +2866,7 @@ function detailsTemplate() {
       f("heading", "Emergency contact"),
       f("text", "Emergency contact name", { required: true, maps: "emergency_name" }), f("phone", "Emergency contact phone", { required: true, maps: "emergency_phone" }),
       f("heading", "Health"),
-      f("textarea", "Medical conditions, allergies or injuries we should know about (write \"None\" if there aren't any)", { required: true, maps: "medical" }),
+      f("health", "Health questions", { required: true }),
       f("heading", "Photos"),
       f("yesno", "I give permission for photos and videos of the student to be used on the club's social media, website and promotional material.", { required: true }),
       f("checkbox", "These details are correct", { required: true })
@@ -2802,7 +2875,7 @@ function detailsTemplate() {
 }
 const FIELD_TYPES = [
   ["heading", "Section heading"], ["paragraph", "Text to read (e.g. terms)"], ["text", "Short answer"], ["textarea", "Long answer"],
-  ["date", "Date"], ["email", "Email"], ["phone", "Phone"], ["yesno", "Yes / No question"], ["yesno_group", "List of Yes / No questions"],
+  ["date", "Date"], ["email", "Email"], ["phone", "Phone"], ["yesno", "Yes / No question"], ["yesno_group", "List of Yes / No questions"], ["health", "Health questions (saved to the student's record)"],
   ["choice", "Pick one option"], ["checkbox", "Tick box (agree / consent)"], ["signature", "Signature"]];
 const fid = () => "f" + Math.random().toString(36).slice(2, 9);
 const formLink = token => `${appUrl()}#/form/${token}`;
@@ -2836,12 +2909,7 @@ function membershipTemplate() {
       f("heading", "Emergency contact"),
       f("text", "Emergency contact name", { required: true, maps: "emergency_name" }), f("phone", "Emergency contact phone", { required: true, maps: "emergency_phone" }),
       f("heading", "Medical questions"),
-      f("yesno_group", "Do you have, or have you ever had:", { options: ["Diabetes", "Asthma", "Stroke", "Heart trouble", "Major injury", "Arthritis", "Osteoporosis", "Thyroid condition", "Liver or kidney disease", "Currently pregnant"] }),
-      f("textarea", "Any other diseases or conditions"),
-      f("yesno_group", "Do you experience:", { options: ["Chest pains", "Shortness of breath", "Fainting or dizziness", "Breathing difficulty", "Swelling in ankles", "Heart racing or skipping a beat", "Sharp pain in legs", "Fatigue", "Heart murmur"] }),
-      f("textarea", "Medications you are taking"),
-      f("yesno_group", "Risk factors:", { options: ["Do you smoke?", "Not used to regular exercise", "High blood pressure", "Heart attack or heart disease in the family"] }),
-      f("paragraph", "", { text: "If you answered yes to any medical question or risk factor, please talk to your doctor and give your instructor a medical clearance within 2 weeks of starting training." }),
+      f("health", "Medical questions", { required: true }),
       f("heading", "Photos and social media"),
       f("yesno", "I give permission for photos and videos of me (or my child) to be used on the dojo's social media, website and promotional material.", { required: true }),
       f("heading", "Terms and waiver"),
@@ -2867,6 +2935,12 @@ function formFieldsHtml(fields, answers = {}, readOnly = false) {
       case "textarea": return readOnly ? roRow(fl.label, val(fl.id)) : `<label>${esc(fl.label)}${req}<textarea ${nm} rows="3" maxlength="2000" ${fl.required ? "required" : ""}>${esc(val(fl.id))}</textarea></label>`;
       case "yesno": return readOnly ? roRow(fl.label, val(fl.id)) : `<fieldset class="fyn"><legend>${esc(fl.label)}${req}</legend>
         <label class="inline-check"><input type="radio" name="${fl.id}" ${nm} value="Yes">Yes</label><label class="inline-check"><input type="radio" name="${fl.id}" ${nm} value="No">No</label></fieldset>`;
+      case "health": {
+        const a = val(fl.id) || {};
+        if (readOnly) { const st = { health: healthBool(a.checks || {}), medical: a.other, medications: a.meds };
+          return `<div class="ro"><p class="flabel">${esc(fl.label)}</p>${roRow("Answered yes", healthYes(st).map(k => HEALTH_LABEL[k]).join(", ") || "No to everything")}${roRow("Other conditions, allergies or injuries", a.other)}${roRow("Medications", a.meds)}</div>`; }
+        return `<div class="fhealth" ${nm}><p class="flabel">${esc(fl.label)}${req}</p>${healthBlockHtml("hq" + fl.id, { health: healthBool(a.checks || {}), medical: a.other, medications: a.meds }, req)}</div>`;
+      }
       case "yesno_group": {
         const a = val(fl.id) || {};
         if (readOnly) return `<div class="ro"><p class="flabel">${esc(fl.label)}</p>${(fl.options || []).map(o => `<div class="hist"><span>${esc(o)}</span><b class="${a[o] === "Yes" ? "yes" : ""}">${esc(a[o] || "–")}</b></div>`).join("")}</div>`;
@@ -2892,6 +2966,9 @@ function prefillAnswers(box, fields, answers) {
     const v = answers[fl.id]; if (v === undefined || v === null) continue;
     if (fl.type === "yesno") { const r = box.querySelector(`[data-fid="${fl.id}"][value="${v}"]`); if (r) r.checked = true; }
     else if (fl.type === "yesno_group") (fl.options || []).forEach((o, i) => { const r = box.querySelector(`input[name="${fl.id}_${i}"][value="${(v || {})[o]}"]`); if (r) r.checked = true; });
+    else if (fl.type === "health") { const hb = box.querySelector(`[data-fid="${fl.id}"]`); if (!hb || typeof v !== "object") continue;
+      Object.entries(v.checks || {}).forEach(([k, x]) => { const r = hb.querySelector(`[data-hk="${k}"][value="${x}"]`); if (r) r.checked = true; });
+      hb.querySelector('[data-hf="other"]').value = v.other || ""; hb.querySelector('[data-hf="meds"]').value = v.meds || ""; }
     else if (fl.type === "checkbox") { const c = box.querySelector(`[data-fid="${fl.id}"]`); if (c) c.checked = !!v; }
     else { const el = box.querySelector(`[data-fid="${fl.id}"]`); if (el && typeof v !== "object") el.value = v; }
   }
@@ -2901,6 +2978,13 @@ function collectAnswers(box, fields) {
   for (const fl of fields) {
     if (["heading", "paragraph", "signature"].includes(fl.type)) continue;
     if (fl.type === "yesno") { const c = box.querySelector(`[data-fid="${fl.id}"]:checked`); answers[fl.id] = c ? c.value : ""; }
+    else if (fl.type === "health") {
+      const hb = box.querySelector(`[data-fid="${fl.id}"]`); if (!hb) continue;
+      const h = readHealthBlock(hb);
+      answers[fl.id] = { checks: h.checks, other: h.other, meds: h.meds };
+      if (fl.required && h.missing.length) missing.push(`${fl.label} (${h.missing.length} not answered, e.g. ${h.missing[0]})`);
+      continue;
+    }
     else if (fl.type === "yesno_group") {
       const a = {};
       (fl.options || []).forEach((o, i) => { const c = box.querySelector(`input[name="${fl.id}_${i}"]:checked`); a[o] = c ? c.value : ""; });
@@ -3460,7 +3544,7 @@ async function viewCheckin() {
   const today = todayIso();
   const [classes, students, isOverdue, stats, trials, reviewCount, profs] = await Promise.all([
     q(sb.from("classes").select("*").eq("active", true)),
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,family_id,dob,rank_system,plan_id").eq("active", true).order("first_name")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,family_id,dob,rank_system,plan_id,health,medical,medications,clearance_on").eq("active", true).order("first_name")),
     overdueCheck(), loadStats(),
     q(sb.from("leads").select("id,name,student_name").eq("trial_date", today).in("status", ["new", "booked"])),
     sb.from("students").select("id", { count: "exact", head: true }).eq("needs_review", true).then(r => r.count || 0),
@@ -3563,7 +3647,7 @@ async function viewCheckin() {
         + (bk.get(s.id) === "booked" ? ` <span class="tag new">📌 Booked</span>` : bk.get(s.id) === "waitlist" ? ` <span class="tag">Waitlist</span>` : "");
       const pr = profs.get(s.id);
       return `<button class="row checkin ${on?"on":""}" data-id="${s.id}" aria-pressed="${on}">${avatar(s, pr, 42)}
-      <span class="ci-main"><strong>${esc(shownName(s, pr))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}</span></span>${pr?.instructor_note ? `<span class="sub ci-note">⚠ ${esc(pr.instructor_note)}</span>` : ""}</span><span class="tick">${on?"✓":""}</span></button>`;
+      <span class="ci-main"><strong>${esc(shownName(s, pr))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}</span></span>${pr?.instructor_note ? `<span class="sub ci-note">⚠ ${esc(pr.instructor_note)}</span>` : ""}${hasHealthNote(s) ? `<span class="sub ci-note ci-health">⚕ ${esc(healthLine(s))}${needsClearance(s) ? " · no doctor's clearance yet" : ""}</span>` : ""}</span><span class="tick">${on?"✓":""}</span></button>`;
     }).join("") || `<p class="muted">No match.</p>`;
   }
   async function loadAtt() {
@@ -3758,6 +3842,7 @@ async function staffAlerts(force) {
     sb.from("student_profiles").select("student_id,updated_at").eq("updated_by", "parent").gte("updated_at", since).then(ok),
     sb.from("files").select("id,student_id,title,created_at").eq("category", "Homework").is("reviewed_at", null).gte("created_at", since).then(ok),
     own ? sb.from("invoices").select("id,number,autopay_tried_at").is("paid_on", null).not("autopay_error", "is", null).gte("autopay_tried_at", since).then(ok) : []]);
+  const healthUp = await sb.from("students").select("id,first_name,last_name,health,medical,medications,health_updated_at,health_updated_by").in("health_updated_by", ["parent", "form", "signup"]).gte("health_updated_at", since).then(ok).catch(() => []);
   const S = new Map(studs.map(s => [s.id, s])), nm = id => S.get(id) ? fullName(S.get(id)) : "A student", items = [];
   const add = (k, icon, title, href, at) => { if (alertOn(n, k)) items.push({ k, icon, title, href, at }); };
   threads.filter(t => unreadOf(t, reads)).forEach(t => add("messages", "💬", `${t.kind === "group" ? "Dojo chat" : esc(t.title || t.person)}: ${esc((t.last_body || "").slice(0, 80))}`, "#/inbox/" + t.id, t.last_at));
@@ -3768,6 +3853,7 @@ async function staffAlerts(force) {
   studs.filter(s => isBirthday(s.dob, today)).forEach(s => add("birthdays", "🎂", `<b>${esc(fullName(s))}</b> has a birthday today${ageOn(s.dob) ? ` (${ageOn(s.dob)})` : ""}`, "#/student/" + s.id, today + "T00:00:00"));
   Object.entries(allow).filter(([, a]) => !a.off && a.used >= a.limit).forEach(([id, a]) => add("allowance", "🎫", `<b>${esc(nm(id))}</b> has used ${a.used} of ${a.limit} class${a.limit === 1 ? "" : "es"} ${esc(a.label)}`, "#/student/" + id, today + "T00:00:00"));
   profs.forEach(p => add("profiles", "👤", `A parent updated <b>${esc(nm(p.student_id))}</b>'s profile`, "#/student/" + p.student_id, p.updated_at));
+  healthUp.forEach(st => add("profiles", "⚕", `<b>${esc(fullName(st))}</b>'s health details were ${st.health_updated_by === "signup" ? "given at sign-up" : "updated"}${healthYes(st).length ? `: ${esc(healthYes(st).map(k => HEALTH_LABEL[k]).join(", "))}` : ""}`, "#/student/" + st.id, st.health_updated_at));
   hw.forEach(f => add("homework", "🎥", `<b>${esc(nm(f.student_id))}</b> sent a homework video: ${esc(f.title)}`, "#/homework", f.created_at));
   apf.forEach(i => add("autopay", "⚠️", `Automatic payment failed for <b>${esc(invNo(i))}</b>`, "#/invoice/" + i.id, i.autopay_tried_at));
   if (own && overdue) add("overdue", "💳", `<b>${overdue}</b> invoice${overdue === 1 ? " is" : "s are"} overdue`, "#/payments", today + "T00:00:00");
@@ -3899,7 +3985,7 @@ function pGuide(main, data, { kids }) {
 async function viewStudents(startFilter) {
   const v = loading();
   const [students, stats, isOverdue, plans, usage] = await Promise.all([
-    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted,hold_from,hold_until,rank_system, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
+    fetchAll(() => sb.from("students").select("id,first_name,last_name,email,phone,dob,belt,stripes,active,joined,family_id,plan_id,needs_review,last_contacted,hold_from,hold_until,rank_system,health,medical,medications,clearance_on, families(name,payer_name,payer_email,payer_phone)").order("first_name").order("id")),
     loadStats(), overdueCheck(), loadPlans(), isOwner() ? loadUsage() : null
   ]);
   const P = new Map(plans.map(p => [p.id, p]));
@@ -3917,8 +4003,8 @@ async function viewStudents(startFilter) {
     students.forEach(s => { const k = `${s.first_name} ${s.last_name}`.toLowerCase().replace(/[^a-z0-9]/g, ""); if (k) groups.set(k, [...(groups.get(k) || []), s]); });
     groups.forEach(g => { if (g.length < 2) return; const dobs = new Set(g.map(s => s.dob).filter(Boolean)); if (dobs.size <= 1) g.forEach(s => dupIds.add(s.id)); });
   }
-  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],...(dupIds.size ? [["dupes","Doubled up"]] : []),["archived","Archived"]];
-  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), hold: s => s.active && (onHold(s) || !!holdTag(s)), dupes: s => dupIds.has(s.id), archived: s => !s.active };
+  const FILTERS = [["active","Active"],["lapsed","Not seen"],["review","New sign-ups"],...(isOwner() ? [["overdue","Overdue"]] : []),["hold","On hold"],["health","Health"],...(dupIds.size ? [["dupes","Doubled up"]] : []),["archived","Archived"]];
+  const match = { active: s => s.active, lapsed: isLapsed, review: s => s.needs_review, overdue: s => s.active && isOverdue(s), hold: s => s.active && (onHold(s) || !!holdTag(s)), dupes: s => dupIds.has(s.id), health: s => s.active && hasHealthNote(s), archived: s => !s.active };
   const counts = Object.fromEntries(FILTERS.map(([k]) => [k, students.filter(match[k]).length]));
   let term = "", filter = match[startFilter] ? startFilter : counts.review ? "review" : "active", selecting = false;
   const sel = new Set();
@@ -3953,6 +4039,7 @@ async function viewStudents(startFilter) {
       review: `<b>${counts.review}</b> signed up online. Open each one to check their details.`,
       overdue: `<b>${counts.overdue}</b> with an overdue payment`,
       archived: `<b>${counts.archived}</b> archived`,
+      health: `<b>${counts.health}</b> active student${counts.health === 1 ? "" : "s"} with a health condition, allergy, injury or medication${(() => { const n = students.filter(x => x.active && needsClearance(x)).length; return n ? `, <b>${n}</b> still need a doctor's clearance` : ""; })()}.`,
       dupes: `<b>${counts.dupes}</b> students who appear more than once (same name and birthday), usually from importing twice. Open each copy to see which has their classes, then select the extra copies and tap <b>Delete</b>.`
     }[filter];
     if (!students.length) { list.innerHTML = `<div class="empty"><h2>No students yet</h2><p>Add your first student, or share your online sign-up form from Settings.</p><a class="btn" href="#/student/new">Add student</a></div>`; return; }
@@ -3962,14 +4049,15 @@ async function viewStudents(startFilter) {
       const tags = (s.active ? "" : ' <span class="tag off">Archived</span>')
         + (s.needs_review ? ' <span class="tag new">New sign-up</span>' : "")
         + (isLapsed(s) && filter !== "lapsed" ? ' <span class="tag warn">Not seen</span>' : "") + holdTag(s)
-        + (isOverdue(s) ? ' <span class="tag warn">Payment overdue</span>' : "");
+        + (isOverdue(s) ? ' <span class="tag warn">Payment overdue</span>' : "")
+        + (s.active && hasHealthNote(s) ? ` <span class="tag health" title="${esc(healthLine(s))}">⚕ Health</span>` : "") + (s.active && needsClearance(s) ? ' <span class="tag warn">Needs clearance</span>' : "");
       const plan = (s.dob ? ", age " + ageOn(s.dob) : "") + (s.plan_id && P.get(s.plan_id) ? ", " + P.get(s.plan_id).name : "");
       const fam = (s.families ? ", " + s.families.name : "") + (filter === "dupes" ? `, ${stats.get(s.id)?.total_classes || 0} classes` : "");
       if (selecting) return `<label class="inv pick ${sel.has(s.id) ? "on" : ""}"><input type="checkbox" data-sel="${s.id}" ${sel.has(s.id) ? "checked" : ""}>
         <span><strong>${esc(fullName(s))}</strong>${tags}<span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span></span></label>`;
       const nudge = filter === "lapsed" ? `<div class="actions">${nudgeButtons(s)}${s.last_contacted ? `<span class="note">Messaged ${daysAgo(s.last_contacted) === 0 ? "today" : daysAgo(s.last_contacted) + " days ago"}</span>` : ""}</div>` : "";
       return `<div class="inv"><a class="srow" href="#/student/${s.id}">${initialsAv(s)}<span class="srow-t"><strong>${esc(fullName(s))}</strong>${tags}
-        <span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span><span class="sub">Last seen: ${seen}</span></span></a>${nudge}</div>`;
+        <span class="sub belt-line">${beltOf(s)}<span>${esc(beltText(s))}${esc(plan)}${esc(fam)}</span></span>${filter === "health" ? `<span class="sub hline">⚕ ${esc(healthLine(s) || "Answered")}</span>` : ""}<span class="sub">Last seen: ${seen}</span></span></a>${nudge}</div>`;
     }).join("") || `<p class="muted">Nobody here.</p>`;
   }
   document.getElementById("s-q").oninput = e => { term = e.target.value; draw(); };
@@ -4161,6 +4249,7 @@ async function viewStudent(id, leadId) {
       <button class="btn small" id="reviewed" style="margin-top:10px">Mark as checked</button></div>` : ""}
     ${!isNew && s.active && awayDays > LAPSED_DAYS ? `<div class="card notice"><p><strong>Not seen for ${awayDays} days.</strong>${s.last_contacted ? ` Messaged ${fmtDate(s.last_contacted)}.` : ""}</p>
       <div class="actions" id="nudge">${nudgeButtons(s)}</div></div>` : ""}
+    ${isNew ? "" : healthCardHtml(s)}
     ${isNew ? "" : parentAccessBox()}
     <form id="sf" class="card">
       <p class="flabel sf-h">Details</p>
@@ -4175,7 +4264,10 @@ async function viewStudent(id, leadId) {
       <div class="grid2"><label>Name<input name="emergency_name" value="${esc(s.emergency_name)}" aria-label="Emergency contact name"></label>
       <label>Phone<input type="tel" name="emergency_phone" value="${esc(s.emergency_phone)}" aria-label="Emergency phone"></label></div>
       <label>Home address<input name="address" maxlength="300" value="${esc(s.address)}" autocomplete="street-address"></label>
-      <label>Medical conditions or injuries<textarea name="medical" rows="2" maxlength="2000" placeholder="e.g. Asthma, uses a puffer">${esc(s.medical)}</textarea></label>
+      <h3 class="fh">Health</h3>
+      <div id="s-health">${healthBlockHtml("sh", s)}</div>
+      <label>Doctor's clearance received<input type="date" name="clearance_on" value="${esc(s.clearance_on || "")}" max="${todayIso()}"></label>
+      <p class="note" style="margin-top:-6px">Keep a copy on their record under Documents.</p>
       ${isNew ? "" : `<div class="actions sec-save"><button class="btn small" type="submit">Save</button></div>`}
       <p class="flabel sf-h">Membership</p>
       <div class="grid2"><label>Plan<select name="plan_id">${opt("", plans.length ? "No plan (usual fee)" : "No plans yet", s.plan_id)}${plans.map(p => opt(p.id, planLabel(p), s.plan_id)).join("")}</select></label>
@@ -4246,7 +4338,10 @@ async function viewStudent(id, leadId) {
       email: nullIfEmpty(f.email.value), phone: nullIfEmpty(f.phone.value), dob: nullIfEmpty(f.dob.value),
       joined: f.joined.value, emergency_name: nullIfEmpty(f.emergency_name.value),
       emergency_phone: nullIfEmpty(f.emergency_phone.value), notes: nullIfEmpty(f.notes.value),
-      address: nullIfEmpty(f.address.value), medical: nullIfEmpty(f.medical.value),
+      address: nullIfEmpty(f.address.value), clearance_on: nullIfEmpty(f.clearance_on.value),
+      ...(() => { const h = readHealthBlock(document.getElementById("s-health")), health = healthBool(h.checks);
+        const changed = JSON.stringify(health) !== JSON.stringify(Object.fromEntries(Object.entries(s.health || {}).filter(([k]) => HEALTH_LABEL[k]))) || (h.other || null) !== (s.medical || null) || (h.meds || null) !== (s.medications || null);
+        return { health, medical: nullIfEmpty(h.other), medications: nullIfEmpty(h.meds), ...(changed ? { health_updated_at: new Date().toISOString(), health_updated_by: "staff" } : {}) }; })(),
       plan_id: nullIfEmpty(f.plan_id.value), family_id: nullIfEmpty(f.family_id.value)
     };
     if (f.rank_system) rec.rank_system = nullIfEmpty(f.rank_system.value);
@@ -4813,7 +4908,8 @@ const IMPORT_FIELDS = [
   ["stripes", "Stripes", ["stripes", "stripe", "tips", "degrees", "stripe count"]],
   ["status", "Status (active or not)", ["status", "member status", "membership status", "client status", "active", "contact type", "member type", "type", "student status"]],
   ["plan", "Membership or plan", ["membership", "plan", "membership name", "program", "programme", "pricing option", "membership type", "package", "membership plan", "current membership"]],
-  ["medical", "Medical or injuries", ["medical", "medical conditions", "medical notes", "medical information", "allergies", "injuries", "health", "health conditions", "medication"]],
+  ["medical", "Medical, allergies or injuries", ["medical", "medical conditions", "medical notes", "medical information", "allergies", "injuries", "health", "health conditions", "other conditions", "any other diseases/conditions"]],
+  ["medications", "Medications", ["medication", "medications", "medicines", "medication taken", "medications taken", "please list the medication you are taking"]],
   ["notes", "Notes", ["notes", "note", "comments", "comment", "additional information", "other information"]],
   ["address", "Address (any address columns)", ["address", "street", "street address", "address 1", "address line 1", "address line 2", "suburb", "city", "town", "postcode", "post code", "zip", "zip code", "state"]]];
 const ATT_FIELDS = [
@@ -4977,7 +5073,7 @@ async function viewImport() {
             ${k === "address" ? "" : opt("", "Not in my file")}${st.headers.map((h, i) => `<option value="${i}" ${(Array.isArray(st.map[k]) ? st.map[k].includes(i) : st.map[k] === i) ? "selected" : ""}>${esc(h)}</option>`).join("")}</select></label>
             <span class="map-eg">${esc(sample.map(r => val(r, k)).filter(Boolean).slice(0, 2).join(" · ").slice(0, 60))}</span></div>`).join("")}
           <label>Dates in the file look like<select id="im-order">${opt("dmy", "25/12/2015 (day first, Australian)", st.order)}${opt("mdy", "12/25/2015 (month first, American)", st.order)}</select></label></div>
-        <p class="note">Columns you don't match are left behind. Medical, address and notes columns are added to each student's notes.</p>`;
+        <p class="note">Columns you don't match are left behind. Medical, medications and address columns go into each student's health and contact details; notes go into their notes.</p>`;
     }
     if (st.step === 2 && (st.what === "members" || attBelts())) {
       const raw = [...new Set(st.rows.map(r => cleanRank(val(r, "belt"))).filter(Boolean))].sort((a, b) => rankSortKey(a) - rankSortKey(b) || a.localeCompare(b));
@@ -5080,7 +5176,7 @@ function cleanRank(b) {
         payer_name: pname || null, payer_email: pemail || null, payer_phone: pphone || null });
       if (fkey) { const F = out.families.get(fkey); F.payer_email = F.payer_email || pemail || null; F.payer_phone = F.payer_phone || pphone || null; F.payer_name = F.payer_name || pname || null; }
       out.students.push({ fkey, row: { first_name: first, last_name: last, email: email || null, phone: val(r, "phone") || null, dob, joined: joined || today,
-        belt, stripes, address: nullIfEmpty(val(r, "address").slice(0, 300)), medical: nullIfEmpty(val(r, "medical").slice(0, 2000)), emergency_name: nullIfEmpty(val(r, "emergency_name")), emergency_phone: nullIfEmpty(val(r, "emergency_phone")),
+        belt, stripes, address: nullIfEmpty(val(r, "address").slice(0, 300)), medical: nullIfEmpty(val(r, "medical").slice(0, 2000)), medications: nullIfEmpty(val(r, "medications").slice(0, 1000)), emergency_name: nullIfEmpty(val(r, "emergency_name")), emergency_phone: nullIfEmpty(val(r, "emergency_phone")),
         plan_id: pl?.id || null, notes, active: status !== "inactive", archived_on: status === "inactive" ? today : null } });
     });
     return out;
@@ -7152,7 +7248,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 47</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 48</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -8428,7 +8524,8 @@ function viewSignup(schoolId) {
     const plans = school.plans || [];
     const personRow = n => `<div class="person card" data-n="${n}"><div class="grid2"><label>First name<input name="first_name" required maxlength="60"></label>
       <label>Last name<input name="last_name" maxlength="60"></label></div>
-      <div class="grid2"><label>Date of birth<input type="date" name="dob" max="${todayIso()}"></label>${n ? `<div style="align-self:end;margin-bottom:12px"><button type="button" class="btn ghost small rm-person">Remove</button></div>` : ""}</div></div>`;
+      <div class="grid2"><label>Date of birth<input type="date" name="dob" max="${todayIso()}"></label>${n ? `<div style="align-self:end;margin-bottom:12px"><button type="button" class="btn ghost small rm-person">Remove</button></div>` : ""}</div>
+      <details class="hdetails" open><summary>Health questions for this person</summary>${healthBlockHtml("sp" + n)}</details></div>`;
     box.innerHTML = `<h1>Join ${esc(school.name)}</h1><p class="muted" style="margin-bottom:18px">Takes about 3 minutes. Parents: you can sign up all your children at once.</p>
       <form id="jf" novalidate>
         <h3>Who's training?</h3>
@@ -8441,7 +8538,6 @@ function viewSignup(schoolId) {
         <label>Mobile<input type="tel" name="phone" maxlength="40" autocomplete="tel"></label></div>
         <h3>Emergency contact</h3>
         <div class="grid2"><label>Name<input name="emergency_name" maxlength="100"></label><label>Phone<input type="tel" name="emergency_phone" maxlength="40"></label></div>
-        <label>Injuries or medical conditions we should know about<textarea name="medical" rows="3" maxlength="1000"></textarea></label>
         ${plans.length ? `<label>Membership plan<select name="plan_id">${opt("", "Not sure yet")}${plans.map(p => opt(p.id, planLabel(p))).join("")}</select></label>` : ""}
         <h3>Waiver</h3>
         <div class="waiver">${esc(school.waiver_text)}</div>
@@ -8472,9 +8568,13 @@ function viewSignup(schoolId) {
     document.getElementById("sig-clear").onclick = () => pad.clear();
     f.onsubmit = async e => {
       e.preventDefault();
-      const rows = [...people.querySelectorAll(".person")].map(p => ({
-        first_name: p.querySelector("[name=first_name]").value.trim(), last_name: p.querySelector("[name=last_name]").value.trim(), dob: p.querySelector("[name=dob]").value }));
+      const rows = [...people.querySelectorAll(".person")].map(p => { const h = readHealthBlock(p);
+        return { first_name: p.querySelector("[name=first_name]").value.trim(), last_name: p.querySelector("[name=last_name]").value.trim(), dob: p.querySelector("[name=dob]").value,
+          health: h.checks, medical: h.other, meds: h.meds, _missing: h.missing }; });
       if (rows.some(r => !r.first_name)) return publicError(box, "Please enter a first name for everyone training.");
+      const unanswered = rows.find(r => r._missing.length);
+      if (unanswered) return publicError(box, `Please answer every health question for ${unanswered.first_name} (Yes or No). Not answered yet: ${unanswered._missing.slice(0, 3).join(", ")}${unanswered._missing.length > 3 ? "…" : ""}`);
+      rows.forEach(r => delete r._missing);
       if (!f.payer_name.value.trim()) return publicError(box, "Please enter your full name.");
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email.value.trim())) return publicError(box, "Please enter a valid email address.");
       if (!pad.has()) return publicError(box, "Please sign in the signature box.");
@@ -8484,7 +8584,7 @@ function viewSignup(schoolId) {
       const btn = f.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "Sending…";
       const p = {
         people: rows, self: f.self.checked, payer_name: f.payer_name.value, email: f.email.value, phone: f.phone.value,
-        emergency_name: f.emergency_name.value, emergency_phone: f.emergency_phone.value, medical: f.medical.value,
+        emergency_name: f.emergency_name.value, emergency_phone: f.emergency_phone.value,
         plan_id: f.plan_id ? f.plan_id.value : "", signed_name: f.signed_name.value, agree: true, consent: true, signature: pad.data(), website: f.website.value
       };
       const { error } = await sb.rpc("submit_signup", { p_school: schoolId, p });

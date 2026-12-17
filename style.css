@@ -1230,3 +1230,27 @@ header.top{z-index:8}
 .set-tiles[hidden]{display:none}
 #set-title{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:none}
 #set-title .trow-ic{width:44px;height:44px}
+
+/* ---- Build 48: health details ---- */
+.hgrid{margin:10px 0}
+.hgrid .yn-row span{flex:1}
+.hblock>.note{margin-top:-4px}
+.hdetails{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:12px 0 4px;background:var(--bg)}
+.hdetails>summary{cursor:pointer;font-weight:650;padding:4px 0}
+.hdetails[open]>summary{margin-bottom:6px}
+.fhealth{margin:6px 0 14px}
+.hcard{display:flex;gap:14px;align-items:flex-start}
+.hcard>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.hcard small{font-size:14px;line-height:1.4}
+.hc-ic{flex:none;display:grid;place-items:center;width:42px;height:42px;border-radius:12px;font-size:24px;font-weight:700;background:var(--soft);color:var(--muted)}
+.hcard.flag{border-color:var(--warn-line);background:var(--warn-bg)}
+.hcard.flag .hc-ic{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+.hcard.ok .hc-ic{background:var(--ok-bg);color:var(--ok)}
+.hcard.none{border-style:dashed}
+.hc-chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0}
+.hc-chips .tag{margin:0}
+.hc-warn{color:var(--warn);font-weight:650}
+.hc-ok{color:var(--ok);font-weight:650}
+.tag.health{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn);border-color:transparent}
+.ci-health{color:var(--warn)}
+.hline{color:var(--warn)}
