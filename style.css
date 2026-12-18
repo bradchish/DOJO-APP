@@ -1290,16 +1290,6 @@ header.top{z-index:8}
 .claim-row .sub{display:block;font-size:13px}
 .card.claim{border-color:var(--info);background:color-mix(in srgb,var(--info) 7%,var(--card))}
 .steps-mini{margin:6px 0 12px;padding-left:20px;line-height:1.5}
-.bk-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 12px;max-height:55vh;overflow:auto}
-.bk-row{display:flex;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--card)}
-.bk-row.m{border-color:color-mix(in srgb,var(--ok) 40%,var(--line))}
-.bk-tick{padding-top:2px}
-.bk-tick input{width:20px;height:20px}
-.bk-main{flex:1;min-width:0}
-.bk-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.bk-top .tag{margin:0}
-.bk-desc{margin:3px 0 6px;font-size:13.5px;color:var(--muted);overflow-wrap:anywhere}
-.bk-main select{margin:0;width:100%}
 .checks label>span>.sub{display:block;font-weight:400;font-size:13.5px;margin-top:1px}
 
 /* ---- Build 51: "I've paid" page from invoice emails ---- */
@@ -1313,3 +1303,36 @@ header.top{z-index:8}
 .pc-how>summary{cursor:pointer;font-weight:600;color:var(--muted)}
 .pc-done{text-align:center;padding:18px 6px}
 .pc-tick{display:inline-grid;place-items:center;width:64px;height:64px;border-radius:50%;background:var(--ok-bg);color:var(--ok);font-size:32px;font-weight:700;margin-bottom:8px}
+/* Build 52: scheduled emails on Payments */
+.schedcard .bk-head{display:flex;gap:12px;align-items:center}
+.schedcard .bk-head>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.schedcard .bk-head small{color:var(--muted);font-size:13.5px;line-height:1.35}
+.sched-list{margin-top:10px;border-top:1px solid var(--line)}
+.sched-row{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.sched-row:last-of-type{border-bottom:0}
+.sched-d{flex:none;min-width:78px;font-weight:700;font-size:13.5px;color:var(--h,var(--accent));padding-top:1px}
+.sched-m{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.sched-m small{color:var(--muted);font-size:13.5px}
+.sched-m details{margin-top:4px;font-size:13.5px}
+.sched-m details p{margin:4px 0 0}
+.sched-list .linkbtn{margin-top:8px}
+/* Build 52: health questions as a dropdown */
+.hsel-l select{margin-top:4px}
+.hlist{margin:6px 0 10px;font-size:14px}
+.hlist summary{cursor:pointer;color:var(--accent);font-weight:600}
+.hlist-g{margin:8px 0 2px;font-weight:700;font-size:13.5px}
+.hlist-n{margin:0;font-size:13.5px}
+.hpick{margin:6px 0 4px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.hpick .hgrid{border:0;padding:0;margin:0 0 8px}
+.hpick .hgrid legend{font-weight:700;font-size:14px;padding:0;margin-bottom:4px}
+.hpick .hchk{display:flex;padding:6px 0;margin:0;font-size:15px;color:var(--text)}
+.hpick .hchk input{width:20px;height:20px;min-height:0}
+/* Build 52: who a class is for */
+.elig{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.elig-belts{margin:4px 0 6px}
+.elig-belts{display:flex!important;flex-wrap:wrap;gap:8px}
+.elig-belts .day-chip span{white-space:nowrap;padding:10px 14px}
+.elig .note{margin-bottom:8px}
+.ci-hidden{margin:6px 0 10px}
+.hpick .hgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));column-gap:14px}
+.hpick .hchk{padding:5px 0}

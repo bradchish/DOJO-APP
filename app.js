@@ -1462,7 +1462,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 51</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 52</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1550,7 +1550,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 51</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 52</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -2029,7 +2029,7 @@ function paymentSettingsHtml(sc) {
   const m = sc.payment_methods || {};
   const on = (k, label, body = "") => `<div class="pm"><label class="inline-check"><input type="checkbox" name="pm_${k}" ${m[k]?.on ? "checked" : ""}><b>${label}</b></label>${body ? `<div class="pm-body">${body}</div>` : ""}</div>`;
   return `<div class="pm-free"><p class="pm-free-h">Free: straight into your bank account <span class="tag ok">No fees</span></p>
-    <p class="note" style="margin-top:0">Parents pay by PayID or bank transfer using the invoice number as the reference. Upload your bank statement in Payments and ${esc(APP)} marks the invoices paid for you.</p>
+    <p class="note" style="margin-top:0">Parents pay by PayID or bank transfer using the invoice number as the reference, then tap "I've paid" in the email or app. You check your bank and confirm in Payments.</p>
     ${on("payid", "PayID", `<div class="grid2"><label>PayID (email, mobile or ABN)<input name="pm_payid_id" value="${esc(m.payid?.id)}" maxlength="100"></label><label>Name it shows<input name="pm_payid_name" value="${esc(m.payid?.name)}" maxlength="80"></label></div>`)}
     ${on("bank", "Bank transfer", `<label>Account name<input name="pm_bank_name" value="${esc(m.bank?.name)}" maxlength="80"></label>
       <div class="grid2"><label>BSB<input name="pm_bank_bsb" value="${esc(m.bank?.bsb)}" maxlength="10" inputmode="numeric"></label><label>Account number<input name="pm_bank_account" value="${esc(m.bank?.account)}" maxlength="20" inputmode="numeric"></label></div>`)}</div>
@@ -2753,7 +2753,7 @@ async function pMe(main, data, { refresh, kids, prof, isStaff, schools }) {
     hl.querySelectorAll("form[data-hkid]").forEach(fm => fm.onsubmit = guard(async e => {
       e.preventDefault();
       const h = readHealthBlock(fm), k = kids.find(x => x.id === fm.dataset.hkid);
-      if (h.missing.length) return toast(`Please answer Yes or No for every question (${h.missing.length} left, e.g. ${h.missing[0]})`, true);
+      if (h.missing.length) return toast(`Health questions: please ${h.missing[0]}`, true);
       await q(sb.rpc("guardian_update_health", { p_student: k.id, p: { checks: h.checks, other: h.other, meds: h.meds } }));
       pushStaff(k.school_id || k.school?.id, "profiles", `${k.first_name}'s health details were updated`, healthLine({ health: healthBool(h.checks), medical: h.other, medications: h.meds }).slice(0, 140) || "No conditions", "#/student/" + k.id);
       const yes = Object.values(h.checks).includes("Yes");
@@ -2868,10 +2868,30 @@ const hasHealthNote = st => healthYes(st).length > 0 || !isNoneText(st?.medical)
 const needsClearance = st => healthYes(st).length > 0 && !st.clearance_on;
 // Short line for lists and check-in: "Asthma, Major injury · Ventolin".
 const healthLine = st => [healthYes(st).map(k => HEALTH_LABEL[k]).join(", "), isNoneText(st?.medical) ? "" : st.medical, isNoneText(st?.medications) ? "" : "Takes: " + st.medications].filter(Boolean).join(" · ");
-// The yes/no grid. prefix keeps radio names unique; checks = { key: true/false }.
+// The health questions as a dropdown: "No, none of these" or "Yes", which opens the list to tick.
+// prefix keeps names unique; checks = { key: true/false }.
 function healthGridHtml(prefix, checks = {}) {
-  return HEALTH.map(([title, rows]) => `<fieldset class="fyng hgrid"><legend>${esc(title)}</legend>${rows.map(([k, l]) => `<div class="yn-row"><span>${esc(l)}</span>
-    <label><input type="radio" name="${prefix}_${k}" data-hk="${k}" value="Yes" ${checks[k] === true ? "checked" : ""}>Yes</label><label><input type="radio" name="${prefix}_${k}" data-hk="${k}" value="No" ${checks[k] === false ? "checked" : ""}>No</label></div>`).join("")}</fieldset>`).join("");
+  const keys = HEALTH.flatMap(([, rows]) => rows.map(([k]) => k)), yes = keys.some(k => checks[k] === true), no = !yes && keys.some(k => checks[k] === false);
+  return `<label class="hsel-l">Any of these health conditions?<select data-hsel name="${prefix}_hsel">${opt("", "Choose…", yes ? "yes" : no ? "no" : "")}${opt("no", "No, none of these", yes ? "yes" : no ? "no" : "")}${opt("yes", "Yes (choose which)", yes ? "yes" : no ? "no" : "")}</select></label>
+    <details class="hlist" ${yes ? "hidden" : ""}><summary>See the list of conditions</summary>${HEALTH.map(([title]) => `<p class="hlist-g">${esc(title.replace(/:$/, ""))}</p>`).map((h, i) => h + `<p class="muted hlist-n">${esc(HEALTH[i][1].map(([, l]) => l).join(", "))}</p>`).join("")}</details>
+    <div class="hpick" ${yes ? "" : "hidden"}>${HEALTH.map(([title, rows]) => `<fieldset class="hgrid"><legend>${esc(title)}</legend>${rows.map(([k, l]) =>
+      `<label class="inline-check hchk"><input type="checkbox" data-hk="${k}" ${checks[k] === true ? "checked" : ""}>${esc(l)}</label>`).join("")}</fieldset>`).join("")}</div>`;
+}
+// Shows or hides the tick list when the dropdown changes (works for every health block on the page).
+document.addEventListener("change", e => {
+  const sel = e.target.closest?.("[data-hsel]"); if (!sel) return;
+  const box = sel.closest(".hblock"), pick = box?.querySelector(".hpick"); if (!pick) return;
+  pick.hidden = sel.value !== "yes"; box.querySelector(".hlist")?.toggleAttribute("hidden", sel.value === "yes");
+  if (sel.value === "yes") pick.querySelector("input")?.focus();
+});
+// Puts saved answers back into a block: checks = { key: "Yes"/"No" or true/false }.
+function setHealthBlock(box, checks = {}) {
+  const val = k => checks[k] === true || checks[k] === "Yes" ? true : checks[k] === false || checks[k] === "No" ? false : null;
+  const keys = Object.keys(HEALTH_LABEL), yes = keys.some(k => val(k) === true), no = !yes && keys.some(k => val(k) === false);
+  const sel = box.querySelector("[data-hsel]"); if (!sel) return;
+  sel.value = yes ? "yes" : no ? "no" : "";
+  keys.forEach(k => { const c = box.querySelector(`[data-hk="${k}"]`); if (c) c.checked = val(k) === true; });
+  box.querySelector(".hpick").hidden = !yes; box.querySelector(".hlist")?.toggleAttribute("hidden", yes);
 }
 // The full health block: grid, other conditions, medications.
 function healthBlockHtml(prefix, st = {}, req = "") {
@@ -2880,10 +2900,14 @@ function healthBlockHtml(prefix, st = {}, req = "") {
     <label>Medications they take<textarea data-hf="meds" rows="2" maxlength="1000" placeholder="e.g. Ventolin puffer when needed">${esc(st.medications || "")}</textarea></label>
     <p class="note">${esc(CLEARANCE_TEXT)}</p></div>`;
 }
-// Reads a health block. checks: { key: "Yes"/"No" } for answered rows; missing: labels not answered.
+// Reads a health block. checks: { key: "Yes"/"No" } once answered; missing: what still needs answering.
 function readHealthBlock(box) {
-  const checks = {}, missing = [];
-  HEALTH.forEach(([, rows]) => rows.forEach(([k, l]) => { const c = box.querySelector(`[data-hk="${k}"]:checked`); if (c) checks[k] = c.value; else missing.push(l); }));
+  const checks = {}, missing = [], pick = box.querySelector("[data-hsel]")?.value || "";
+  if (!pick) missing.push("choose No or Yes for the health conditions");
+  else {
+    HEALTH.forEach(([, rows]) => rows.forEach(([k]) => { checks[k] = pick === "yes" && box.querySelector(`[data-hk="${k}"]`)?.checked ? "Yes" : "No"; }));
+    if (pick === "yes" && !Object.values(checks).includes("Yes")) missing.push("tick which health conditions apply, or choose No");
+  }
   return { checks, other: (box.querySelector('[data-hf="other"]')?.value || "").trim(), meds: (box.querySelector('[data-hf="meds"]')?.value || "").trim(), missing };
 }
 const healthBool = checks => Object.fromEntries(Object.entries(checks).map(([k, v]) => [k, v === "Yes"]));
@@ -3024,7 +3048,7 @@ function prefillAnswers(box, fields, answers) {
     if (fl.type === "yesno") { const r = box.querySelector(`[data-fid="${fl.id}"][value="${v}"]`); if (r) r.checked = true; }
     else if (fl.type === "yesno_group") (fl.options || []).forEach((o, i) => { const r = box.querySelector(`input[name="${fl.id}_${i}"][value="${(v || {})[o]}"]`); if (r) r.checked = true; });
     else if (fl.type === "health") { const hb = box.querySelector(`[data-fid="${fl.id}"]`); if (!hb || typeof v !== "object") continue;
-      Object.entries(v.checks || {}).forEach(([k, x]) => { const r = hb.querySelector(`[data-hk="${k}"][value="${x}"]`); if (r) r.checked = true; });
+      setHealthBlock(hb, v.checks || {});
       hb.querySelector('[data-hf="other"]').value = v.other || ""; hb.querySelector('[data-hf="meds"]').value = v.meds || ""; }
     else if (fl.type === "checkbox") { const c = box.querySelector(`[data-fid="${fl.id}"]`); if (c) c.checked = !!v; }
     else { const el = box.querySelector(`[data-fid="${fl.id}"]`); if (el && typeof v !== "object") el.value = v; }
@@ -3039,7 +3063,7 @@ function collectAnswers(box, fields) {
       const hb = box.querySelector(`[data-fid="${fl.id}"]`); if (!hb) continue;
       const h = readHealthBlock(hb);
       answers[fl.id] = { checks: h.checks, other: h.other, meds: h.meds };
-      if (fl.required && h.missing.length) missing.push(`${fl.label} (${h.missing.length} not answered, e.g. ${h.missing[0]})`);
+      if (fl.required && h.missing.length) missing.push(`${fl.label} (${h.missing[0]})`);
       continue;
     }
     else if (fl.type === "yesno_group") {
@@ -3650,7 +3674,7 @@ async function viewCheckin() {
   let cx = null, cover = null;
   await loadClassExtras().catch(() => null);
   const total = new Map(students.map(s => [s.id, stats.get(s.id)?.total_classes || 0]));
-  let search = "";
+  let search = "", ciShowAll = false;
   const plansCI = await loadPlans().catch(() => []);
   const CF = studentFilter({ key: "ci-filters", plans: plansCI, sortDefault: "regulars", more: false, onChange: () => draw(),
     sorts: [["regulars", "Regulars of this class first"], ["az", "Name A–Z"]] });
@@ -3672,6 +3696,7 @@ async function viewCheckin() {
       <div class="ci-day" id="ci-day" role="group" aria-label="Classes on this day"></div></div>
     <div class="bar"><input type="search" id="ci-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost fbtn" id="ci-filt" aria-haspopup="dialog"></button><span class="pill" id="ci-count">0</span></div>
     <p class="stat fsum" id="ci-fsum" hidden></p>
+    <p class="stat ci-hidden" id="ci-hidden" hidden></p>
     <div id="ci-extra"></div>
     <div class="list" id="ci-list"></div>
     <div class="actions" style="margin-top:14px"><a class="btn ghost small" href="#/student/new">+ New student</a><a class="btn ghost small" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`;
@@ -3688,7 +3713,7 @@ async function viewCheckin() {
       + [...day, ...extra].map(c => { const on = c.id === ci.classId, who = on ? teacherOf(c, cover) : c.instructor;
         return `<button type="button" class="ci-cls ${on ? "on" : ""} ${extra.includes(c) ? "off-day" : ""}" data-ccls="${c.id}" aria-pressed="${on}">
           <span class="ci-cls-t">${fmtTime(c.start_time)}${c.end_time ? "–" + fmtTime(c.end_time) : ""}${isNow(c) ? ' <span class="tag ok">On now</span>' : ""}</span>
-          <strong>${esc(c.name)}</strong>${c.audience ? `<span class="ci-cls-s">${esc(c.audience)}</span>` : ""}${who ? `<span class="ci-cls-s">Instructor: ${esc(who)}</span>` : ""}
+          <strong>${esc(c.name)}</strong>${c.audience || c.eligibility ? `<span class="ci-cls-s">${esc(c.audience || eligText(c.eligibility))}</span>` : ""}${who ? `<span class="ci-cls-s">Instructor: ${esc(who)}</span>` : ""}
           ${extra.includes(c) ? `<span class="ci-cls-s">Not usually on ${esc(DAYS[dowOf(ci.date)])}s</span>` : ""}</button>`; }).join("");
   }
   async function timetablePick() {
@@ -3712,7 +3737,11 @@ async function viewCheckin() {
   }
   function draw() {
     const term = search.toLowerCase();
+    const clsNow = classes.find(c => c.id === ci.classId) || {};
     let rows = students.filter(s => (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(term)).filter(CF.match);
+    // Only the people this class is for (plus anyone already checked in or booked), unless "Show everyone" is on.
+    const outside = clsNow.eligibility && !ciShowAll ? rows.filter(s => !fitsClass(clsNow, s, ci.date) && !present.has(s.id) && !bk.has(s.id)) : [];
+    if (outside.length) { const out = new Set(outside.map(s => s.id)); rows = rows.filter(s => !out.has(s.id)); }
     if (CF.sort === "regulars") rows = [...rows].sort((a, b) => (bk.get(b.id) === "booked") - (bk.get(a.id) === "booked") || (regular.get(b.id) || 0) - (regular.get(a.id) || 0));
     const cls = classes.find(c => c.id === ci.classId) || {}, nb = [...bk.values()].filter(x => x === "booked").length, nw = bk.size - nb;
     document.getElementById("ci-extra").innerHTML = cx ? `<div class="card notice"><p><strong>This class is cancelled</strong>${cx.reason ? ": " + esc(cx.reason) : ""}</p><div class="actions"><button type="button" class="btn ghost small" id="ci-opts">Class options</button></div></div>`
@@ -3721,6 +3750,10 @@ async function viewCheckin() {
     const fs = document.getElementById("ci-fsum"); fs.hidden = !CF.count();
     if (CF.count()) fs.innerHTML = `${rows.length} match your filters · <button type="button" class="linkbtn" id="ci-clearf">Clear filters</button>`;
     document.getElementById("ci-count").textContent = `${present.size} in class`;
+    const hid = document.getElementById("ci-hidden");
+    hid.hidden = !clsNow.eligibility;
+    hid.innerHTML = !clsNow.eligibility ? "" : ciShowAll ? `Showing everyone · <button type="button" class="linkbtn" data-ci-all="0">Only ${esc(eligText(clsNow.eligibility))}</button>`
+      : `For ${esc(eligText(clsNow.eligibility))}${outside.length ? ` · ${outside.length} others hidden` : ""} · <button type="button" class="linkbtn" data-ci-all="1">Show everyone</button>`;
     if (!students.length) { list.innerHTML = `<div class="empty"><h2>No students yet</h2><p>Add your first student to start checking people in.</p><a class="btn" href="#/student/new">Add student</a></div>`; return; }
     list.innerHTML = rows.map(s => {
       const on = present.has(s.id), n = total.get(s.id) || 0;
@@ -3781,7 +3814,7 @@ async function viewCheckin() {
     await classDateSheet(classes.find(c => c.id === ci.classId), ci.date, loadAtt); });
   document.getElementById("ci-day").onclick = guard(async e => {
     const b = e.target.closest("[data-ccls]"); if (!b || b.dataset.ccls === ci.classId) return;
-    ci.classId = b.dataset.ccls; await loadAtt();
+    ci.classId = b.dataset.ccls; ciShowAll = false; await loadAtt();
   });
   document.getElementById("ci-tt").onclick = guard(timetablePick);
   document.getElementById("ci-date").onchange = guard(async e => {
@@ -3793,6 +3826,7 @@ async function viewCheckin() {
     await loadAtt();
   });
   document.getElementById("ci-q").oninput = e => { search = e.target.value; draw(); };
+  document.getElementById("ci-hidden").onclick = e => { const b = e.target.closest("[data-ci-all]"); if (!b) return; ciShowAll = b.dataset.ciAll === "1"; draw(); };
   draw(); await loadAtt();
 }
 
@@ -4429,7 +4463,8 @@ async function viewStudent(id, leadId) {
       emergency_phone: nullIfEmpty(f.emergency_phone.value), notes: nullIfEmpty(f.notes.value),
       address: nullIfEmpty(f.address.value), clearance_on: nullIfEmpty(f.clearance_on.value),
       ...(() => { const h = readHealthBlock(document.getElementById("s-health")), health = healthBool(h.checks);
-        const changed = JSON.stringify(health) !== JSON.stringify(Object.fromEntries(Object.entries(s.health || {}).filter(([k]) => HEALTH_LABEL[k]))) || (h.other || null) !== (s.medical || null) || (h.meds || null) !== (s.medications || null);
+        const sig = o => Object.keys(HEALTH_LABEL).filter(k => o?.[k] === true).join() + "|" + Object.keys(HEALTH_LABEL).some(k => o?.[k] === false);
+        const changed = sig(health) !== sig(s.health) || (h.other || null) !== (s.medical || null) || (h.meds || null) !== (s.medications || null);
         return { health, medical: nullIfEmpty(h.other), medications: nullIfEmpty(h.meds), ...(changed ? { health_updated_at: new Date().toISOString(), health_updated_by: "staff" } : {}) }; })(),
       plan_id: nullIfEmpty(f.plan_id.value), family_id: nullIfEmpty(f.family_id.value), ...(f.auto_invoice ? { auto_invoice: f.auto_invoice.checked } : {})
     };
@@ -6412,6 +6447,34 @@ const termTag = c => c.term_only ? "school terms only" : "";
 const mondayOf = d => addDays(d, -((dowOf(d) + 6) % 7));
 const shortDay = d => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
 
+// Who a class is for: kids, adults or certain ages, and certain grades. Check-in only lists those people.
+// A student with no date of birth goes by their rank system (kids or adults), or is counted in.
+function fitsClass(c, st, on = todayIso()) {
+  const e = c?.eligibility; if (!e || !st) return true;
+  const a = st.dob ? ageOn(st.dob, on) : null;
+  const kid = a != null ? a < 18 : st.rank_system === "kids" ? true : st.rank_system === "adults" ? false : null;
+  if (e.age === "kids" && kid === false) return false;
+  if (e.age === "adults" && kid === true) return false;
+  if (e.age === "ages" && a != null && ((e.min != null && a < e.min) || (e.max != null && a > e.max))) return false;
+  if (e.belts?.length && !e.belts.includes(st.belt || "")) return false;
+  return true;
+}
+function eligText(e) {
+  if (!e) return "";
+  const age = e.age === "kids" ? "Kids (under 18)" : e.age === "adults" ? "Adults (18+)"
+    : e.age === "ages" ? (e.min != null && e.max != null ? `Ages ${e.min}–${e.max}` : e.min != null ? `Ages ${e.min}+` : e.max != null ? `Ages up to ${e.max}` : "") : "";
+  const b = e.belts?.length ? (e.belts.length <= 3 ? e.belts.map(x => x || "No belt yet").join(", ") : `${e.belts.length} grades`) : "";
+  return [age, b].filter(Boolean).join(" · ");
+}
+function eligFieldsHtml(c = {}) {
+  const e = c.eligibility || {}, belts = allBelts(), picked = new Set(e.belts || []);
+  return `<div class="elig"><input type="hidden" name="elig_prev" value="${esc(eligText(c.eligibility))}"><label>Who can come<select name="elig_age">${opt("", "Everyone", e.age || "")}${opt("kids", "Kids only (under 18)", e.age || "")}${opt("adults", "Adults only (18 and over)", e.age || "")}${opt("ages", "Certain ages", e.age || "")}</select></label>
+    <div class="grid2 elig-ages"><label>From age<input type="number" name="elig_min" min="1" max="99" value="${esc(e.min ?? "")}" placeholder="e.g. 5"></label>
+      <label>To age<input type="number" name="elig_max" min="1" max="99" value="${esc(e.max ?? "")}" placeholder="e.g. 12"></label></div>
+    ${belts.length ? `<label class="inline-check"><input type="checkbox" name="elig_some" ${picked.size ? "checked" : ""}>Only certain grades</label>
+    <div class="elig-belts day-pick" role="group" aria-label="Grades">${["", ...belts].map(b => `<label class="day-chip"><input type="checkbox" name="elig_belt" value="${esc(b)}" ${picked.has(b) ? "checked" : ""}><span>${esc(b || "No belt yet")}</span></label>`).join("")}</div>` : ""}
+    <p class="note">Check-in only lists people this class is for. You can still show everyone if someone else turns up.</p></div>`;
+}
 function classFields(c = {}) {
   const kind = classKind(c);
   return `<label>Name<input name="name" required maxlength="80" value="${esc(c.name)}" placeholder="e.g. ${clubType().sample}"></label>
@@ -6430,6 +6493,7 @@ function classFields(c = {}) {
         : `<label>Instructor (optional)<input name="instructor" maxlength="60" value="${esc(c.instructor)}" placeholder="e.g. ${egInstructor()}"></label>`}</div>
     ${kc14.ins.length ? `<label class="cls-ins-other">Instructor's name<input name="instructor" maxlength="60" value="${esc(c.instructor_id ? "" : c.instructor)}" placeholder="e.g. ${egInstructor()}"></label>`
       : isOwner() ? `<p class="note" style="margin-top:-4px">Add your instructors in <a href="#/settings/instructors">Settings › Instructors and pay</a> to pick them from a list.</p>` : ""}
+    ${eligFieldsHtml(c)}
     <label>Note for the timetable (optional)<input name="notes" maxlength="200" value="${esc(c.notes)}" placeholder="e.g. Bring sparring gear"></label>
     ${kc14.locs.length ? `<label>Where<select name="location_id">${opt("", "Not set", "")}${kc14.locs.map(l => opt(l.id, l.name, c.location_id || (c.location_text ? "__other" : kc14.locs.length === 1 ? kc14.locs[0].id : ""))).join("")}${opt("__other", "Somewhere else (type the place)", c.location_text && !c.location_id ? "__other" : "")}</select></label>
       <label class="cls-where">Place or address<input name="location_text" maxlength="200" value="${esc(c.location_text || "")}" placeholder="e.g. Smith Park, 12 Main St"></label>`
@@ -6454,6 +6518,9 @@ function bindClassFields(f) {
   f.instructor_id?.addEventListener("change", () => { sync(); if (f.instructor_id.value === "__other") f.instructor.focus(); });
   f.term_only.addEventListener("change", sync);
   f.kind.addEventListener("change", sync); sync();
+  const esync = () => { f.querySelector(".elig-ages").hidden = f.elig_age.value !== "ages";
+    const bb = f.querySelector(".elig-belts"); if (bb) bb.hidden = !f.elig_some.checked; };
+  f.elig_age.addEventListener("change", esync); f.elig_some?.addEventListener("change", esync); esync();
 }
 function classRec(f) {
   const k = f.kind.value;
@@ -6461,6 +6528,15 @@ function classRec(f) {
     audience: nullIfEmpty(f.audience.value), instructor: nullIfEmpty(f.instructor.disabled ? "" : f.instructor.value.trim()), notes: nullIfEmpty(f.notes.value),
     capacity: f.capacity.value ? Math.max(1, Math.min(1000, Number(f.capacity.value))) : null, booking: f.booking.checked,
     ...(f.counts_to_plan ? { counts_to_plan: f.counts_to_plan.checked } : {}) };
+  { const age = f.elig_age.value, num = x => x === "" ? null : Math.max(1, Math.min(99, Math.round(Number(x))));
+    const min = age === "ages" ? num(f.elig_min.value) : null, max = age === "ages" ? num(f.elig_max.value) : null;
+    const belts = f.elig_some?.checked ? [...f.querySelectorAll('input[name="elig_belt"]:checked')].map(x => x.value) : [];
+    if (age === "ages" && min == null && max == null) throw new Error("Enter the ages this class is for");
+    if (min != null && max != null && max < min) throw new Error("The 'to' age must be the same or older than the 'from' age");
+    if (f.elig_some?.checked && !belts.length) throw new Error("Tick the grades this class is for");
+    r.eligibility = age || belts.length ? { ...(age ? { age } : {}), ...(min != null ? { min } : {}), ...(max != null ? { max } : {}), ...(belts.length ? { belts } : {}) } : null; }
+    // The "Who it's for" label follows these settings unless it was typed by hand.
+    if (!r.audience || r.audience === f.elig_prev.value) r.audience = eligText(r.eligibility) || null;
   const where = f.location_id ? f.location_id.value : "";
   r.location_id = where && where !== "__other" ? where : null;
   r.location_text = (!f.location_id || where === "__other") ? nullIfEmpty(f.location_text.value.trim()) : null;
@@ -6686,199 +6762,35 @@ async function socialSheet({ title = "Post to socials", text, image, file = "pos
 /* ---------- payments ---------- */
 let billPrefill = null;   // students picked on the Payments board to invoice next
 
-/* ---------- bank statements: match PayID and bank transfer payments to invoices ---------- */
-const MON3 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-function bankDate(v) {
-  const t = String(v || "").trim(); let m;
-  if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
-  if ((m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/))) { const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`; }
-  if ((m = t.match(/^(\d{1,2})[\s-]([A-Za-z]{3})[A-Za-z]*[\s-](\d{2,4})\b/)) && MON3.includes(m[2].toLowerCase())) {
-    const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${String(MON3.indexOf(m[2].toLowerCase()) + 1).padStart(2, "0")}-${m[1].padStart(2, "0")}`; }
-  return null;
+// What automatic billing will email next: invoices waiting to go out, new invoices for each billing period, and reminders.
+async function drawSchedule(el) {
+  if (!el) return;
+  const { data: p, error } = await sb.rpc("kc_billing_preview", { p_days: 200 });
+  const sub = el.querySelector("small");
+  if (error || !p) { sub.textContent = "Couldn't load the schedule right now."; return; }
+  const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`, auto = p.mode === "auto", tomorrow = addDays(todayIso(), 1);
+  if (p.mode === "off") { sub.innerHTML = `Automatic billing is off, so invoices are only emailed when you send them. <a href="#/settings/fees">Turn it on</a>`; return; }
+  if (!p.active) { sub.textContent = `Paused: automatic billing only runs while your ${APP} subscription is active.`; return; }
+  const items = [];
+  if (p.unsent?.count) items.push({ on: tomorrow, t: `${n(p.unsent.count, "invoice")} waiting to be emailed`, s: money(p.unsent.total) });
+  (p.runs || []).forEach(r => items.push({ on: r.on, t: auto ? `${r.label}: ${n(r.count, "invoice")} emailed` : `${r.label}: ${n(r.count, "draft invoice")} for you to check`,
+    s: `${money(r.total)} · due ${fmtDate(r.due)}${auto ? "" : " · nothing is emailed until you send them"}`, names: r.names || [],
+    warn: r.no_fee ? `${n(r.no_fee, "member")} with no fee set won't get one` : "" }));
+  if (p.reminders) (p.reminders_due || []).forEach(x => items.push({ on: x.on, t: `${n(x.count, "reminder")} for overdue invoices`, s: "Only if still unpaid and the parent hasn't said they've paid" }));
+  items.sort((a, b) => a.on.localeCompare(b.on));
+  sub.innerHTML = `Emails go out each morning at about 8am${p.who === "selected" ? ", to members set to automatic invoicing" : ""}. <a href="#/settings/fees">Change</a>`;
+  const row = (x, i) => `<div class="sched-row"><span class="sched-d">${esc(x.on === tomorrow ? "Tomorrow" : shortDay(x.on))}</span><div class="sched-m"><b>${esc(x.t)}</b><small>${esc(x.s)}</small>
+    ${x.warn ? `<small class="hc-warn">⚠ ${esc(x.warn)}</small>` : ""}
+    ${x.names?.length ? `<details><summary>Who (${x.names.length})</summary><p class="muted">${esc(x.names.join(", "))}</p></details>` : ""}</div></div>`;
+  const empty = p.who === "selected" && !(p.runs || []).length
+    ? `<p class="muted">Nothing scheduled. Nobody is set to automatic invoicing yet: turn it on for members in People, or bill everyone in <a href="#/settings/fees">Settings</a>.</p>`
+    : `<p class="muted">Nothing scheduled in the next few months.</p>`;
+  const list = document.createElement("div"); list.className = "sched-list"; el.appendChild(list);
+  const draw = all => { list.innerHTML = items.length ? items.slice(0, all ? 40 : 3).map(row).join("")
+    + (items.length > 3 && !all ? `<button type="button" class="linkbtn" data-sched-all>Show all ${items.length}</button>` : "") : empty;
+    list.querySelector("[data-sched-all]")?.addEventListener("click", () => draw(true)); };
+  draw(false);
 }
-function bankAmt(v) {
-  let t = String(v ?? "").trim(); if (!t) return null;
-  const neg = /^\(.*\)$/.test(t) || /\bDR$/i.test(t) || /^-/.test(t.replace(/[$\s]/g, ""));
-  t = t.replace(/[()$,\s]|CR$|DR$/gi, "").replace(/^-/, "").replace(/^\+/, "");
-  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
-  return (neg ? -1 : 1) * Number(t);
-}
-// Reads a bank statement (CSV rows) into incoming payments: { date, amount, desc }.
-function readBankStatement(rows) {
-  const head = rows[0] || [], isHead = !head.some(c => bankDate(c)) && head.some(c => /date|amount|credit|desc|narrative|details/i.test(c));
-  const out = [];
-  if (isHead) {
-    const h = head.map(c => String(c).trim().toLowerCase()), find = re => h.findIndex(x => re.test(x));
-    const di = find(/date/), ci = find(/credit|deposit|money in|paid in/), ai = find(/^amount|transaction amount|^value/), bi = find(/balance/), dbi = find(/debit|withdrawal|money out/);
-    const textCols = h.map((x, k) => /desc|narrative|details|particulars|memo|reference|merchant|payee|payer|remitter|transaction$/.test(x) && !/type|category|categories|number|balance/.test(x) ? k : -1).filter(k => k >= 0);
-    for (const r of rows.slice(1)) {
-      const date = bankDate(r[di]); if (!date) continue;
-      const amount = ci >= 0 ? bankAmt(r[ci]) : bankAmt(r[ai]); if (!(amount > 0)) continue;
-      const desc = (textCols.length ? textCols : r.map((_, k) => k).filter(k => ![di, ci, ai, bi, dbi].includes(k))).map(k => String(r[k] ?? "").trim()).filter(x => x && bankAmt(x) == null).join(" · ");
-      out.push({ date, amount: Math.round(amount * 100) / 100, desc });
-    }
-  } else {
-    for (const r of rows) {
-      const di = r.findIndex(c => bankDate(c)); if (di < 0) continue;
-      const ai = r.findIndex((c, k) => k > di && bankAmt(c) != null); if (ai < 0) continue;
-      const amount = bankAmt(r[ai]); if (!(amount > 0)) continue;
-      const desc = r.filter((c, k) => k !== di && k !== ai && bankAmt(c) == null && String(c).trim()).map(c => String(c).trim()).join(" · ");
-      out.push({ date: bankDate(r[di]), amount: Math.round(amount * 100) / 100, desc });
-    }
-  }
-  return out;
-}
-// ---- PDF statements ----
-// Every line of text in a PDF, top to bottom, as words with their x position.
-async function pdfTextLines(file) {
-  const lib = await import(PDFJS);
-  lib.GlobalWorkerOptions.workerSrc = PDFJS.replace(/pdf\.min\.mjs$/, "pdf.worker.min.mjs");
-  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-  const pages = [];
-  for (let p = 1; p <= Math.min(doc.numPages, 80); p++) pages.push((await (await doc.getPage(p)).getTextContent()).items);
-  try { await doc.cleanup?.(); } catch { /* ignore */ }
-  return pdfItemsToLines(pages);
-}
-function pdfItemsToLines(pages) {
-  const out = [];
-  pages.forEach(items => {
-    const its = items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str, x: i.transform[4], y: i.transform[5], w: i.width || i.str.length * 5 }))
-      .sort((a, b) => b.y - a.y || a.x - b.x);
-    const lines = [];
-    for (const it of its) { let l = lines.find(z => Math.abs(z.y - it.y) <= 2.5); if (!l) { l = { y: it.y, items: [] }; lines.push(l); } l.items.push(it); }
-    lines.sort((a, b) => b.y - a.y).forEach(l => {
-      const words = [];
-      l.items.sort((a, b) => a.x - b.x).forEach(it => { const per = it.w / Math.max(1, it.s.length);
-        for (const m of it.s.matchAll(/\S+/g)) words.push({ t: m[0], x: it.x + m.index * per, w: m[0].length * per }); });
-      out.push(words);
-    });
-  });
-  return out;
-}
-// Reads a PDF statement into incoming payments: { date, amount, desc, unsure }.
-function readPdfStatement(lines) {
-  const MON = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
-  const all = lines.map(l => l.map(w => w.t).join(" ")).join("\n");
-  // The statement's year, for dates printed without one (e.g. "05 Jan").
-  const yrs = [...all.matchAll(new RegExp(`\\b\\d{1,2}\\s+${MON}\\s+(20\\d{2})\\b`, "gi"))].map(m => Number(m[2]))
-    .concat([...all.matchAll(/\b\d{1,2}\/\d{1,2}\/(20\d{2})\b/g)].map(m => Number(m[1])));
-  let year = yrs.length ? Math.min(...yrs) : new Date().getFullYear(), lastMonth = 0;
-  const isMoney = t => /^\(?[-+]?\$?\d{1,3}(,\d{3})*\.\d{2}\)?$/.test(t) || /^\(?[-+]?\$?\d+\.\d{2}\)?$/.test(t);
-  const money = (ws, k) => { let v = bankAmt(ws[k].t); const nx = ws[k + 1]?.t || "";
-    if (/^(CR|DR|Cr|Dr|-)$/.test(nx)) v = nx.toUpperCase() === "DR" || nx === "-" ? -Math.abs(v) : Math.abs(v); return v; };
-  const colOf = re => { for (const l of lines) { const w = l.find(x => re.test(x.t)); if (w && l.some(x => /^balance$/i.test(x.t))) return w.x + w.w / 2; } return null; };
-  const crX = colOf(/^(credits?|deposits?|in)$/i), drX = colOf(/^(debits?|withdrawals?|out)$/i);
-  const dateAt = ws => {
-    const a = ws[0]?.t || "", b = ws[1]?.t || "", c = ws[2]?.t || ""; let m;
-    if ((m = a.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/))) return { iso: `${m[3].length === 2 ? "20" + m[3] : m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`, n: 1 };
-    if ((m = a.match(/^(\d{1,2})[\s-]?([A-Za-z]{3})[a-z]*$/)) && MON3.includes(m[2].toLowerCase()) && /\d/.test(a) && /[a-z]/i.test(a)) return dm(m[1], m[2], /^20\d{2}$/.test(b) ? b : null, /^20\d{2}$/.test(b) ? 2 : 1);
-    if (/^\d{1,2}$/.test(a) && MON3.includes(b.slice(0, 3).toLowerCase()) && /^[A-Za-z]{3,9}\.?$/.test(b)) return dm(a, b, /^(20)?\d{2}$/.test(c) ? (c.length === 2 ? "20" + c : c) : null, /^(20)?\d{2}$/.test(c) ? 3 : 2);
-    return null;
-  };
-  function dm(d, mon, y, n) {
-    const mi = MON3.indexOf(mon.slice(0, 3).toLowerCase()) + 1;
-    if (!y) { if (lastMonth && mi < lastMonth - 6) year++; lastMonth = mi; y = year; } else { year = Number(y); lastMonth = mi; }
-    return { iso: `${y}-${String(mi).padStart(2, "0")}-${String(d).padStart(2, "0")}`, n };
-  }
-  const SKIP = /opening balance|closing balance|balance (brought|carried)|brought forward|carried forward|^total|totals|statement (begins|period)/i;
-  const CREDIT = /\b(transfer from|tfr from|trf from|from|deposit|direct credit|credit|osko|payid|refund|interest|received)\b/i;
-  const DEBIT = /\b(transfer to|tfr to|trf to|payment to|withdrawal|purchase|eftpos|visa|mastercard|debit|card|fee|bpay|atm)\b/i;
-  const out = []; let date = null, prevBal = null, last = null;
-  for (const ws of lines) {
-    const d = dateAt(ws); let rest = ws;
-    if (d) { date = d.iso; rest = ws.slice(d.n); }
-    const mk = rest.map((w, k) => isMoney(w.t) ? k : -1).filter(k => k >= 0);
-    const desc = rest.slice(0, mk.length ? mk[0] : rest.length).map(w => w.t).join(" ").trim();
-    if (!mk.length) { if (!d && last && desc && desc.length < 120 && !SKIP.test(desc) && !/^(date|page|\d+ of \d+)/i.test(desc)) last.desc = (last.desc + " " + desc).trim().slice(0, 300); continue; }
-    if (!date) { const v = money(rest, mk[mk.length - 1]); if (/opening|brought forward/i.test(desc)) prevBal = v; continue; }
-    if (SKIP.test(desc)) { if (/opening|brought forward/i.test(desc)) prevBal = money(rest, mk[mk.length - 1]); last = null; continue; }
-    let dir = 0, unsure = false;
-    // The rightmost amount is the balance when there are two or more; the one before it is the transaction.
-    const ai = mk.length > 1 ? mk[mk.length - 2] : mk[0], raw = rest[ai].t, amt = money(rest, ai), amount = Math.abs(amt);
-    const bal = mk.length > 1 ? money(rest, mk[mk.length - 1]) : null;
-    // 1. the balance went up or down by the amount
-    if (bal != null && prevBal != null) { if (Math.abs(bal - prevBal - amount) < 0.011) dir = 1; else if (Math.abs(prevBal - bal - amount) < 0.011) dir = -1; }
-    // 2. which column the amount sits in
-    if (!dir && crX != null && drX != null) { const cx = rest[ai].x + rest[ai].w / 2; dir = Math.abs(cx - crX) < Math.abs(cx - drX) ? 1 : -1; }
-    // 3. a + or - sign
-    if (!dir && /^\+/.test(raw)) dir = 1; else if (!dir && (/^-|^\(/.test(raw) || amt < 0)) dir = -1;
-    // 4. the wording (the club checks these)
-    if (!dir) { dir = DEBIT.test(desc) && !/transfer from|from /i.test(desc) ? -1 : CREDIT.test(desc) ? 1 : 0; unsure = true; }
-    if (bal != null) prevBal = bal;
-    if (dir >= 0 && amount > 0) { last = { date, amount: Math.round(amount * 100) / 100, desc, ...(dir === 0 || unsure ? { unsure: true } : {}) }; out.push(last); }
-    else last = null;
-  }
-  return out;
-}
-const bankPrint = l => `${l.date}|${l.amount.toFixed(2)}|${l.desc.toLowerCase().replace(/\s+/g, " ").slice(0, 120)}`;
-// Works out which invoice each payment is for. how: "ref" (invoice number and amount), "refdiff" (number, different amount),
-// "name" (amount + a name in the description), "amount" (only the amount fits, one invoice), "" (no idea).
-function matchBankLines(lines, invoices) {
-  const byNo = new Map(invoices.map(i => [Number(i.number), i])), used = new Set();
-  const words = i => { const p = payerOf(i), names = [p.name, p.sub, i.description.replace(/^.*\(/, "").replace(/\).*$/, "")].join(" ");
-    return [...new Set(names.toLowerCase().split(/[^a-z']+/).filter(w => w.length >= 3 && !["family", "the", "and", "membership", "fee"].includes(w)))]; };
-  const res = lines.map(l => {
-    const refs = [...l.desc.matchAll(/INV[\s\-#:.]*0*(\d{1,6})/gi)].map(m => Number(m[1]));
-    for (const n of refs) { const i = byNo.get(n); if (i && !used.has(i.id)) { used.add(i.id); return { ...l, inv: i, how: Math.abs(Number(i.amount) - l.amount) < 0.01 ? "ref" : "refdiff" }; } }
-    return { ...l, inv: null, how: "" };
-  });
-  for (const r of res.filter(x => !x.inv)) {
-    const desc = r.desc.toLowerCase(), same = invoices.filter(i => !used.has(i.id) && Math.abs(Number(i.amount) - r.amount) < 0.01);
-    const named = same.filter(i => words(i).some(w => desc.includes(w)));
-    if (named.length === 1) { r.inv = named[0]; r.how = "name"; used.add(named[0].id); }
-    else if (!named.length && same.length === 1 && !r.unsure) { r.inv = same[0]; r.how = "amount"; used.add(same[0].id); }
-  }
-  return res.filter(r => !r.unsure || r.inv);
-}
-function bankImport(unpaid) {
-  sheet("Match bank payments", `<p style="margin-top:0">Upload a statement from your bank and ${esc(APP)} finds the payments for your invoices.</p>
-    <ol class="steps-mini"><li>In your internet banking, open the account parents pay into.</li><li>Download a <b>statement (PDF)</b>, or <b>export the transactions (CSV)</b> if your bank offers it.</li><li>Choose that file here.</li></ol>
-    <label>Bank statement (PDF or CSV)<input type="file" name="file" accept=".pdf,.csv,.txt,application/pdf,text/csv" required></label>
-    <p class="note">Works with CommBank, Westpac, NAB, ANZ, Bendigo, ING, Macquarie and most others. Only money coming in is looked at, and nothing is changed until you check the list and confirm.</p>`, async f => {
-    const file = f.file.files[0]; if (!file) throw new Error("Choose your bank statement file");
-    if (file.size > 15e6) throw new Error("That file is too big. Download a shorter date range.");
-    const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
-    let lines;
-    if (isPdf) {
-      toast("Reading your statement…");
-      const text = await pdfTextLines(file).catch(() => { throw new Error("Couldn't open that PDF. If it has a password, save a copy without one, or try the CSV export."); });
-      if (!text.some(l => l.length)) throw new Error("That PDF is a scanned picture, so the text can't be read. Download the statement from internet banking instead of scanning it.");
-      lines = readPdfStatement(text);
-    } else lines = readBankStatement(parseCsv(await file.text()));
-    if (!lines.length) throw new Error(`No money coming in was found in that file. Check it's a statement for the account parents pay into${isPdf ? "" : ", exported as CSV"}.`);
-    const done = new Set((await fetchAll(() => sb.from("bank_lines").select("fingerprint").order("id"))).map(x => x.fingerprint));
-    const fresh = lines.filter(l => !done.has(bankPrint(l))), seenBefore = lines.length - fresh.length;
-    setTimeout(() => bankResults(matchBankLines(fresh, unpaid), unpaid, seenBefore), 50);
-  }, "Check payments");
-}
-function bankResults(res, unpaid, seenBefore) {
-  const TAG = { ref: `<span class="tag ok">Invoice number</span>`, name: `<span class="tag ok">Amount and name</span>`, refdiff: `<span class="tag warn">Different amount: check</span>`, amount: `<span class="tag">Amount only: check</span>` };
-  const sure = r => r.how === "ref" || r.how === "name";
-  const ordered = [...res.filter(r => r.inv), ...res.filter(r => !r.inv)];
-  const invOpts = r => opt("", "Not for an invoice") + unpaid.slice().sort((a, b) => (Math.abs(a.amount - r.amount) < 0.01 ? 0 : 1) - (Math.abs(b.amount - r.amount) < 0.01 ? 0 : 1) || a.number - b.number)
-    .map(i => opt(i.id, `${invNo(i)} · ${payerOf(i).name} · ${money(i.amount)}`, r.inv?.id || "")).join("");
-  const matched = res.filter(r => r.inv).length;
-  sheet("Check and confirm", `<p class="stat" style="margin-top:0"><b>${res.length}</b> payment${res.length === 1 ? "" : "s"} in · <b>${matched}</b> matched to an invoice${seenBefore ? ` · ${seenBefore} already done before` : ""}</p>
-    ${res.length ? `<div class="bk-list">${ordered.map((r, k) => `<div class="bk-row ${r.inv ? "m" : ""}" data-k="${res.indexOf(r)}">
-      <label class="bk-tick"><input type="checkbox" data-tick ${r.inv && sure(r) ? "checked" : ""} ${r.inv ? "" : "disabled"} aria-label="Mark paid"></label>
-      <div class="bk-main"><div class="bk-top"><b>${money(r.amount)}</b><span class="muted">${fmtDate(r.date)}</span>${r.inv ? TAG[r.how] || "" : ""}</div>
-        <p class="bk-desc">${esc(r.desc || "No description")}</p>
-        <select data-pick aria-label="Which invoice">${invOpts(r)}</select></div></div>`).join("")}</div>` : `<p class="muted">Every payment in this file was already matched last time.</p>`}
-    <label class="inline-check"><input type="checkbox" name="hide" checked>Don't show the other payments in this file again</label>
-    <p class="note">Ticked invoices are marked paid by bank transfer on the date the money arrived.</p>`, async f => {
-    const rows = [...f.querySelectorAll(".bk-row")].map(el => ({ r: res[Number(el.dataset.k)], id: el.querySelector("[data-pick]").value, on: el.querySelector("[data-tick]").checked }));
-    const pay = rows.filter(x => x.on && x.id), ids = pay.map(x => x.id);
-    if (new Set(ids).size !== ids.length) throw new Error("Two payments are matched to the same invoice. Change one of them.");
-    for (const x of pay) await q(sb.from("invoices").update({ paid_on: x.r.date, method: "Bank transfer" }).eq("id", x.id).is("paid_on", null));
-    const keep = rows.filter(x => (x.on && x.id) || f.hide.checked).map(x => ({ fingerprint: bankPrint(x.r), line_date: x.r.date, amount: x.r.amount, description: x.r.desc.slice(0, 300), invoice_id: x.on && x.id ? x.id : null }));
-    if (keep.length) { const { error } = await sb.from("bank_lines").upsert(keep, { onConflict: "school_id,fingerprint", ignoreDuplicates: true }); if (error) console.warn(error); }
-    toast(pay.length ? `${pay.length} invoice${pay.length === 1 ? "" : "s"} marked paid` : "Nothing marked paid"); route();
-  }, "Mark ticked invoices paid");
-  // ticking follows the invoice choice
-  setTimeout(() => document.querySelectorAll(".bk-row").forEach(el => { const sel = el.querySelector("[data-pick]"), tk = el.querySelector("[data-tick]");
-    sel.onchange = () => { tk.disabled = !sel.value; tk.checked = !!sel.value; el.classList.toggle("m", !!sel.value); }; }), 30);
-}
-
 async function viewPayments() {
   const v = loading();
   const [invs, students] = await Promise.all([
@@ -6899,11 +6811,15 @@ async function viewPayments() {
   const got = real.filter(i => i.paid_on && i.paid_on >= monthStart);
   const claims = unpaid.filter(i => i.parent_paid_at), bankOn = hasBankPay(ctx.school);
   v.innerHTML = `<div class="stat">Owing <b>${money(sum(unpaid))}</b> (${unpaid.length}) · Overdue <b>${money(sum(overdue))}</b> (${overdue.length}) · Received this month <b>${money(sum(got))}</b></div>
-    <div class="card bankcard"><div class="bk-head"><span class="trow-ic h-green">${ico("upload")}</span><div><b>${bankOn ? "Match bank payments" : "Get paid with no fees"}</b>
-      <small>${bankOn ? "Upload a statement from your bank. Payments with an invoice number are found and marked paid." : `Add your PayID or bank details in <a href="#/settings/fees">Settings › Fees and payments</a>. Parents pay straight into your account, and ${esc(APP)} matches the payments for you.`}</small></div>
-      ${bankOn ? `<button class="btn small" id="bank-up" ${unpaid.length ? "" : "disabled"}>Upload statement</button>` : `<a class="btn small" href="#/settings/fees">Set up</a>`}</div>
-      ${claims.length ? `<div class="claims"><p class="flabel">Parents who say they've paid (${claims.length})</p>${claims.map(i => `<div class="claim-row"><a href="#/invoice/${i.id}"><b>${esc(payerOf(i).name)}</b> · ${invNo(i)} · ${money(i.amount)}<span class="sub muted">Said paid ${fmtDate(i.parent_paid_at)}</span></a>
-        <button type="button" class="btn small ghost" data-claim="${i.id}">It's in: mark paid</button></div>`).join("")}</div>` : ""}</div>
+    ${bankOn ? "" : `<div class="card bankcard"><div class="bk-head"><span class="trow-ic h-green">${ico("card")}</span><div><b>Get paid with no fees</b>
+      <small>Add your PayID or bank details in <a href="#/settings/fees">Settings › Fees and payments</a>. Parents pay straight into your account, then tap "I've paid" so you know to check.</small></div>
+      <a class="btn small" href="#/settings/fees">Set up</a></div></div>`}
+    ${claims.length ? `<div class="card bankcard"><div class="bk-head"><span class="trow-ic h-green">${ico("check")}</span><div><b>Parents who say they've paid (${claims.length})</b>
+      <small>Check the money is in your bank account, then mark it paid.</small></div>
+      ${claims.length > 1 ? `<button type="button" class="btn small" id="claims-all">Mark all ${claims.length} paid</button>` : ""}</div>
+      <div class="claims">${claims.map(i => `<div class="claim-row"><a href="#/invoice/${i.id}"><b>${esc(payerOf(i).name)}</b> · ${invNo(i)} · ${money(i.amount)}<span class="sub muted">Said paid ${fmtDate(i.parent_paid_at)}</span></a>
+        <button type="button" class="btn small ghost" data-claim="${i.id}">It's in: mark paid</button></div>`).join("")}</div></div>` : ""}
+    <div class="card schedcard" id="sched"><div class="bk-head"><span class="trow-ic h-blue">${ico("mail")}</span><div><b>Scheduled emails</b><small class="muted">Loading…</small></div></div></div>
     <div class="actions" style="margin-bottom:12px"><a class="btn" href="#/bill">+ Create invoices</a><a class="btn ghost" href="#/shop">🛍 Shop</a>
       ${unsent.length ? `<button class="btn ghost" id="send-unsent">Email ${unsent.length} unsent</button>` : ""}</div>
     ${drafts.length ? `<div class="card notice"><p><strong>${drafts.length} draft invoice${drafts.length > 1 ? "s" : ""}</strong> prepared by automatic billing, waiting for you to check (${money(sum(drafts))}).</p>
@@ -6918,7 +6834,10 @@ async function viewPayments() {
     <div class="bar"><input type="search" id="p-q" placeholder="Search name or invoice" aria-label="Search invoices"><span id="sel-slot"></span></div>
     <div class="list" id="p-list"></div>`;
 
-  const bu = document.getElementById("bank-up"); if (bu) bu.onclick = () => bankImport(unpaid);
+  const ca = document.getElementById("claims-all");
+  if (ca) ca.onclick = guard(async () => { if (!confirm(`Mark ${claims.length} invoices paid? Check the money is in your bank first.`)) return;
+    await q(sb.from("invoices").update({ paid_on: todayIso(), method: "Bank transfer" }).in("id", claims.map(i => i.id)).is("paid_on", null)); toast(`${claims.length} invoices marked paid`); route(); });
+  drawSchedule(document.getElementById("sched"));
   v.querySelectorAll("[data-claim]").forEach(b => b.onclick = guard(async () => { await q(sb.from("invoices").update({ paid_on: todayIso(), method: "Bank transfer" }).eq("id", b.dataset.claim)); toast("Marked paid"); route(); }));
   // ---- who's paid board ----
   function drawBoard() {
@@ -7318,7 +7237,7 @@ async function viewInvoice(id, payerKey) {
     <h3>Payment</h3>
     ${!i.paid_on && i.autopay_error ? `<p class="tag warn" style="margin-bottom:8px">Automatic payment failed: ${esc(i.autopay_error)}</p>` : ""}
     ${!i.paid_on && i.parent_paid_at ? `<div class="card notice claim"><p><b>The parent says they paid</b> on ${fmtDate(i.parent_paid_at)}${i.parent_paid_note ? `: "${esc(i.parent_paid_note)}"` : ""}.</p>
-      <p class="note">Check it's in your bank account (or upload your bank statement in Payments), then confirm.</p>
+      <p class="note">Check it's in your bank account, then confirm.</p>
       <div class="actions"><button class="btn small" id="claim-ok">It's in the bank: mark paid</button><button class="btn ghost small" id="claim-no">Not received</button></div></div>` : ""}
     <div class="card">${i.paid_on
       ? `<p style="margin-bottom:12px">Paid on <b>${fmtDate(i.paid_on)}</b>${i.method ? ` by ${esc(i.method)}` : ""}.</p><button class="btn ghost small" id="unpay">Mark as unpaid</button>`
@@ -7545,7 +7464,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 51</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 52</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -7890,6 +7809,8 @@ async function viewKiosk() {
   function draw() {
     const t = search.trim().toLowerCase();
     let rows = students.filter(s => !t || (fullName(s) + " " + (profs.get(s.id)?.preferred_name || "")).toLowerCase().includes(t));
+    // Without a search, only the people this class is for. Typing a name finds anyone.
+    if (!t && cls?.eligibility) rows = rows.filter(s => fitsClass(cls, s, today) || present.has(s.id));
     if (!t) rows = rows.sort((a, b) => (regular.get(b.id) || 0) - (regular.get(a.id) || 0) || fullName(a).localeCompare(fullName(b)));
     document.getElementById("k-grid").innerHTML = rows.slice(0, t ? 60 : 40).map(s => `<button type="button" class="k-tile ${present.has(s.id) ? "on" : ""}" data-k="${s.id}">
       ${avatar(s, profs.get(s.id), 52)}<strong>${esc(profs.get(s.id)?.preferred_name || s.first_name)}</strong><span>${esc(s.last_name || "")}</span>${beltOf(s)}
@@ -8872,7 +8793,7 @@ function viewSignup(schoolId) {
           health: h.checks, medical: h.other, meds: h.meds, _missing: h.missing }; });
       if (rows.some(r => !r.first_name)) return publicError(box, "Please enter a first name for everyone training.");
       const unanswered = rows.find(r => r._missing.length);
-      if (unanswered) return publicError(box, `Please answer every health question for ${unanswered.first_name} (Yes or No). Not answered yet: ${unanswered._missing.slice(0, 3).join(", ")}${unanswered._missing.length > 3 ? "…" : ""}`);
+      if (unanswered) return publicError(box, `Health questions for ${unanswered.first_name}: please ${unanswered._missing[0]}.`);
       rows.forEach(r => delete r._missing);
       if (!f.payer_name.value.trim()) return publicError(box, "Please enter your full name.");
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email.value.trim())) return publicError(box, "Please enter a valid email address.");
