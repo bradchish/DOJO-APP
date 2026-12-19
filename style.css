@@ -1336,3 +1336,12 @@ header.top{z-index:8}
 .ci-hidden{margin:6px 0 10px}
 .hpick .hgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));column-gap:14px}
 .hpick .hchk{padding:5px 0}
+/* Build 53: onboarding new members */
+.ob-step{display:inline-block;margin:0 0 8px;padding:4px 10px;border-radius:999px;background:var(--accent-soft,rgba(230,57,70,.1));color:var(--accent);font-weight:700;font-size:13.5px}
+.ob-qr{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.ob-qr svg{flex:none;background:#fff;padding:6px;border-radius:10px;border:1px solid var(--line)}
+.ob-qr>div{flex:1;min-width:200px}
+.ob-link{font-size:13.5px;word-break:break-all;color:var(--muted);margin:6px 0}
+.ob-steps{margin:0 0 10px;padding-left:20px}
+.ob-steps li{margin:4px 0}
+.ob-app .btn{margin-top:6px}

@@ -1029,7 +1029,7 @@ function trackNav(h) {
 }
 const BACK_LABELS = { home: "Home", more: "More", settings: "Settings", students: "People", checkin: "Check-in", classes: "Training", payments: "Payments",
   inbox: "Messages", "belt-check": "Belt check", families: "Families", leads: "Leads", forms: "Forms", gradings: "Grading", "grading-day": "Grading day", setup: "Setup guide", alerts: "Notifications",
-  reports: "Reports", "parent-access": "Give parents access", emails: "Emails sent", news: "Announcements", "follow-ups": "Follow-ups", bill: "Create invoices",
+  reports: "Reports", "parent-access": "Give parents access", emails: "Emails sent", news: "Announcements", "follow-ups": "Follow-ups", onboard: "New student", bill: "Create invoices",
   student: "Student", family: "Family", invoice: "Invoice", lead: "Lead", library: "Library", events: "Events", syllabus: "Syllabus", shop: "Shop", help: "Help" };
 const pageOfHash = h => String(h || "").replace(/^#\//, "").split(/[/?#]/)[0] || "home";
 function fixBackLinks() {
@@ -1067,7 +1067,7 @@ async function route() {
     const hq = new URLSearchParams(location.hash.split("?")[1] || "");
     document.querySelectorAll(".sheet-wrap").forEach(x => x.remove());   // close any open panel when the page changes
     // Public pages: no login needed.
-    if (page === "signup") return viewSignup(id);
+    if (page === "signup") return viewSignup(id, extra);
     if (page === "form") return viewFillForm(id);
     if (page === "paid") return viewPaidClaim(id, extra);
     if (page === "trial") return viewTrial(id);
@@ -1130,14 +1130,14 @@ async function route() {
     // Instructors don't see money.
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
-      forms: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more", emails: "more",
+      forms: "students", onboard: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more", emails: "more",
       grading: "classes", "belt-check": "students", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, "parent-access": viewParentAccess, emails: viewEmails, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, "belt-check": viewBeltCheck, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
-       forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id),
+       forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id), onboard: viewOnboard,
        bill: viewBill, library: () => viewLibrary(id), inbox: () => viewInbox(id), import: viewImport,
        invoice: () => viewInvoice(id, extra), settings: () => viewSettings(id), "cert-design": viewCertDesign, alerts: viewAlerts, setup: viewSetupGuide, help: viewHelp, homework: viewHomework, shop: viewShop, events: viewEvents, org: viewOrg }[page] || viewHome)();
   } catch (e) {
@@ -1462,7 +1462,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 52</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 53</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1550,7 +1550,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 52</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 53</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -3161,9 +3161,69 @@ async function viewFillForm(token, previewId) {
     const { error } = await sb.rpc("submit_form_request", { p_token: token, p: { answers, signed_name: pad ? f.signed_name.value : "", signature: pad && pad.has() ? pad.data() : null, consent: true } });
     if (error) { btn.disabled = false; btn.textContent = updating ? "Save changes" : "Submit form"; return publicError(box, error.message); }
     if (updating) { toast("Form updated. Thank you!"); if (ctx?.parent) ctx = null; location.hash = "#/p/me"; return; }
-    box.innerHTML = `<h1>Thank you!</h1><p class="muted">${esc(data.title)} for ${esc(data.student.first_name)} has been sent to ${esc(data.school)}.</p>`;
+    const signedIn = !!(await sb.auth.getSession()).data.session;
+    box.innerHTML = `<h1>Thank you!</h1><p class="muted">${esc(data.title)} for ${esc(data.student.first_name)} has been sent to ${esc(data.school)}.</p>
+      ${signedIn ? `<div class="actions"><button type="button" class="btn ghost" id="ff-back">Back</button><a class="btn" href="#/p/home">Open the app</a></div>` : ""}`;
+    if (signedIn) { ctx = null; document.getElementById("ff-back").onclick = () => history.back(); }
     window.scrollTo(0, 0);
   };
+}
+
+// Home › New student: send a joining link (or show a QR code at the desk). The new member fills in their own details,
+// health questions and waiver in the app, then the forms in the club's onboarding pack.
+async function viewOnboard() {
+  const v = loading(), school = ctx.school;
+  const [forms, files, invites] = await Promise.all([
+    q(sb.from("forms").select("id,title").eq("active", true).order("title")),
+    sb.from("files").select("id,title,mime,parents,category").eq("kind", "library").eq("parents", true).order("title").then(r => r.data || []),
+    sb.from("onboard_invites").select("*").order("created_at", { ascending: false }).limit(60).then(r => r.data || [])
+  ]);
+  const ob = school.onboarding || {}, pickedF = new Set(ob.forms || []), pickedD = new Set(ob.files || []);
+  const link = `${appUrl()}#/signup/${school.id}`;
+  const waiting = invites.filter(i => !i.joined_at), joined = invites.filter(i => i.joined_at).slice(0, 8);
+  const formFiles = files.filter(f => f.category === "Forms" || pickedD.has(f.id));
+  v.innerHTML = `<div class="page-h"><a class="back" href="#/home">${ico("back")}Home</a><h1>New student</h1></div>
+    <p class="stat">New members fill in everything themselves on their phone: their email first, then details for everyone training, health questions, the waiver and any forms below. It all goes straight into ${esc(APP)}, and they're signed in to the app when they finish.</p>
+    <section class="card"><h3 style="margin-top:0">${ico("mail")} Email them the link</h3>
+      <form id="ob-send"><div class="grid2"><label>Their email<input type="email" name="email" required maxlength="200" autocomplete="off" placeholder="e.g. john.smith@example.com"></label>
+        <label>Their name (optional)<input name="name" maxlength="100" placeholder="e.g. John Smith"></label></div>
+        <p class="note">For a child, use the parent's email. That's how they'll sign in to the app.</p>
+        <button class="btn" type="submit">Send the link</button></form></section>
+    <section class="card ob-desk"><h3 style="margin-top:0">${ico("tablet")} At the ${clubWord()}</h3>
+      <div class="ob-qr">${window.KCQR ? window.KCQR(link, 150) : ""}<div><p class="note" style="margin-top:0">They scan this with their phone camera and start straight away. Put the link on your website or Facebook too.</p>
+        <p class="ob-link">${esc(link)}</p><button type="button" class="btn ghost small" data-copy="${esc(link)}">Copy link</button></div></div></section>
+    <section class="card"><h3 style="margin-top:0">${ico("forms")} What they fill in</h3>
+      <ol class="ob-steps"><li><b>Their email</b>, then a code we email them (no password)</li><li><b>Details for everyone training</b>: names, birthdays, contact and emergency details, health questions and your waiver</li>
+        <li><b>Your extra forms</b> (tick below). Online forms are filled in on the spot; form files are downloaded, filled in and sent back as a photo in the app.</li></ol>
+      <form id="ob-pack">
+        <p class="flabel">Online forms</p>
+        <div class="checks">${forms.map(fm => `<label><input type="checkbox" name="f" value="${fm.id}" ${pickedF.has(fm.id) ? "checked" : ""}><span>${esc(fm.title)}</span></label>`).join("") || `<p class="muted">No forms yet. <a href="#/forms">Make one</a></p>`}</div>
+        <p class="flabel">Form files (PDF or Word)</p>
+        <div class="checks">${formFiles.map(f => `<label><input type="checkbox" name="d" value="${f.id}" ${pickedD.has(f.id) ? "checked" : ""}><span>📄 ${esc(f.title)}</span></label>`).join("") || `<p class="muted">No form files yet. Upload one in <a href="#/forms">People › Forms</a>.</p>`}</div>
+        <div class="actions"><button class="btn small" type="submit">Save</button><a class="btn ghost small" href="#/forms">Manage forms</a></div></form></section>
+    <section class="card"><h3 style="margin-top:0">Waiting to finish (${waiting.length})</h3>
+      ${waiting.length ? waiting.map(i => `<div class="hist"><span>${esc(i.name || i.email)}<span class="sub muted">${i.name ? esc(i.email) + " · " : ""}${i.sent_at ? "sent " + fmtDate(i.sent_at) : "not sent"}</span></span>
+        <span class="file-actions"><button type="button" class="btn ghost small" data-ob-resend="${i.id}">Send again</button><button type="button" class="btn ghost small" data-ob-del="${i.id}">Remove</button></span></div>`).join("")
+        : `<p class="muted">Nobody waiting.</p>`}
+      ${joined.length ? `<p class="flabel">Recently joined</p>${joined.map(i => `<div class="hist"><span>✓ ${esc(i.name || i.email)}</span><span class="muted">${fmtDate(i.joined_at)}</span></div>`).join("")}` : ""}</section>
+    <p class="note">Signing someone up yourself instead? <a href="#/student/new">Add a student by hand</a>, then use <b>Send login steps</b> on their page.</p>`;
+  const send = async id => { const r = await sendEmailFn({ onboard_invite_id: id }); if (r?.error) { toast(r.error, true); return false; } return true; };
+  document.getElementById("ob-send").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target, email = f.email.value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast("Enter a valid email address", true);
+    const row = await q(sb.from("onboard_invites").insert({ email, name: nullIfEmpty(f.name.value) }).select("id").single());
+    if (await send(row.id)) { toast(`Link sent to ${email}`); route(); }
+  });
+  document.getElementById("ob-pack").onsubmit = guard(async e => {
+    e.preventDefault(); const f = e.target;
+    const onboarding = { forms: [...f.querySelectorAll("[name=f]:checked")].map(x => x.value), files: [...f.querySelectorAll("[name=d]:checked")].map(x => x.value) };
+    await q(sb.from("schools").update({ onboarding }).eq("id", school.id)); school.onboarding = onboarding; toast("Saved");
+  });
+  v.addEventListener("click", guard(async e => {
+    const r = e.target.closest("[data-ob-resend]"); if (r && await send(r.dataset.obResend)) { toast("Sent again"); route(); }
+    const d = e.target.closest("[data-ob-del]");
+    if (d) { await q(sb.from("onboard_invites").delete().eq("id", d.dataset.obDel)); toast("Removed"); route(); }
+  }));
 }
 
 // People › Forms: the dojo's forms, with how many have been sent and completed.
@@ -3458,7 +3518,7 @@ async function viewHome(mode = "home") {
     celebrateN ? ["star", "#/follow-ups", `${celebrateN} birthday${celebrateN > 1 ? "s" : ""} and milestone${celebrateN > 1 ? "s" : ""}`, "Send a quick congratulations"] : null
   ].filter(Boolean);
   const todoRow = ([ic, href, t, sub, cls]) => `<a class="trow${cls ? " " + cls : ""}" href="${href}"><span class="trow-ic">${ico(ic)}</span><span class="trow-t"><b>${t}</b>${sub ? `<small>${sub}</small>` : ""}</span><span class="chev">${ico("chev")}</span></a>`;
-  const quick = [["userplus h-blue", "#/student/new", "Add student"], ["chat h-purple", "#/inbox", "Messages"], ["megaphone h-red", "#/news", "Announce"],
+  const quick = [["userplus h-blue", "#/onboard", "New student"], ["chat h-purple", "#/inbox", "Messages"], ["megaphone h-red", "#/news", "Announce"],
     owner ? ["card h-green", "#/payments", "Payments"] : ["calendar h-teal", "#/classes", "Timetable"]];
   // All of today's classes, so the hero shows the whole day.
   const todays = classes.filter(c => c.weekday === dow && runsOn(c, today)).sort((a, b) => a.start_time.localeCompare(b.start_time));
@@ -4437,7 +4497,7 @@ async function viewStudent(id, leadId) {
     <h3>Forms</h3>
     <div class="card">${freqs.map(r => `<a class="hist" href="#/response/${r.id}" style="text-decoration:none"><span>${esc(r.title)} ${r.completed_at ? '<span class="tag ok">Filled in</span>' : '<span class="tag warn">Waiting</span>'}</span>
       <span class="muted">${fmtDate(r.completed_at || r.sent_at || r.created_at)}</span></a>`).join("") || `<p class="muted">No forms sent yet.</p>`}
-      <button type="button" class="btn small" id="send-form" style="margin-top:12px">Send a form</button></div>
+      <div class="actions" style="margin-top:12px"><button type="button" class="btn small" id="send-form">Send a form</button><button type="button" class="btn ghost small" id="send-login">Send login steps</button></div></div>
     ${waivers.length ? `<h3>Waiver</h3><div class="card">${waivers.map(w => `<p>Signed by <b>${esc(w.signed_name)}</b> on ${fmtDate(w.signed_at)}</p>
       <img class="sig" src="${esc(w.signature)}" alt="Signature of ${esc(w.signed_name)}">
       <details><summary class="note">Waiver text they agreed to</summary><p class="note" style="white-space:pre-line">${esc(w.waiver_text)}</p></details>`).join("<hr>")}</div>` : ""}
@@ -4489,6 +4549,21 @@ async function viewStudent(id, leadId) {
   bindParentAccess(fam ? { familyId: fam.id, defaultEmail: fam.payer_email || "", names: [s.first_name], famName: fam.name } : { studentId: s.id, defaultEmail: s.email || "", names: [s.first_name] });
   v.querySelectorAll("[data-ungrade]").forEach(b => b.onclick = guard(() => undoGrading(grades.find(g => g.id === b.dataset.ungrade), grades, s)));
   document.getElementById("send-form").onclick = guard(() => sendFormSheet([id]));
+  // How to sign in to the app, emailed to the family (or the student) with the email on file.
+  document.getElementById("send-login").onclick = () => messageSheet({ title: "Send login steps", ids: [id],
+    subject: `How to use the ${ctx.school.name} app`, note: "Sent to the email on file. That's the email they sign in with.",
+    text: `Hi {first},
+
+You can see {student}'s belt progress, attendance, the timetable, announcements and invoices in the ${ctx.school.name} app.
+
+1. Open ${appUrl()}
+2. Tap Parents and enter this email address
+3. We'll email you a code to type in. No password needed.
+
+Tip: add it to your phone's home screen so it opens like an app.
+
+See you on the mat!
+${ctx.school.name}` });
   const more = document.getElementById("att-show");
   if (more) more.onclick = () => { document.getElementById("att-more").hidden = false; more.remove(); };
   const rv = document.getElementById("reviewed");
@@ -7464,7 +7539,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 52</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 53</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -8739,22 +8814,32 @@ function viewTrial(schoolId) {
   });
 }
 
-function viewSignup(schoolId) {
-  return publicPage(schoolId, (box, school) => {
+// Joining a club. Email first (with a code, so it's really theirs and they can sign in to the app later), then the details,
+// then the club's onboarding forms. Staff signed in on their own device skip the email step (signing someone up at the desk).
+function viewSignup(schoolId, inviteId) {
+  return publicPage(schoolId, async (box, school) => {
+    const { data: { session } } = await sb.auth.getSession();
+    const me = session?.user || null;
+    const staffHere = me ? !!(await sb.from("staff").select("school_id").eq("user_id", me.id).maybeSingle()).data : false;
+    const invite = inviteId && /^[0-9a-f-]{36}$/i.test(inviteId) ? (await sb.rpc("onboard_invite", { p_school: schoolId, p_id: inviteId })).data : null;
+    const myEmail = me && !staffHere ? String(me.email || "").toLowerCase() : "";
+    if (!me) return signupEmailStep(box, school, invite);
+    if (inviteId === "done" && !staffHere) { ctx = null; return signupDone(box, school, schoolId); }
     const plans = school.plans || [];
     const personRow = n => `<div class="person card" data-n="${n}"><div class="grid2"><label>First name<input name="first_name" required maxlength="60"></label>
       <label>Last name<input name="last_name" maxlength="60"></label></div>
       <div class="grid2"><label>Date of birth<input type="date" name="dob" max="${todayIso()}"></label>${n ? `<div style="align-self:end;margin-bottom:12px"><button type="button" class="btn ghost small rm-person">Remove</button></div>` : ""}</div>
       <details class="hdetails" open><summary>Health questions for this person</summary>${healthBlockHtml("sp" + n)}</details></div>`;
-    box.innerHTML = `<h1>Join ${esc(school.name)}</h1><p class="muted" style="margin-bottom:18px">Takes about 3 minutes. Parents: you can sign up all your children at once.</p>
+    box.innerHTML = `<h1>Join ${esc(school.name)}</h1>${myEmail ? `<p class="ob-step">Step 2: your details</p>` : ""}<p class="muted" style="margin-bottom:18px">Takes about 3 minutes. Parents: you can sign up all your children at once.</p>
       <form id="jf" novalidate>
         <h3>Who's training?</h3>
         <label><input type="checkbox" name="self">I'm an adult signing up myself only</label>
         <div id="people">${personRow(0)}</div>
         <button type="button" class="btn ghost small" id="add-person">+ Add another person</button>
         <h3 id="payer-h">Parent or guardian</h3>
-        <label>Full name<input name="payer_name" required maxlength="100" autocomplete="name"></label>
-        <div class="grid2"><label>Email<input type="email" name="email" required maxlength="200" autocomplete="email"></label>
+        <label>Full name<input name="payer_name" required maxlength="100" autocomplete="name" value="${esc(invite?.name || "")}"></label>
+        <div class="grid2"><label>Email<input type="email" name="email" required maxlength="200" autocomplete="email" value="${esc(myEmail || invite?.email || "")}" ${myEmail ? "readonly" : ""}>
+          ${myEmail ? `<span class="sub muted">You'll use this to sign in to the app. <button type="button" class="linkbtn" id="not-me">Use a different email</button></span>` : ""}</label>
         <label>Mobile<input type="tel" name="phone" maxlength="40" autocomplete="tel"></label></div>
         <h3>Emergency contact</h3>
         <div class="grid2"><label>Name<input name="emergency_name" maxlength="100"></label><label>Phone<input type="tel" name="emergency_phone" maxlength="40"></label></div>
@@ -8780,6 +8865,7 @@ function viewSignup(schoolId) {
       if (self) people.querySelectorAll(".person:not(:first-child)").forEach(p => p.remove());
     };
     f.self.onchange = sync;
+    const nm = document.getElementById("not-me"); if (nm) nm.onclick = async () => { await sb.auth.signOut(); ctx = null; route(); };
     document.getElementById("add-person").onclick = () => {
       if (people.children.length >= 6) return;
       people.insertAdjacentHTML("beforeend", personRow(n++));
@@ -8809,10 +8895,72 @@ function viewSignup(schoolId) {
       };
       const { error } = await sb.rpc("submit_signup", { p_school: schoolId, p });
       if (error) { btn.disabled = false; btn.textContent = "Sign up"; return publicError(box, error.message); }
-      box.innerHTML = `<h1>Welcome to ${esc(school.name)}!</h1><p class="muted">You're signed up. We'll be in touch with anything else we need. See you on the mat!</p>`;
       window.scrollTo(0, 0);
+      if (!myEmail) {   // staff signing someone up at the desk
+        box.innerHTML = `<h1>Welcome to ${esc(school.name)}!</h1><p class="muted">Signed up. They can sign in to the app with ${esc(p.email.trim())}: tap Parents and enter that email.</p>
+          <div class="actions"><a class="btn" href="#/signup/${esc(schoolId)}">Sign up someone else</a>${staffHere ? `<a class="btn ghost" href="#/home">Back to ${esc(APP)}</a>` : ""}</div>`;
+        return;
+      }
+      ctx = null;
+      history.replaceState(null, "", `#/signup/${schoolId}/done`);   // coming back here shows the forms, not the sign-up form again
+      return signupDone(box, school, schoolId);
     };
   });
+}
+
+// Step 1 of joining: their email, and the code we email them. Signing in brings them back here for step 2.
+function signupEmailStep(box, school, invite) {
+  box.innerHTML = `<h1>Join ${esc(school.name)}</h1><p class="ob-step">Step 1: your email</p>
+    <p class="muted">Parents: use your own email, then you can sign up all your children. You'll use it to sign in to the ${esc(school.name)} app, so there's no password to remember.</p>
+    <form id="se"><label>Your email<input type="email" name="email" required maxlength="200" autocomplete="email" autocapitalize="off" value="${esc(invite?.email || "")}"></label>
+      <p class="form-msg"></p><button class="btn" type="submit">Email me a code</button></form>
+    <form id="sc" hidden><label>The code we emailed you<input name="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="6 digits"></label>
+      <p class="note">It can take a minute. Check your spam folder too.</p><p class="form-msg"></p>
+      <div class="actions"><button class="btn" type="submit">Next</button><button class="btn ghost" type="button" id="se-again">Use a different email</button></div></form>`;
+  const se = document.getElementById("se"), sc = document.getElementById("sc");
+  let email = "";
+  se.onsubmit = async e => {
+    e.preventDefault(); email = se.email.value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return publicError(box, "Please enter a valid email address.");
+    const b = se.querySelector("button"); b.disabled = true; b.textContent = "Sending…";
+    let error; try { ({ error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } })); } catch (x) { error = x; }
+    b.disabled = false; b.textContent = "Email me a code";
+    if (error) return publicError(box, otpMessage(error, "send"));
+    se.hidden = true; sc.hidden = false; sc.code.focus();
+  };
+  sc.onsubmit = async e => {
+    e.preventDefault();
+    const code = sc.code.value.replace(/\D/g, ""), m = sc.querySelector(".form-msg");
+    if (code.length < 6) { m.textContent = "Type the code from the email."; return; }
+    const b = sc.querySelector("button[type=submit]"); b.disabled = true; b.textContent = "Checking…";
+    let error; try { ({ error } = await sb.auth.verifyOtp({ email, token: code, type: "email" })); } catch (x) { error = x; }
+    b.disabled = false; b.textContent = "Next";
+    if (error) { m.textContent = otpMessage(error, "verify"); return; }
+    ctx = null; route();   // step 2
+  };
+  document.getElementById("se-again").onclick = () => { sc.hidden = true; se.hidden = false; sc.code.value = ""; se.email.focus(); };
+}
+// Joined: the club's onboarding forms to fill in now, form files to download, then into the app.
+async function signupDone(box, school, schoolId) {
+  box.innerHTML = `<h1>Welcome to ${esc(school.name)}! 🎉</h1><p class="muted">You're signed up. Getting your forms ready…</p>`;
+  const { data } = await sb.rpc("onboard_start", { p_school: schoolId });
+  sb.functions.invoke("send-email", { body: { welcome_school: schoolId } }).catch(() => { /* the welcome email is a bonus */ });
+  const forms = (data?.forms || []).filter(x => !x.done), files = data?.files || [];
+  const many = new Set(forms.map(x => x.student)).size > 1;
+  box.innerHTML = `<h1>Welcome to ${esc(school.name)}! 🎉</h1>
+    <p class="muted">You're signed up${forms.length || files.length ? ". Just a couple more things:" : ". See you on the mat!"}</p>
+    ${forms.length ? `<p class="ob-step">Step 3: ${forms.length === 1 ? "one more form" : forms.length + " more forms"}</p><div class="card">${forms.map(x => `<div class="hist" style="align-items:center"><span>${esc(x.title)}${many ? `<span class="sub muted">for ${esc(x.student)}</span>` : ""}</span>
+      <a class="btn small" href="#/form/${esc(x.token)}">Fill in</a></div>`).join("")}</div>` : ""}
+    ${files.length ? `<div class="card"><h3 style="margin-top:0">Forms to print or fill in</h3>${files.map(f => `<div class="hist" style="align-items:center"><span>📄 ${esc(f.title)}</span>
+      <button type="button" class="btn ghost small" data-obf="${esc(f.id)}">Download</button></div>`).join("")}
+      <p class="note">Fill it in, then send a photo or scan in the app: <b>Me › Documents › Upload</b>. Or bring it to your first class.</p></div>` : ""}
+    <div class="card ob-app"><h3 style="margin-top:0">Your ${esc(school.name)} app</h3>
+      <p class="note" style="margin-top:0">See belt progress, attendance, the timetable, announcements and invoices, and message the ${["gym", "academy", "club"].includes(school.club_type) ? school.club_type : "dojo"}. ${forms.length ? "Any forms you don't finish now will be waiting there." : ""}</p>
+      <p class="note">Next time: open <b>${esc(appUrl().replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>, tap <b>Parents</b> and enter your email. We'll email you a code. We've emailed you these steps too.</p>
+      <p class="note">Tip: add it to your home screen so it opens like an app (iPhone: Share › Add to Home Screen. Android: ⋮ › Add to Home screen).</p>
+      <a class="btn" href="#/p/home" id="ob-open">Open the app</a></div>`;
+  document.getElementById("ob-open").onclick = () => { ctx = null; };
+  box.addEventListener("click", e => { const b = e.target.closest("[data-obf]"); if (b) { const f = files.find(x => x.id === b.dataset.obf); if (f) openFile(f); } });
 }
 
 // Simple finger/mouse signature box.
