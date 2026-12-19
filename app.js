@@ -1116,6 +1116,7 @@ async function route() {
       if (hq.get("paid") || hq.get("autopay")) { const pd = await loadOverview(); if (!pd.error) ctx.parent = pd.data; }
       if (page === "new-dojo") return viewSetup();
       if (page === "join") return viewWelcome("join");
+      setTimeout(maybeA2hs, 2500);
       return ctx.parent.students.length || ctx.parent.invoices.length ? viewParent(ctx.parent, page === "p" ? id : page === "here" ? "home" : null, extra) : viewWelcome();
     }
     if ((ctx.school.schema_version || 0) < 18) return viewNeedUpgrade();
@@ -1132,7 +1133,7 @@ async function route() {
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
       forms: "students", onboard: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more", emails: "more",
       grading: "classes", "belt-check": "students", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
-    shell(area); setTimeout(updateStaffBell, 1200);
+    shell(area); setTimeout(updateStaffBell, 1200); setTimeout(maybeA2hs, 2500);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
     ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, "parent-access": viewParentAccess, emails: viewEmails, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
@@ -1462,7 +1463,7 @@ function viewMore() {
     ${group("Help", byGrp("Help"))}
     <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 53</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 54</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1550,7 +1551,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 53</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 54</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -7539,7 +7540,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 53</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 54</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -8022,6 +8023,33 @@ const b64u = s => { const b = atob((s + "=".repeat((4 - s.length % 4) % 4)).repl
 const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
 const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+// "Add to Home Screen" card for iPhone and iPad. Apple has no install prompt websites can trigger, so this shows how to do it:
+// only in a browser (not the Home Screen app), from the second visit (or right after joining), never again after "Got it",
+// and two weeks after "Not now". Also matters for notifications: on iPhone they only work from the Home Screen app.
+function maybeA2hs(now = false) {
+  const ipad = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  if (!(isIos() || ipad) || isStandalone() || document.querySelector(".a2hs")) return;
+  let st = {}; try { st = JSON.parse(localStorage.getItem("kc-a2hs") || "{}"); } catch { /* private browsing */ }
+  const save = () => { try { localStorage.setItem("kc-a2hs", JSON.stringify(st)); } catch { /* private browsing */ } };
+  try { if (!sessionStorage.getItem("kc-a2hs-seen")) { sessionStorage.setItem("kc-a2hs-seen", "1"); st.v = (st.v || 0) + 1; save(); } } catch { /* private browsing */ }
+  if (st.done || (st.until && Date.now() < st.until) || (!now && (st.v || 0) < 2)) return;
+  const ua = navigator.userAgent, inApp = /FBAN|FBAV|Instagram|Line\/|GSA\/|Snapchat/i.test(ua), other = /CriOS|EdgiOS|FxiOS|OPiOS/.test(ua);
+  const shareIc = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>`;
+  const steps = inApp ? `<li>Tap <b>⋯</b> and choose <b>Open in Safari</b> (or Open in browser)</li><li>Then tap <span class="a2-ic">${shareIc}</span> <b>Share</b> › <b>Add to Home Screen</b></li>`
+    : `<li>Tap <span class="a2-ic">${shareIc}</span> <b>Share</b> ${other || ipad ? "at the top of the screen" : "at the bottom of the screen (on newer iPhones, tap <b>⋯</b> first)"}</li>
+       <li>Scroll down and tap <b>Add to Home Screen</b></li><li>Tap <b>Add</b>. Then open ${esc(APP)} from your Home Screen</li>`;
+  const el = document.createElement("div");
+  el.className = "a2hs" + (!inApp && !other && !ipad ? " a2-down" : "");
+  el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Add to Home Screen");
+  el.innerHTML = `<div class="a2-card"><div class="a2-top"><img src="icon-192.png" alt="" width="44" height="44"><div><b>Add ${esc(APP)} to your Home Screen</b>
+      <small>It opens like an app, full screen, and can send you notifications.</small></div></div>
+    <ol class="a2-steps">${steps}</ol>
+    <div class="actions"><button type="button" class="btn small" data-a2="done">Got it</button><button type="button" class="btn ghost small" data-a2="later">Not now</button></div></div>`;
+  el.addEventListener("click", e => { const b = e.target.closest("[data-a2]"); if (!b) return;
+    if (b.dataset.a2 === "done") st.done = true; else st.until = Date.now() + 14 * 864e5;
+    save(); el.classList.add("a2-out"); setTimeout(() => el.remove(), 250); });
+  document.body.appendChild(el);
+}
 async function pushSub() {
   if (!pushSupported()) return null;
   try { const reg = await navigator.serviceWorker.getRegistration(); return reg ? await reg.pushManager.getSubscription() : null; } catch { return null; }
@@ -8960,6 +8988,7 @@ async function signupDone(box, school, schoolId) {
       <p class="note">Tip: add it to your home screen so it opens like an app (iPhone: Share › Add to Home Screen. Android: ⋮ › Add to Home screen).</p>
       <a class="btn" href="#/p/home" id="ob-open">Open the app</a></div>`;
   document.getElementById("ob-open").onclick = () => { ctx = null; };
+  setTimeout(() => maybeA2hs(true), 1500);
   box.addEventListener("click", e => { const b = e.target.closest("[data-obf]"); if (b) { const f = files.find(x => x.id === b.dataset.obf); if (f) openFile(f); } });
 }
 
