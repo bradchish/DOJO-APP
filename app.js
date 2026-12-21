@@ -1032,16 +1032,37 @@ const BACK_LABELS = { home: "Home", more: "More", settings: "Settings", students
   reports: "Reports", "parent-access": "Give parents access", emails: "Emails sent", news: "Announcements", "follow-ups": "Follow-ups", onboard: "New student", bill: "Create invoices",
   student: "Student", family: "Family", invoice: "Invoice", lead: "Lead", library: "Library", events: "Events", syllabus: "Syllabus", shop: "Shop", help: "Help" };
 const pageOfHash = h => String(h || "").replace(/^#\//, "").split(/[/?#]/)[0] || "home";
+// Every page that isn't on the tab bar gets one clear Back button at the top. It returns to the page you came from,
+// or to the page above it if you arrived from somewhere else (a link in an email, a bookmark).
+const TOP_PAGES = new Set(["home", "checkin", "students", "classes", "more", "leads", "families", "forms", "grading", "gradings", "events", "syllabus", "homework", "library", "kiosk", "poster", "certificate", "join", "signup", "trial", "form", "paid", "p", "members"]);
+const BACK_PARENT = { student: "#/students", family: "#/families", lead: "#/leads", "form-edit": "#/forms", response: "#/forms", onboard: "#/home", invoice: "#/payments", bill: "#/payments",
+  shop: "#/payments", "grading-day": "#/gradings", "belt-check": "#/students", "follow-ups": "#/home", news: "#/home", alerts: "#/home", setup: "#/home", inbox: "#/more",
+  "org-session": "#/org", org: "#/more/club", "cert-design": "#/settings/certs", import: "#/settings/data" };
+function backParent(h) {
+  const [pg, id] = String(h || "").replace(/^#\//, "").split(/[/?#]/);
+  if (pg === "settings" && id && id !== "subscribed") return `#/more/${hubOfSetting(id)}`;
+  if (pg === "more" && id) return "#/more";
+  return BACK_PARENT[pg] || "#/more";
+}
 function fixBackLinks() {
-  const v = document.getElementById("view"); if (!v) return;
-  const a = [...v.querySelectorAll("a.back, a.link, a.backlink")].slice(0, 3).find(x => x.classList.contains("back") || /^\s*‹/.test(x.textContent));
-  if (!a || a.dataset.came) return;
+  const v = document.getElementById("view"); if (!v || !v.firstElementChild) return;
+  const h = location.hash || "#/home", pg = pageOfHash(h);
+  if (TOP_PAGES.has(pg)) { v.querySelector(":scope > .backbtn[data-auto]")?.remove(); return; }
+  let a = v.querySelector(".backbtn") || [...v.querySelectorAll("a.back, a.link, a.backlink, button.backlink")].slice(0, 3).find(x => x.classList.contains("back") || /^\s*‹/.test(x.textContent));
+  if (!a) {   // pages with no back link of their own
+    a = document.createElement("a"); a.dataset.auto = "1"; v.prepend(a);
+  }
+  if (a.dataset.done === h) return;
+  a.dataset.done = h;
   const prev = navTrail[navTrail.length - 2], cur = navTrail[navTrail.length - 1];
-  if (!prev || prev === cur || pageOfHash(prev) === pageOfHash(cur) && !/^#\/settings\/./.test(cur)) return;
-  if (a.getAttribute("href") === prev) { a.dataset.came = "1"; return; }
-  const p = pageOfHash(prev), label = p === "settings" ? "Settings" : BACK_LABELS[p] || "Back";
-  a.dataset.came = "1"; a.setAttribute("href", prev);
-  const icon = a.querySelector("svg"); a.textContent = ""; if (icon) a.appendChild(icon); a.append((icon ? "" : "‹ ") + label);
+  const target = prev && prev !== cur && pageOfHash(prev) !== "login" ? prev : backParent(h);
+  if (a.tagName === "A") { a.setAttribute("href", target); if (target === prev) a.dataset.came = "1"; else delete a.dataset.came; }
+  a.className = "backbtn" + (a.classList.contains("no-print") ? " no-print" : "");
+  a.removeAttribute("style");
+  a.innerHTML = `${ico("back")}<span>Back</span>`;
+  a.setAttribute("aria-label", "Back");
+  // a page-heading back link sits above the heading on its own line
+  if (a.parentElement?.classList.contains("page-h")) a.parentElement.before(a);
 }
 // Tapping such a back link steps back in history (no new page in the history, scroll position kept).
 document.addEventListener("click", e => {
@@ -1131,11 +1152,11 @@ async function route() {
     // Instructors don't see money.
     if (!isOwner() && ["payments", "invoice", "bill", "reports", "import", "shop"].includes(page)) { location.replace("#/home"); return; }
     const area = { student: "students", families: "students", family: "students", leads: "students", lead: "students",
-      forms: "students", onboard: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more", emails: "more",
+      forms: "students", onboard: "students", "form-edit": "students", response: "students", invoice: "more", bill: "more", "org-session": "more", shop: "more", payments: "more", settings: "more", homework: "classes", events: "classes", org: "more", "follow-ups": "home", news: "home", "parent-access": "more", emails: "more",
       grading: "classes", "belt-check": "students", gradings: "classes", "grading-day": "classes", syllabus: "classes", library: "classes", reports: "more", inbox: "more", import: "more", "cert-design": "more", alerts: "home", setup: "home", help: "more" }[page] || page;
     shell(area); setTimeout(updateStaffBell, 1200); setTimeout(maybeA2hs, 2500);
     if (page === "settings" && id === "subscribed") toast("Thanks for subscribing! It can take a minute to show as active.");
-    ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: viewMore, "parent-access": viewParentAccess, emails: viewEmails, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
+    ({ home: () => viewHome(), "follow-ups": () => viewHome("follow"), news: () => viewHome("news"), more: () => id ? viewHub(id) : viewMore(), "org-session": () => viewOrgSession(id), "parent-access": viewParentAccess, emails: viewEmails, reports: viewReports, gradings: viewGradingDays, "grading-day": () => viewGradingDay(id), syllabus: () => viewSyllabus(id),
        checkin: viewCheckin, students: () => viewStudents(id), student: () => viewStudent(id, extra), families: viewFamilies, family: () => viewFamily(id),
        grading: viewGrading, "belt-check": viewBeltCheck, leads: viewLeads, lead: () => viewLead(id), classes: viewClasses, payments: viewPayments,
        forms: viewForms, "form-edit": () => viewFormEdit(id), response: () => viewResponse(id), onboard: viewOnboard,
@@ -1448,22 +1469,48 @@ async function moreBadges(v) {
   set("#/inbox", threads.filter(t => unreadOf(t, reads)).length);
   if (isOwner()) set("#/payments", await sb.from("invoices").select("id", { count: "exact", head: true }).is("paid_on", null).eq("draft", false).lt("due_on", todayIso()).then(r => r.count || 0), true);
 }
+// More is split into a few bundles ("hubs"). Each opens a page with the everyday pages for that area first, then its settings.
+const HUBS = [
+  { k: "money", t: "Money", ic: "card h-green", sub: "Payments, invoices, plans, fees and your subscription", pages: ["#/payments", "#/bill", "#/shop", "#/emails"], set: ["fees", "plans", "payonline", "subscription"] },
+  { k: "members", t: "Members and sign-ups", ic: "users h-blue", sub: "New students, sign-up form, parent access, self check-in", pages: ["#/onboard", "#/parent-access", "#/follow-ups"], set: ["online", "trials", "members", "checkin"] },
+  { k: "grading", t: "Belts and grading", ic: "belt h-amber", sub: "Belt ranks, stripes, grading fee and certificates", pages: ["#/belt-check"], set: ["grading", "certs"] },
+  { k: "club", t: "Club and staff", ic: "home h-red", sub: "Club details, locations, organisation, staff and socials", pages: ["#/reports", "#/org"], set: ["school", "locations", "org", "staff", "instructors", "social"] },
+  { k: "you", t: "You and the app", ic: "sliders h-slate", sub: "Your login, notifications, import and backups, help", pages: [VIDEOS_URL, "#/setup"], set: ["account", "notify", "look", "data", "support"] }];
+const hubOfSetting = k => (HUBS.find(h => h.set.includes(k)) || HUBS[HUBS.length - 1]).k;
+const EXTRA_PAGES = { "#/onboard": ["userplus h-blue", "New student", "Send a joining link or show the QR code"], "#/org": ["building h-red", "Organisation", "Linked clubs, announcements and combined sessions"],
+  "#/setup": ["clipboard h-slate", "Setup guide", "The steps to get your club running"] };
+function hubRows(hub) {
+  const items = moreItems(), set = settingsIndex();
+  const pages = hub.pages.map(href => { const m = items.find(i => i.href === href); if (m) return tRow(m.ic, m.href, m.t, m.sub);
+    const x = EXTRA_PAGES[href]; return x && (href !== "#/setup" || isOwner()) ? tRow(x[0], href, x[1], x[2]) : ""; }).filter(Boolean);
+  const sets = hub.set.map(k => set.find(i => i.k === k)).filter(Boolean).map(i => tRow(SET_ICONS[i.k] || "sliders h-slate", `#/settings/${i.k}`, i.t, i.l));
+  return { pages, sets };
+}
+function viewHub(k) {
+  const v = document.getElementById("view"), hub = HUBS.find(h => h.k === k);
+  if (!hub) { location.replace("#/more"); return; }
+  const { pages, sets } = hubRows(hub), [n, hh] = icHue(hub.ic);
+  v.innerHTML = `<div class="page-h"><h1 class="hub-h"><span class="trow-ic${hh}" aria-hidden="true">${ico(n)}</span>${esc(hub.t)}</h1><p class="muted page-sub">${esc(hub.sub)}</p></div>
+    ${pages.length ? `<div class="card tlist">${pages.join("")}</div>` : ""}
+    ${sets.length ? `<h3 class="sec-h">Settings</h3><div class="card tlist">${sets.join("")}</div>` : ""}
+    ${k === "you" ? `<div class="card tlist" style="margin-top:18px"><button type="button" class="trow danger-row" id="hub-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>` : ""}`;
+  document.getElementById("hub-out")?.addEventListener("click", () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); });
+}
 function viewMore() {
   const v = document.getElementById("view"), items = moreItems();
   const group = (title, rows) => rows.length ? `<h3 class="sec-h">${title}</h3><div class="card tlist">${rows.join("")}</div>` : "";
-  const byGrp = g => items.filter(i => i.grp === g).map(i => tRow(i.ic, i.href, i.t, i.sub));
   v.innerHTML = `<div class="page-h"><h1>More</h1></div>
     <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="more-q" placeholder="Search, e.g. invoices, belts, password" aria-label="Search More and Settings" autocomplete="off"></div>
     <div id="more-res" hidden></div>
     <div id="more-main">
     <div class="mtiles">${items.filter(i => i.grp === "Top").map(i => { const [n, h] = icHue(i.ic);
       return `<a class="mtile" href="${i.href}"><span class="mtile-ic${h}">${ico(n)}<em class="mbadge" data-badge="${i.href}" hidden></em></span><b>${esc(i.t)}</b><small>${esc(i.sub)}</small></a>`; }).join("")}</div>
-    ${group("Money", byGrp("Money"))}
-    ${group("Club", byGrp("Club"))}
-    ${group("Help", byGrp("Help"))}
-    <div class="card tlist" style="margin-top:22px">${tRow("sliders h-slate", "#/settings", "Settings", "Your club, belts, fees, plans, staff, self check-in, import and help")}</div>
+    <h3 class="sec-h">Everything else</h3>
+    <div class="hubs">${HUBS.filter(h => { const r = hubRows(h); return r.pages.length || r.sets.length; }).map(h => { const [n, hh] = icHue(h.ic);
+      return `<a class="hub" href="#/more/${h.k}"><span class="hub-ic${hh}">${ico(n)}</span><span class="hub-t"><b>${esc(h.t)}</b><small>${esc(h.sub)}</small></span><span class="trow-chev" aria-hidden="true">›</span></a>`; }).join("")}</div>
+    <div class="card tlist" style="margin-top:18px">${tRow("sliders h-slate", "#/settings", "All settings", "Every setting on one list, with search")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 54</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 55</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1551,7 +1598,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 54</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 55</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -3711,6 +3758,7 @@ async function viewReports() {
 async function viewCheckin() {
   const v = loading();
   const today = todayIso();
+  if (ctx.school.org_id) await sb.rpc("org_sync_my_sessions").then(() => null, () => null);   // combined sessions added since this club joined
   const [classes, students, isOverdue, stats, trials, reviewCount, profs] = await Promise.all([
     q(sb.from("classes").select("*").eq("active", true)),
     fetchAll(() => sb.from("students").select("id,first_name,last_name,belt,stripes,family_id,dob,rank_system,plan_id,health,medical,medications,clearance_on").eq("active", true).order("first_name")),
@@ -3757,7 +3805,7 @@ async function viewCheckin() {
       <div class="ci-day" id="ci-day" role="group" aria-label="Classes on this day"></div></div>
     <div class="bar"><input type="search" id="ci-q" placeholder="Search students" aria-label="Search students"><button type="button" class="btn ghost fbtn" id="ci-filt" aria-haspopup="dialog"></button><span class="pill" id="ci-count">0</span></div>
     <p class="stat fsum" id="ci-fsum" hidden></p>
-    <p class="stat ci-hidden" id="ci-hidden" hidden></p>
+    <p class="stat ci-hidden" id="ci-hidden" hidden></p><p class="stat ci-hidden" id="ci-org" hidden></p>
     <div id="ci-extra"></div>
     <div class="list" id="ci-list"></div>
     <div class="actions" style="margin-top:14px"><a class="btn ghost small" href="#/student/new">+ New student</a><a class="btn ghost small" href="#/kiosk">Self check-in mode</a>${helpBtn("kiosk")}</div>`;
@@ -3811,6 +3859,9 @@ async function viewCheckin() {
     const fs = document.getElementById("ci-fsum"); fs.hidden = !CF.count();
     if (CF.count()) fs.innerHTML = `${rows.length} match your filters · <button type="button" class="linkbtn" id="ci-clearf">Clear filters</button>`;
     document.getElementById("ci-count").textContent = `${present.size} in class`;
+    const orgL = document.getElementById("ci-org");
+    orgL.hidden = !clsNow.org_session_id;
+    if (clsNow.org_session_id) orgL.innerHTML = `🤝 Combined session for the whole organisation. <a href="#/org-session/${clsNow.org_session_id}">Open the combined check-in</a> to see every club.`;
     const hid = document.getElementById("ci-hidden");
     hid.hidden = !clsNow.eligibility;
     hid.innerHTML = !clsNow.eligibility ? "" : ciShowAll ? `Showing everyone · <button type="button" class="linkbtn" data-ci-all="0">Only ${esc(eligText(clsNow.eligibility))}</button>`
@@ -7540,17 +7591,16 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 54</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 55</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
     if (i >= 0) groups[i] = groups[i].replace(/<\/div><\/details>$/, `<form id="f-push" class="sform">${pushBoxHtml(myN, STAFF_PUSH)}<div class="sform-foot"><button class="btn small" type="submit">Save</button></div></form></div></details>`); }
   // Settings is a short menu. Each section opens on its own page with only its own controls.
   const SET_ICO = SET_ICONS;
-  const SET_CATS = [["Your club", ["grading", "school", "certs", "social", "locations", "org"]], ["Members and sign-ups", ["online", "checkin", "members", "trials"]],
-    ["Money", ["plans", "fees", "payonline", "subscription"]], ["Staff", ["staff", "instructors"]], ["You and the app", ["data", "account", "notify", "look", "support"]]];
+  const SET_CATS = HUBS.map(h => [h.t, h.set]);
   const solo = want && groups.some(g => g.includes(`id="set-${want}"`)) ? want : null;
-  v.innerHTML = solo ? `<div class="page-h"><a class="back" href="#/settings">${ico("back")}Settings</a><h1 id="set-title"></h1><p class="muted page-sub" id="set-line"></p></div>
+  v.innerHTML = solo ? `<div class="page-h"><a class="back" href="#/more/${hubOfSetting(want)}">${ico("back")}Back</a><h1 id="set-title"></h1><p class="muted page-sub" id="set-line"></p></div>
       <div class="sgroups solo">${groups.join("")}</div>`
     : `<div class="page-h"><h1>Settings</h1></div>
       <div class="set-search"><span class="set-search-ic">${ico("search")}</span><input type="search" id="set-q" placeholder="Search, e.g. belts, password, invoices" aria-label="Search Settings and More" autocomplete="off"></div>
@@ -9224,12 +9274,14 @@ async function viewOrg() {
           : `<p class="muted">Your ${clubWord()} isn't part of an organisation. The owner can set one up here.</p>`}`;
       return;
     }
-    const [anns, stds, myPlans, myCerts] = await Promise.all([
+    const [anns, stds, myPlans, myCerts, sessions] = await Promise.all([
       q(sb.from("org_announcements").select("*").order("created_at", { ascending: false }).limit(50)),
       sb.from("org_standards").select("id,kind,name,note,source_id,created_at,updated_at").order("kind").order("name").then(r => r.data || []),
       sb.from("plans").select("id,name,org_standard_id,org_copied_at").eq("active", true).then(r => r.data || []),
-      sb.from("cert_designs").select("id,name,org_standard_id,org_copied_at").then(r => r.data || [])]);
-    stdState = { org, stds, myPlans, myCerts };
+      sb.from("cert_designs").select("id,name,org_standard_id,org_copied_at").then(r => r.data || []),
+      sb.from("org_sessions").select("*").gte("on_date", addDays(todayIso(), -120)).order("on_date").order("start_time").then(r => r.data || [])]);
+    sb.rpc("org_sync_my_sessions").then(() => null, () => null);
+    stdState = { org, stds, myPlans, myCerts, sessions };
     const live = anns.filter(a => !a.expires_on || a.expires_on >= todayIso()), old = anns.filter(a => a.expires_on && a.expires_on < todayIso());
     const others = org.clubs.filter(c => !c.is_head).length;
     v.innerHTML = `<a class="link backlink" href="#/settings/org">‹ Settings</a><h1>${esc(org.name)}</h1>
@@ -9239,6 +9291,7 @@ async function viewOrg() {
         ${live.map(a => orgAnnCard(a, org.is_head)).join("") || `<p class="muted">Nothing posted right now.</p>`}
         ${old.length ? `<details><summary class="note">Ended (${old.length})</summary>${old.map(a => orgAnnCard(a, org.is_head)).join("")}</details>` : ""}
         ${org.is_head ? `<button type="button" class="btn small" id="org-ann-new" style="margin-top:12px">New announcement to all clubs</button>` : ""}</section>
+      ${orgSessionsHtml(org, sessions, owner)}
       ${orgStandardsHtml(org, stds, myPlans, myCerts, owner)}
       ${org.join_code ? `<section class="card"><h2>Add a club</h2><p class="note">Give the other club's owner this code. They enter it in Settings › Organisation › Join.</p>
         <div class="code-box"><b class="org-code">${esc(org.join_code)}</b><button type="button" class="btn ghost small" data-copy="${esc(org.join_code)}">Copy</button><button type="button" class="btn ghost small" id="org-code-new">New code</button></div>
@@ -9254,16 +9307,21 @@ async function viewOrg() {
         : `<p class="note">Your staff and parents will stop getting ${esc(org.head)}'s announcements.</p><div class="actions"><button type="button" class="btn danger small" id="org-leave">Leave</button></div>`}</section>` : ""}`;
   };
   const done = async (msg) => { toast(msg); ctx.school = (await q(sb.from("schools").select("*").eq("id", ctx.school.id).single())) || ctx.school; await draw(); };
+  v.onchange = e => { if (e.target.name === "share" && e.target.form?.id === "os-share") e.target.form.requestSubmit(); };
   v.onsubmit = guard(async e => {
     const f = e.target; e.preventDefault();
     if (f.id === "org-new") { await q(sb.rpc("org_create", { p_name: f.name.value.trim() })); return done(`${f.name.value.trim()} is set up. Give the other clubs your code.`); }
     if (f.id === "org-join") { const r = await q(sb.rpc("org_join", { p_code: f.code.value })); return done(`You've joined ${r.name}`); }
+    if (f.id === "os-share") { await q(sb.from("schools").update({ org_share_roster: f.share.checked }).eq("id", ctx.school.id)); ctx.school.org_share_roster = f.share.checked;
+      return toast(f.share.checked ? "Other clubs can now check in your members at combined sessions" : "Only your staff can check in your members"); }
     if (f.id === "org-rename") { await q(sb.rpc("org_manage", { p_action: "rename", p_name: f.name.value.trim() })); return done("Renamed"); }
   });
   v.onclick = guard(async e => {
     const t = e.target;
     const cp = t.closest("[data-copy]"); if (cp) return copy(cp.dataset.copy);
     if (t.closest("#org-ann-new")) return orgAnnouncementSheet(draw);
+    if (t.closest("#os-new")) return orgSessionSheet(null, draw);
+    const ose = t.closest("[data-os-edit]"); if (ose) return orgSessionSheet(stdState.sessions.find(x => x.id === ose.dataset.osEdit), draw);
     const sh = t.closest("[data-std-share]"); if (sh) return orgShareSheet(sh.dataset.stdShare, stdState, draw);
     const su = t.closest("[data-std-refresh]"); if (su) { const st = stdState.stds.find(x => x.id === su.dataset.stdRefresh);
       if (!confirm(`Update "${st.name}" to match your ${st.kind === "ranks" ? "belt ranks" : st.kind === "plan" ? "plan" : "certificate design"} as it is now? Clubs see that there's a new version and choose whether to use it.`)) return;
@@ -9278,6 +9336,83 @@ async function viewOrg() {
     if (t.closest("#org-close")) { if (!confirm("Close the organisation? Every club is unlinked and its announcements are deleted.")) return; await q(sb.rpc("org_manage", { p_action: "close" })); return done("Organisation closed"); }
   });
   await draw();
+}
+
+/* ---------- combined sessions: seminars and combined trainings for the whole organisation ---------- */
+const osWhen = x => `${fmtTime(x.start_time)}${x.end_time ? "–" + fmtTime(x.end_time) : ""}`;
+function orgSessionsHtml(org, sessions, owner) {
+  const today = todayIso(), up = sessions.filter(x => x.on_date >= today), past = sessions.filter(x => x.on_date < today).reverse();
+  const byDay = list => { const days = [...new Set(list.map(x => x.on_date))];
+    return days.map(d => `<p class="os-day">${esc(new Date(d + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" }))}</p>
+      <div class="list">${list.filter(x => x.on_date === d).map(x => `<div class="row os-row"><a href="#/org-session/${x.id}"><strong>${esc(x.name)}</strong>
+        <span class="sub">${esc(osWhen(x))}${x.place ? " · " + esc(x.place) : ""}</span></a>
+        <span class="file-actions"><a class="btn small" href="#/org-session/${x.id}">Check in</a>${org.is_head && owner ? `<button type="button" class="btn ghost small" data-os-edit="${x.id}">Edit</button>` : ""}</span></div>`).join("")}</div>`).join(""); };
+  return `<section class="card" id="org-sessions"><h2>Combined sessions</h2>
+    ${desc(`Seminars and combined trainings for every club in ${org.name}. Each one shows on every club's timetable and check-in, and counts as a class for everyone checked in.`)}
+    ${up.length ? byDay(up) : `<p class="muted">No combined sessions coming up.</p>`}
+    ${past.length ? `<details><summary class="note">Past sessions (${past.length})</summary>${byDay(past)}</details>` : ""}
+    ${org.is_head && owner ? `<button type="button" class="btn small" id="os-new" style="margin-top:12px">Add a combined session</button>` : ""}
+    ${owner ? `<form id="os-share" class="os-share"><label class="inline-check"><input type="checkbox" name="share" ${ctx.school.org_share_roster ? "checked" : ""}>
+      Let the other clubs check in our members at combined sessions</label><p class="note">Then one person at the door can check everyone in. They see the names and belts of your active members on a combined session's check-in screen only.</p></form>` : ""}
+  </section>`;
+}
+function orgSessionSheet(x, after) {
+  const e = x || {};
+  sheet(x ? "Change combined session" : "New combined session", `
+    <label>Name<input name="name" required maxlength="80" value="${esc(e.name || "")}" placeholder="e.g. Summer seminar: kids"></label>
+    <div class="grid2"><label>Date<input type="date" name="on_date" required value="${esc(e.on_date || addDays(todayIso(), 7))}"></label><label>Place<input name="place" maxlength="120" value="${esc(e.place || "")}" placeholder="e.g. Coffs Harbour PCYC"></label></div>
+    <div class="grid2"><label>Starts<input type="time" name="start_time" required value="${esc((e.start_time || "").slice(0, 5))}"></label><label>Ends<input type="time" name="end_time" value="${esc((e.end_time || "").slice(0, 5))}"></label></div>
+    <label>Note (optional)<input name="notes" maxlength="200" value="${esc(e.notes || "")}" placeholder="e.g. Bring your gi and a water bottle"></label>
+    <p class="note">For a seminar with several sessions (kids, then adults), add each one separately. It appears on every club's timetable straight away.</p>
+    ${x ? `<button type="button" class="btn danger small" id="os-del">Delete this session</button>` : ""}`, async f => {
+    const org = await q(sb.rpc("org_overview"));
+    const r = { name: f.name.value.trim(), on_date: f.on_date.value, start_time: f.start_time.value, end_time: nullIfEmpty(f.end_time.value), place: nullIfEmpty(f.place.value.trim()), notes: nullIfEmpty(f.notes.value.trim()) };
+    if (r.end_time && r.end_time <= r.start_time) throw new Error("The end time needs to be after the start time");
+    if (x) await q(sb.from("org_sessions").update(r).eq("id", x.id)); else await q(sb.from("org_sessions").insert({ ...r, org_id: org.id }));
+    toast(x ? "Changed for every club" : "Added to every club's timetable"); await after?.();
+  }, x ? "Save" : "Add");
+  document.getElementById("os-del")?.addEventListener("click", guard(async () => {
+    if (!confirm(`Delete ${x.name}? It comes off every club's timetable. Anyone already checked in keeps it in their attendance.`)) return;
+    await q(sb.from("org_sessions").delete().eq("id", x.id)); document.querySelector(".sheet-wrap")?.remove();
+    toast("Deleted"); location.hash = "#/org"; route();
+  }));
+}
+// Check-in for a combined session: everyone checked in from every club, and the people this club can check in.
+async function viewOrgSession(id) {
+  const v = loading();
+  let data;
+  const load = async () => { data = await q(sb.rpc("org_session_people", { p_session: id })); };
+  try { await load(); } catch (e) { v.innerHTML = `<h1>Combined session</h1><p class="muted">${esc(e.message || "This session isn't available.")}</p>`; return; }
+  const s = data.session, clubName = new Map(data.clubs.map(c => [c.id, c.name])), multi = data.clubs.length > 1;
+  let term = "", club = "";
+  v.innerHTML = `<h1 style="margin-bottom:2px">${esc(s.name)}</h1>
+    <p class="muted" style="margin-top:0">${esc(new Date(s.on_date + "T00:00:00").toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" }))} · ${esc(osWhen(s))}${s.place ? " · " + esc(s.place) : ""}</p>
+    ${s.notes ? `<p class="note">${esc(s.notes)}</p>` : ""}
+    <div class="os-tally" id="os-tally"></div>
+    <div class="bar" style="margin-top:12px"><input type="search" id="os-q" placeholder="Search names" aria-label="Search names" style="margin-top:0">
+      ${multi ? `<select id="os-club" aria-label="Club" style="margin-top:0;max-width:45%"><option value="">All clubs</option>${data.clubs.filter(c => c.shares).map(c => opt(c.id, c.name, "")).join("")}</select>` : ""}</div>
+    <div class="list" id="os-list"></div>
+    ${data.clubs.some(c => !c.shares) ? `<p class="note">${esc(data.clubs.filter(c => !c.shares).map(c => c.name).join(", "))} check${data.clubs.filter(c => !c.shares).length === 1 ? "s" : ""} in ${data.clubs.filter(c => !c.shares).length === 1 ? "its" : "their"} own members (in ${esc(APP)} on their phone). They show here as they're checked in.</p>` : ""}
+    <h3 class="sec-h" id="os-here-h"></h3><div class="list" id="os-here"></div>`;
+  const draw = () => {
+    const here = new Set(data.present.map(p => p.id)), t = term.toLowerCase();
+    document.getElementById("os-tally").innerHTML = `<span class="os-chip total"><b>${data.present.length}</b> here</span>` + (multi ? data.clubs.map(c => `<span class="os-chip"><b>${c.here}</b> ${esc(c.name)}</span>`).join("") : "");
+    const rows = data.roster.filter(p => (!club || p.school_id === club) && (!t || p.name.toLowerCase().includes(t))).slice(0, t ? 80 : 300);
+    document.getElementById("os-list").innerHTML = rows.map(p => `<button type="button" class="row checkin os-p${here.has(p.id) ? " in" : ""}" data-os-p="${p.id}" aria-pressed="${here.has(p.id)}">
+      <span><strong>${esc(p.name)}</strong><span class="sub">${[p.belt, multi ? clubName.get(p.school_id) : ""].filter(Boolean).map(esc).join(" · ")}</span></span><span class="tick">${here.has(p.id) ? "✓" : ""}</span></button>`).join("")
+      || `<p class="muted">${t ? "Nobody matches that." : "Nobody to check in."}</p>`;
+    document.getElementById("os-here-h").textContent = `Checked in (${data.present.length})`;
+    document.getElementById("os-here").innerHTML = data.present.map(p => `<div class="row"><span><strong>${esc(p.name)}</strong><span class="sub">${[p.belt, multi ? clubName.get(p.school_id) : ""].filter(Boolean).map(esc).join(" · ")}</span></span></div>`).join("") || `<p class="muted">Nobody yet.</p>`;
+  };
+  draw();
+  document.getElementById("os-q").oninput = e => { term = e.target.value; draw(); };
+  document.getElementById("os-club")?.addEventListener("change", e => { club = e.target.value; draw(); });
+  document.getElementById("os-list").onclick = guard(async e => {
+    const b = e.target.closest("[data-os-p]"); if (!b) return;
+    const on = b.getAttribute("aria-pressed") !== "true"; b.disabled = true;
+    await q(sb.rpc("org_session_checkin", { p_session: id, p_student: b.dataset.osP, p_on: on }));
+    await load(); draw();
+  });
 }
 
 /* ---------- organisation standards: belts, plans and certificates the head club shares ---------- */

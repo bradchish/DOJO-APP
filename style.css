@@ -1359,3 +1359,33 @@ header.top{z-index:8}
 .a2-steps li{margin:4px 0}
 .a2-ic{display:inline-flex;vertical-align:-4px;color:#0a84ff}
 .a2hs .actions{margin-top:6px}
+/* Build 55: a clear Back button on every page off the tab bar */
+.backbtn{display:inline-flex;align-items:center;gap:4px;min-height:42px;margin:0 0 12px;padding:8px 16px 8px 10px;border-radius:999px;
+  background:var(--card,#fff);color:var(--text);border:1.5px solid var(--line);font:inherit;font-weight:700;font-size:15.5px;text-decoration:none;cursor:pointer;
+  box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.backbtn .ico{width:22px;height:22px;color:var(--accent)}
+.backbtn:hover{border-color:var(--accent)}
+.backbtn:active{transform:translateY(1px)}
+.backbtn+.page-h,.backbtn+h1,.backbtn+h2{margin-top:0}
+/* More: the bundles */
+.hubs{display:grid;gap:10px}
+.hub{display:flex;align-items:center;gap:14px;padding:16px;border-radius:16px;background:var(--card,#fff);border:1px solid var(--line);color:var(--text);text-decoration:none;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.hub:hover{border-color:color-mix(in srgb,var(--h,var(--accent)) 50%,var(--line))}
+.hub-ic{flex:none;width:48px;height:48px;border-radius:14px;display:grid;place-items:center;color:var(--h,var(--accent));background:color-mix(in srgb,var(--h,var(--accent)) 13%,transparent)}
+.hub-ic .ico{width:24px;height:24px}
+.hub-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.hub-t b{font-size:16.5px}
+.hub-t small{color:var(--muted);font-size:13.5px;line-height:1.35}
+.hub .trow-chev{font-size:24px;color:var(--muted)}
+@media (min-width:720px){.hubs{grid-template-columns:1fr 1fr}}
+.hub-h{display:flex;align-items:center;gap:12px}
+/* Build 55: combined sessions */
+.os-day{margin:14px 0 4px;font-weight:700;font-size:14px;color:var(--muted)}
+.os-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.os-row>a{flex:1;min-width:0;color:inherit;text-decoration:none;display:flex;flex-direction:column}
+.os-share{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.os-tally{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.os-chip{display:inline-flex;gap:6px;align-items:baseline;padding:6px 12px;border-radius:999px;background:var(--soft,#f1f2f4);font-size:14px}
+.os-chip.total{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
+.os-p .tick{width:30px;height:30px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;font-weight:800;color:#fff}
+.os-p.in .tick{background:var(--ok,#15803d);border-color:var(--ok,#15803d)}
