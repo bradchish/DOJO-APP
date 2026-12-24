@@ -209,6 +209,8 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:14px 28px;align-items:center;justif
 footer nav{display:flex;flex-wrap:wrap;gap:18px}
 footer a{color:var(--muted)}
 :focus-visible{outline:3px solid #e0a82e;outline-offset:2px}
+.more{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;padding:0;margin:20px 0 0;list-style:none}
+.more a{display:block;height:100%;background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;font-weight:700;color:var(--ink);text-decoration:none}.more a:hover{border-color:var(--red);color:var(--red)}
 </style>
 </head>
 <body>
@@ -376,6 +378,13 @@ footer a{color:var(--muted)}
       <details><summary>Can KyuConnect bill members automatically?</summary><p>Yes. Invoices can go out by themselves every week, fortnight, month, quarter, school term or custom number of days, with reminders for overdue invoices. Members can pay online by card, or by bank transfer, PayID or cash.</p></details>
       <details><summary>Is our members' data secure?</summary><p>Data is encrypted in transit and at rest. Each club can only see its own members, parents only see their own family, and owners can turn on two-step login with an authenticator app. Card payments are handled by Stripe, so card numbers are never stored by KyuConnect.</p></details>
     </div>
+  </div>
+</section>
+
+<section id="guides">
+  <div class="wrap">
+    <h2>Guides for your club</h2>
+    <ul class="more"><li><a href="/karate-dojo-software">Karate dojo software</a></li><li><a href="/bjj-gym-software">BJJ gym software</a></li><li><a href="/payid-invoicing-for-clubs">PayID invoicing for clubs</a></li><li><a href="/gymdesk-alternative">KyuConnect and Gymdesk compared</a></li><li><a href="/switch-from-revolutionise-sport">Switching from Revolutionise Sport</a></li></ul>
   </div>
 </section>
 
