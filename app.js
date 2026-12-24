@@ -186,7 +186,7 @@ function toast(msg, bad) {
   t.setAttribute("role", "status");
   t.textContent = msg;
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), Math.max(3500, String(msg).length * 80));   // longer messages stay up longer
 }
 // Runs a Supabase query, shows errors, returns the data.
 async function q(promise) {
@@ -789,20 +789,22 @@ function bulkGrading(list) {
     <div class="grid2"><label>Date<input type="date" name="graded_on" required value="${todayIso()}"></label><label>Note<input name="notes" placeholder="optional"></label></div>
     ${gradingFeeField()}
     <p class="note preview">Each student moves to the next grade in their own ranks (kids or adults). Anyone on the top grade is skipped.</p>`, async f => {
-    const mode = f.mode.value, rows = [];
+    const mode = f.mode.value, rows = [], top = [], lost = [];
     for (const s of list) {
       let belt = s.belt, stripes = Number(f.stripes.value);
-      if (mode === "next") { belt = nextOf(s); if (!belt) continue; }
+      if (mode === "next") { belt = nextOf(s); if (!belt) { (s.belt && !beltsFor(s).includes(s.belt) ? lost : top).push(s); continue; } }
       if (mode === "stripe") { stripes = Math.min(Math.max(maxStripes(), 1), (s.stripes || 0) + 1); }
       if (mode === "set") belt = f.belt.value;
       rows.push({ student_id: s.id, belt: belt || beltsFor(s)[0], stripes, graded_on: f.graded_on.value, notes: nullIfEmpty(f.notes.value), prev_belt: s.belt, prev_stripes: s.stripes || 0 });
     }
-    if (!rows.length) { toast("Nobody to grade (they may already be on the top belt)", true); return false; }
+    const names = l => l.map(s => s.first_name).join(", ");
+    const why = [lost.length ? `${names(lost)}: belt isn't in your belt list. Fix it in Grading › Belt check` : "", top.length ? `${names(top)}: already on the top belt` : ""].filter(Boolean).join(". ");
+    if (!rows.length) { toast(`Nobody graded. ${why}`, true); return false; }
     await q(sb.from("gradings").insert(rows));
     await Promise.all(rows.map(r => q(sb.from("students").update({ belt: r.belt, stripes: r.stripes }).eq("id", r.student_id))));
     const fee = gradingFeeValue(f);
     if (fee) await invoiceGradingFees(rows.map(r => ({ s: list.find(x => x.id === r.student_id), belt: r.belt })), fee, f.graded_on.value);
-    toast(`Grading recorded for ${rows.length} student${rows.length > 1 ? "s" : ""}${fee ? ", fees invoiced" : ""}`); route();
+    toast(`Grading recorded for ${rows.length} student${rows.length > 1 ? "s" : ""}${fee ? ", fees invoiced" : ""}${why ? `. Skipped: ${why}` : ""}`, !!why); route();
   }, "Record grading");
 }
 document.addEventListener("change", e => {
@@ -1511,7 +1513,7 @@ function viewMore() {
       return `<a class="hub" href="#/more/${h.k}"><span class="hub-ic${hh}">${ico(n)}</span><span class="hub-t"><b>${esc(h.t)}</b><small>${esc(h.sub)}</small></span><span class="trow-chev" aria-hidden="true">›</span></a>`; }).join("")}</div>
     <div class="card tlist" style="margin-top:18px">${tRow("sliders h-slate", "#/settings", "All settings", "Every setting on one list, with search")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 56</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 57</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1599,7 +1601,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 56</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 57</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -2212,7 +2214,13 @@ function rankOf(belt, s, sc = ctx?.school) {
 }
 // The next grade in the student's own system. A child who has just moved to the adult ranks carries on from the same-named grade.
 function nextRank(s, sc = ctx?.school) {
-  const list = beltsFor(s, sc), i = list.indexOf(s?.belt);
+  const ranks = ranksFor(s, sc), list = ranks.map(r => r.n);
+  let i = list.indexOf(s?.belt);
+  // A belt saved before the club renamed its list (e.g. "White", now "Beginner · White"): match it by colour name if only one grade fits.
+  if (i < 0 && s?.belt) {
+    const b = s.belt.trim().toLowerCase(), hits = ranks.map((r, k) => [r, k]).filter(([r]) => r.n.toLowerCase() === b || (r.l || "").toLowerCase() === b);
+    if (hits.length === 1) i = hits[0][1];
+  }
   if (i >= 0) return i < list.length - 1 ? list[i + 1] : null;
   return s?.belt ? null : list[0] || null;
 }
@@ -7592,7 +7600,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 56</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 57</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
