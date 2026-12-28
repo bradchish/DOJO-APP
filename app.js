@@ -548,7 +548,7 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-tip-
 const selectToggle = on => `<button type="button" class="btn ghost" id="sel-toggle" aria-pressed="${on}">${on ? "Done" : "Select"}</button>`;
 
 /* ---------- bulk actions on students ---------- */
-const STUDENT_BULK = [["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["autoinv","🔁 Automatic invoicing"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["email","Email"],["archive","Archive / restore"],["merge","Merge two"],["delete","🗑 Delete"],["clear","Clear"]];
+const STUDENT_BULK = [["text","💬 Text"],["email","✉️ Email"],["access","👪 Give parent access"],["form","Send form"],["bill","Create invoice"],["grade","Record grading"],["cert","🏅 Certificates"],["plan","Set plan"],["autoinv","🔁 Automatic invoicing"],["family","Family"],["attend","Add attendance"],["hold","Hold / resume"],["archive","Archive / restore"],["merge","Merge two"],["delete","🗑 Delete"],["clear","Clear"]];
 const studentBulk = () => STUDENT_BULK.filter(([k]) => isOwner() || !["bill", "plan", "delete", "merge", "autoinv"].includes(k));
 
 async function bulkStudents(action, list) {
@@ -610,6 +610,7 @@ async function bulkStudents(action, list) {
       location.href = `mailto:?bcc=${emails.map(encodeURIComponent).join(",")}&subject=${encodeURIComponent(f.subject.value)}&body=${encodeURIComponent(f.body.value.replace(/\n/g, "\r\n"))}`;
     }, "Open in mail app");
   }
+  if (action === "text") return bulkText(list);
   if (action === "merge") {
     if (n !== 2) return toast("Tick exactly two students to merge (two copies of the same person)", true);
     const st = await loadStats(ids);
@@ -645,6 +646,51 @@ async function bulkStudents(action, list) {
   }
 }
 
+// Text the selected students' phone numbers (the student's own, or their family payer's), one message for everyone.
+// Uses the phone's Messages app, so it costs nothing and sends from the instructor's own number.
+function groupSmsHref(nums, body) {
+  const b = encodeURIComponent(body);
+  if (isIos()) return `sms:/open?addresses=${nums.join(",")}&body=${b}`;
+  return `sms:${nums.join(",")}?body=${b}`;
+}
+async function bulkText(list) {
+  const ids = list.map(s => s.id);
+  const full = await q(sb.from("students").select("id,first_name,phone,families(name,payer_name,payer_phone)").in("id", ids));
+  const byNum = new Map(), missing = [];
+  full.forEach(s => {
+    const d = normPhone(s.phone || s.families?.payer_phone);
+    if (!d) { missing.push(s.first_name); return; }
+    if (!byNum.has(d)) byNum.set(d, { d, names: [], viaParent: !s.phone });
+    byNum.get(d).names.push(s.first_name);
+  });
+  const R = [...byNum.values()].sort((a, b) => a.names[0].localeCompare(b.names[0]));
+  if (!R.length) { toast("None of them have a phone number on file", true); return; }
+  const school = ctx.school.name, dial = d => "+" + d;
+  const nameList = r => r.names.length > 2 ? `${r.names.slice(0, -1).join(", ")} and ${r.names.at(-1)}` : r.names.join(" and ");
+  const f = sheet(`Text ${R.length} number${R.length > 1 ? "s" : ""}`, `<p class="note" style="margin-top:0">Sends from your own phone's Messages app, so there's no cost. Brothers and sisters sharing a parent's number get one text.${missing.length ? ` <b>No phone number for:</b> ${esc(missing.join(", "))}.` : ""}</p>
+    <label>Message<textarea name="body" rows="6" maxlength="1200">Hi,\n\n\n\nThanks,\n${esc(school)}</textarea></label>
+    <p class="note" id="tx-len" style="margin-top:-6px"></p>
+    <p class="flabel">Send one at a time (numbers stay private)</p>
+    <div class="tx-list">${R.map((r, i) => `<div class="hist" style="align-items:center"><span><b>${esc(nameList(r))}</b><span class="sub muted">${esc(showPhone(r.d))}${r.viaParent ? " · parent" : ""}</span></span>
+      <button type="button" class="btn ghost small" data-tx-one="${i}">Text</button></div>`).join("")}</div>
+    <p class="flabel" style="margin-top:14px">Or all at once</p>
+    <div class="actions" style="margin-top:0"><button type="button" class="btn ghost small" data-tx-all>Text everyone together</button><button type="button" class="btn ghost small" data-tx-copy>Copy all numbers</button></div>
+    <p class="note">Texting everyone together opens one message to all ${R.length} numbers. On iPhones it becomes a group chat, so everyone can see each other's numbers and replies go to the whole group. Use it for adults who already know each other.</p>`, async () => { route(); }, "Done");
+  const msg = () => f.body.value.trim();
+  const len = () => { const n = f.body.value.length, parts = n <= 160 ? 1 : Math.ceil(n / 153);
+    document.getElementById("tx-len").textContent = `${n} characters${parts > 1 ? ` · sends as ${parts} texts each` : ""}`; };
+  f.body.addEventListener("input", len); len();
+  f.addEventListener("click", guard(async e => {
+    const one = e.target.closest("[data-tx-one]"), all = e.target.closest("[data-tx-all]"), cp = e.target.closest("[data-tx-copy]");
+    if ((one || all) && (!msg() || msg() === `Hi,\n\n\n\nThanks,\n${school}`)) { toast("Write your message first", true); f.body.focus(); return; }
+    if (one) { const r = R[+one.dataset.txOne]; location.href = smsHref(dial(r.d), msg()); one.textContent = "Sent ✓"; one.classList.add("done"); }
+    if (all) {
+      if (R.length > 1 && !confirm(`Open one text to all ${R.length} numbers? On iPhones everyone will see each other's numbers.`)) return;
+      location.href = groupSmsHref(R.map(r => dial(r.d)), msg());
+    }
+    if (cp) { await copy(R.map(r => showPhone(r.d)).join(", ")); toast(`${R.length} numbers copied`); }
+  }));
+}
 // Invoice the selected students: their plan amounts or one fixed amount, siblings grouped per family.
 async function bulkBilling(ids) {
   const [studs, plans] = await Promise.all([
@@ -1513,7 +1559,7 @@ function viewMore() {
       return `<a class="hub" href="#/more/${h.k}"><span class="hub-ic${hh}">${ico(n)}</span><span class="hub-t"><b>${esc(h.t)}</b><small>${esc(h.sub)}</small></span><span class="trow-chev" aria-hidden="true">›</span></a>`; }).join("")}</div>
     <div class="card tlist" style="margin-top:18px">${tRow("sliders h-slate", "#/settings", "All settings", "Every setting on one list, with search")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 57</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 58</p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1601,7 +1647,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 57</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 58</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -7600,7 +7646,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 57</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 58</p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
