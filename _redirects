@@ -1,5 +1,6 @@
 # Product page on the main domain (app stays on app.kyuconnect.com.au)
 https://www.kyuconnect.com.au/*  https://kyuconnect.com.au/:splat  301!
+https://kyuconnect.com.au/upgrade  https://app.kyuconnect.com.au/#/settings/subscription  302!
 https://kyuconnect.com.au/       /home.html                         200!
 https://kyuconnect.com.au/karate-dojo-software  /karate-dojo-software.html  200!
 https://kyuconnect.com.au/bjj-gym-software  /bjj-gym-software.html  200!
