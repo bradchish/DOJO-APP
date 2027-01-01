@@ -1131,6 +1131,7 @@ async function route() {
       leaveGuard = null;
     }
     trackNav(location.hash || "#/home");
+    setTimeout(feedbackButton, 300);
     const [page, id, extra] = (location.hash || "#/home").split("?")[0].split("#").slice(0, 2).join("#").slice(2).split("/");
     const anchor = (location.hash.split("?")[0].split("#")[2] || "").replace(/[^\w-]/g, "");
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 600);
@@ -1559,7 +1560,7 @@ function viewMore() {
       return `<a class="hub" href="#/more/${h.k}"><span class="hub-ic${hh}">${ico(n)}</span><span class="hub-t"><b>${esc(h.t)}</b><small>${esc(h.sub)}</small></span><span class="trow-chev" aria-hidden="true">›</span></a>`; }).join("")}</div>
     <div class="card tlist" style="margin-top:18px">${tRow("sliders h-slate", "#/settings", "All settings", "Every setting on one list, with search")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 61</p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 62 · <a href="#" data-feedback>Send feedback</a></p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1647,7 +1648,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 61</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 62</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -4102,6 +4103,31 @@ async function deleteAccountSheet() {
     setTimeout(() => sb.auth.signOut(), 800);
   }, "Delete my account");
 }
+
+/* ---------- feedback: a floating button in the Google Play app (testers), also in Help ---------- */
+const FEEDBACK_KINDS = [["bug", "🐞 Something's broken"], ["confusing", "🤔 Something's confusing"], ["idea", "💡 An idea"], ["praise", "👍 Something I like"]];
+function feedbackSheet() {
+  if (!uid) return;
+  sheet("Send feedback", `<p class="note">Thanks for testing ${esc(APP)}. Tell us what went wrong, what was confusing or what you'd like. We read every message and it goes straight into the next update.</p>
+    <label>What's it about?<select name="kind">${FEEDBACK_KINDS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
+    <label>Your feedback<textarea name="message" rows="5" required minlength="3" maxlength="4000" placeholder="e.g. When I tapped Check in on the Classes page, nothing happened."></textarea></label>
+    <p class="note">We'll include which page you were on (${esc((location.hash || "#/home").split("?")[0])}) so we can find it. We may reply to ${esc(ctx?.email || "your email")}.</p>`,
+  async f => {
+    await q(sb.from("app_feedback").insert({ kind: f.kind.value, message: f.message.value.trim(), school_id: ctx?.school?.id || ctx?.parent?.students?.find(k => k.school?.id)?.school?.id || null, email: ctx?.email || null,
+      role: ctx?.role || (ctx?.school ? "staff" : "parent"), page: (location.hash || "#/home").split("?")[0], build: "62", android: IN_ANDROID_APP, device: navigator.userAgent.slice(0, 300) }));
+    toast("Thanks! Your feedback has been sent.");
+  }, "Send");
+}
+function feedbackButton() {
+  let b = document.getElementById("kc-fb");
+  if (!IN_ANDROID_APP || !uid) { if (b) b.remove(); return; }
+  if (b) return;
+  b = document.createElement("button");
+  b.id = "kc-fb"; b.type = "button"; b.className = "kc-fb"; b.textContent = "💬 Feedback"; b.setAttribute("aria-label", "Send feedback");
+  b.onclick = feedbackSheet;
+  document.body.appendChild(b);
+}
+document.addEventListener("click", e => { if (e.target.closest("[data-feedback]")) { e.preventDefault(); feedbackSheet(); } });
 
 /* ---------- notifications: a list of what needs your attention, under the 🔔 ---------- */
 const STAFF_ALERTS = [["messages", "Messages from parents"], ["signups", "New online sign-ups"], ["forms", "Forms filled in"], ["trials", "Trial classes today"],
@@ -7656,7 +7682,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 61</p>`));
+      <p class="note">${esc(SUPPORT)} · Build 62 · <a href="#" data-feedback>Send feedback</a></p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));

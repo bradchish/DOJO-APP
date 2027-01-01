@@ -1389,3 +1389,9 @@ header.top{z-index:8}
 .os-chip.total{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
 .os-p .tick{width:30px;height:30px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;font-weight:800;color:#fff}
 .os-p.in .tick{background:var(--ok,#15803d);border-color:var(--ok,#15803d)}
+
+/* Build 62: floating feedback button in the Google Play app */
+.kc-fb{position:fixed;right:12px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:6;border:1px solid var(--line);background:var(--card);color:var(--text);font:600 13px/1 inherit;font-family:inherit;padding:9px 12px;border-radius:999px;box-shadow:0 4px 14px rgba(16,24,40,.16);cursor:pointer}
+.kc-fb:active{transform:scale(.97)}
+body:has(.bulkbar) .kc-fb,body:has(.sheet-wrap) .kc-fb{display:none}
+@media print{.kc-fb{display:none!important}}

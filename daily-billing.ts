@@ -9,6 +9,7 @@
 //  5. follows up free trials: a thank-you the day after, then "ready to join?" a few days later;
 //  6. sends phone notifications for new and overdue invoices;
 //  7. emails each club's owner 3 days before their KyuConnect free trial ends, and again once it has ended.
+//  8. emails support (kyusupport) a daily list of new tester feedback from the app (app_feedback table).
 // Turn "Verify JWT" OFF for this function; it checks the CRON_SECRET header instead.
 //
 // Secrets: RESEND_API_KEY, CRON_SECRET (any long random text, the same as in automation.sql),
@@ -156,6 +157,20 @@ async function trialEndingEmails(today: string) {
   return { soon, ended };
 }
 
+// 8. tester feedback from the app: one email a day to support with anything new
+async function feedbackDigest(today: string) {
+  const { data: rows } = await admin.from("app_feedback").select("id,created_at,email,role,kind,message,page,build,android,school_id,schools(name)").is("emailed_on", null).order("created_at").limit(200);
+  if (!rows?.length || !SUPPORT) return 0;
+  const label: Record<string, string> = { bug: "Broken", confusing: "Confusing", idea: "Idea", praise: "Likes" };
+  // deno-lint-ignore no-explicit-any
+  const lines = rows.map((r: any, i: number) => `${i + 1}. [${label[r.kind] || r.kind}] ${r.message}\n   From: ${r.email || "unknown"} (${r.role || "?"}${r.schools?.name ? ", " + r.schools.name : ""}) · page ${r.page || "?"} · build ${r.build || "?"}${r.android ? " · Play app" : " · web"} · ${fmtDate(String(r.created_at).slice(0, 10))}`);
+  const text = `${rows.length} new feedback message${rows.length === 1 ? "" : "s"} from KyuConnect:\n\n${lines.join("\n\n")}\n\nReply to a tester by emailing the address shown. Keep a note of what you change for the Google Play production access form.`;
+  const r = await sendAll([{ id: "feedback:" + today, email: { to: SUPPORT, subject: `KyuConnect feedback: ${rows.length} new`, text, html: simpleHtml(text) }, school: { name: "KyuConnect" }, replyTo: null }] as any, "subscription");
+  if (!r.sent.length) return 0;
+  await admin.from("app_feedback").update({ emailed_on: today }).in("id", rows.map((x: { id: string }) => x.id));
+  return rows.length;
+}
+
 Deno.serve(async (req) => {
   const secret = Deno.env.get("CRON_SECRET") ?? "";
   if (!secret || req.headers.get("x-cron-secret") !== secret) return json({ error: "Not allowed" }, 401);
@@ -218,8 +233,9 @@ Deno.serve(async (req) => {
 
     // 7. KyuConnect free trial ending / ended emails to club owners
     const kcTrial = await trialEndingEmails(today).catch(e => { console.error("kc trial emails", e); return { soon: 0, ended: 0 }; });
+    const feedback = await feedbackDigest(today).catch(e => { console.error("feedback digest", e); return 0; });
 
-    return json({ today, created, autopay: auto.charged, emailed: r1.sent.length, reminders: r2.sent.length, trials, kcTrial, failed: r1.failed.length + r2.failed.length });
+    return json({ today, created, autopay: auto.charged, emailed: r1.sent.length, reminders: r2.sent.length, trials, kcTrial, feedback, failed: r1.failed.length + r2.failed.length });
   } catch (e) {
     console.error("daily-billing failed", e);
     return json({ error: String((e as Error)?.message || e) }, 500);
