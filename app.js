@@ -1021,6 +1021,207 @@ async function openBilling(action, plan, extra = {}) {
   location.href = data.url;
 }
 
+/* ---------- offline: show saved data and queue changes until the connection is back ---------- */
+// Every database call goes through kcFetch. Reads (and read-only functions) are saved on this device as they happen,
+// so a page you've opened before still shows when you're offline. Changes made offline (adding, editing or deleting
+// records) wait in a queue on this device and are sent in order as soon as the connection is back.
+// Things that need the server to decide (sending emails, payments, sign-ups, uploads) still need a connection.
+const OFF = (() => {
+  const READ_RPCS = new Set(["staff_list", "school_report", "org_overview", "plan_usage", "kc_class_now", "kc_billing_preview", "kc_allowances", "guardian_timetable",
+    "guardian_threads", "guardian_messages", "guardian_paid_flags", "guardian_org_announcements", "guardian_health", "guardian_files", "guardian_events",
+    "invoice_claim_info", "instructor_report", "public_school", "get_form_request", "org_session_people"]);
+  // Tables whose "id" is made by the database; offline we make it here instead, so the record keeps the same id when it's sent.
+  const UUID_ID = new Set(["announcements", "app_feedback", "attendance", "bank_lines", "cert_designs", "class_bookings", "class_cancellations", "classes", "event_interest",
+    "events", "families", "file_comments", "files", "form_requests", "forms", "grading_entries", "grading_events", "gradings", "guardians", "instructors", "invoices",
+    "leads", "locations", "messages", "onboard_invites", "org_announcements", "org_sessions", "org_standards", "organisations", "plans", "products", "syllabus_items",
+    "threads", "waivers", "students", "staff_invites", "push_subscriptions", "schools"]);
+  const NO_QUEUE = new Set(["push_subscriptions", "schools", "staff", "staff_invites", "organisations"]);   // account-level changes: only online
+  const realFetch = window.fetch.bind(window);
+  const REST = () => String(cfg.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/";
+  const STORE_KEY = () => { try { return "sb-" + new URL(cfg.SUPABASE_URL).hostname.split(".")[0] + "-auth-token"; } catch { return ""; } };
+  const storedSession = () => { try { const v = JSON.parse(localStorage.getItem(STORE_KEY()) || "null"); return v?.user?.id ? v : null; } catch { return null; } };
+  const who = () => storedSession()?.user?.id || "anon";
+  // --- a tiny IndexedDB wrapper ---
+  let dbp = null;
+  const db = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open("kc-offline", 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore("cache"); r.result.createObjectStore("queue", { keyPath: "n", autoIncrement: true }); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => { const d = await db(); return new Promise((res, rej) => {
+    const t = d.transaction(store, mode), st = t.objectStore(store); let out; const r = fn(st); if (r) r.onsuccess = () => { out = r.result; };
+    t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
+  const cacheGet = k => tx("cache", "readonly", st => st.get(k)).catch(() => null);
+  const cachePut = (k, v) => tx("cache", "readwrite", st => st.put(v, k)).catch(() => null);
+  const queueAll = () => tx("queue", "readonly", st => st.getAll()).then(a => a || []).catch(() => []);
+  const queueAdd = v => tx("queue", "readwrite", st => st.add(v));
+  const queuePut = v => tx("queue", "readwrite", st => st.put(v)).catch(() => null);
+  const queueDel = n => tx("queue", "readwrite", st => st.delete(n)).catch(() => null);
+  let puts = 0;
+  const prune = () => tx("cache", "readwrite", st => {   // keep the 800 most recently saved reads
+    const all = []; const c = st.openCursor();
+    c.onsuccess = () => { const cur = c.result; if (cur) { all.push([cur.key, cur.value.t || 0]); cur.continue(); }
+      else if (all.length > 800) all.sort((a, b) => a[1] - b[1]).slice(0, all.length - 800).forEach(([k]) => st.delete(k)); };
+  }).catch(() => null);
+  // --- reading PostgREST filters, so changes waiting in the queue show straight away on saved pages ---
+  const SKIP = new Set(["select", "order", "limit", "offset", "on_conflict", "columns", "and", "or"]);
+  const filtersOf = url => { const f = []; new URL(url).searchParams.forEach((v, k) => { if (!SKIP.has(k)) { const i = v.indexOf("."); f.push([k, v.slice(0, i), v.slice(i + 1)]); } }); return f; };
+  const cmp = (a, b) => (a !== "" && b !== "" && !isNaN(a) && !isNaN(b)) ? Number(a) - Number(b) : String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+  const test = (row, [k, op, v]) => { const x = row?.[k], xs = x == null ? null : String(x);
+    if (op === "eq") return xs === v; if (op === "neq") return xs !== v;
+    if (op === "is") return v === "null" ? x == null : v === "true" ? x === true : v === "false" ? x === false : null;
+    if (op === "in") return v.replace(/^\(|\)$/g, "").split(",").map(s => s.replace(/^"|"$/g, "")).includes(xs);
+    if (["gt", "gte", "lt", "lte"].includes(op)) { if (xs == null) return false; const c = cmp(xs, v); return op === "gt" ? c > 0 : op === "gte" ? c >= 0 : op === "lt" ? c < 0 : c <= 0; }
+    return null; };   // a filter we can't check here
+  const matches = (row, fs, unknown) => fs.every(f => { const r = test(row, f); return r == null ? unknown : r; });
+  const tableOf = url => decodeURIComponent(new URL(url).pathname.split("/rest/v1/")[1] || "").split("/")[0];
+  async function overlay(url, hit) {
+    const table = tableOf(url); if (!table || table === "rpc") return hit;
+    const ops = (await queueAll()).filter(o => o.user === who() && o.table === table && !o.failed);
+    if (!ops.length) return hit;
+    let rows; try { rows = JSON.parse(hit.body); } catch { return hit; }
+    const single = !Array.isArray(rows); let list = single ? [rows] : rows;
+    const fs = filtersOf(url), sel = new URL(url).searchParams.get("select") || "*", embeds = sel.includes("(");
+    for (const o of ops) {
+      const of = filtersOf(o.url);
+      if (o.method === "DELETE") list = list.filter(r => !matches(r, of, false));
+      else if (o.method === "PATCH") list = list.map(r => matches(r, of, false) ? { ...r, ...o.body } : r);
+      else if (o.method === "POST" && !single && !embeds) {
+        const conflict = (new URL(o.url).searchParams.get("on_conflict") || "").split(",").filter(Boolean);
+        for (const nr of [].concat(o.body)) {
+          if (!matches(nr, fs, true)) continue;
+          const i = conflict.length ? list.findIndex(r => conflict.every(c => String(r[c]) === String(nr[c]))) : -1;
+          if (i >= 0) { if (!o.ignoreDup) list[i] = { ...list[i], ...nr }; } else list.push(nr);
+        }
+      }
+    }
+    return { ...hit, body: JSON.stringify(single ? (list[0] ?? null) : list) };
+  }
+  const respond = (body, status, headers) => new Response(body == null ? null : body, { status, headers: { "Content-Type": "application/json", ...(headers || {}) } });
+  const hdr = (init, name) => { const h = init?.headers; if (!h) return ""; if (h instanceof Headers) return h.get(name) || ""; const k = Object.keys(h).find(x => x.toLowerCase() === name.toLowerCase()); return k ? String(h[k]) : ""; };
+  const netErr = e => e instanceof TypeError || /failed to fetch|networkerror|network request|load failed/i.test(String(e?.message || e));
+  let pending = 0, failed = 0, flushing = null;
+  // --- the fetch every Supabase call uses ---
+  async function kcFetch(input, init = {}) {
+    const url = typeof input === "string" ? input : input.url, method = String(init.method || (typeof input === "string" ? "GET" : input.method) || "GET").toUpperCase();
+    if (!url.startsWith(REST())) return realFetch(input, init);
+    const rpc = url.startsWith(REST() + "rpc/") ? url.slice((REST() + "rpc/").length).split("?")[0] : null;
+    const isRead = method === "GET" || method === "HEAD" || (rpc && READ_RPCS.has(rpc));
+    if (isRead) {
+      const key = [who(), method, url, hdr(init, "Range"), hdr(init, "Accept"), hdr(init, "Prefer"), method === "POST" ? String(init.body || "") : ""].join("|");
+      try {
+        if (pending && navigator.onLine) await flush();
+        // On a weak connection don't wait forever: after 9 seconds show the saved copy (the request carries on and updates it).
+        const live = realFetch(input, init).then(res => {
+          if (res.ok) res.clone().text().then(body => { cachePut(key, { t: Date.now(), status: res.status, body, range: res.headers.get("content-range") || "" }); if (++puts % 50 === 0) prune(); }).catch(() => {});
+          return res; });
+        live.catch(() => {});
+        const res = await Promise.race([live, new Promise((_, rej) => setTimeout(() => cacheGet(key).then(h => h ? rej(new TypeError("network timeout")) : null), 9000))]);
+        if (offline && navigator.onLine) setOffline(false);
+        return res;
+      } catch (e) {
+        if (!netErr(e)) throw e;
+        const hit = await cacheGet(key);
+        if (!hit) throw e;
+        const h = await overlay(url, hit); setOffline(true);
+        return respond(method === "HEAD" ? null : h.body, hit.status, h.range ? { "Content-Range": h.range } : {});
+      }
+    }
+    // A change. Online with nothing waiting: send it as normal.
+    const table = rpc ? null : tableOf(url);
+    const queueable = !rpc && table && !NO_QUEUE.has(table) && ["POST", "PATCH", "DELETE"].includes(method);
+    if (navigator.onLine) {
+      if (pending) await flush();
+      if (!pending) {
+        try { return await realFetch(input, init); }
+        catch (e) { if (!netErr(e) || !queueable) throw e; }
+      }
+    }
+    if (!queueable) throw new TypeError("Failed to fetch: this needs an internet connection");
+    // Offline: keep the change on this device and answer as the database would.
+    let body = null; try { body = init.body ? JSON.parse(init.body) : null; } catch { body = null; }
+    const u = new URL(url), conflict = u.searchParams.get("on_conflict"), prefer = hdr(init, "Prefer");
+    if (method === "POST" && body && !conflict && UUID_ID.has(table)) body = Array.isArray(body) ? body.map(r => r.id ? r : { ...r, id: crypto.randomUUID() }) : (body.id ? body : { ...body, id: crypto.randomUUID() });
+    await queueAdd({ user: who(), t: Date.now(), url, method, table, body, prefer, ignoreDup: /ignore-duplicates/.test(prefer) });
+    pending++; setOffline(true);
+    if (!/return=representation/.test(prefer)) return respond(null, method === "POST" ? 201 : 204);
+    const idEq = u.searchParams.get("id"), rows = method === "POST" ? [].concat(body || []) : method === "PATCH" ? [{ ...(idEq?.startsWith("eq.") ? { id: idEq.slice(3) } : {}), ...(body || {}) }] : [];
+    const one = /vnd\.pgrst\.object/.test(hdr(init, "Accept"));
+    return respond(JSON.stringify(one ? (rows[0] ?? null) : rows), method === "POST" ? 201 : 200);
+  }
+  // --- sending the queue once the connection is back ---
+  function flush() {
+    if (flushing) return flushing;
+    flushing = (async () => {
+      const mine = (await queueAll()).filter(o => o.user === who() && !o.failed);
+      if (!mine.length) { pending = 0; return; }
+      let sent = 0;
+      for (const o of mine) {
+        const { data } = await sb.auth.getSession();
+        const token = data?.session?.access_token; if (!token) break;
+        const prefer = String(o.prefer || "").split(",").map(x => x.trim()).filter(x => x && !/^return=/.test(x)).concat("return=minimal").join(",");
+        let res;
+        try { res = await realFetch(o.url, { method: o.method, headers: { apikey: cfg.SUPABASE_ANON_KEY, Authorization: "Bearer " + token, "Content-Type": "application/json", Prefer: prefer },
+          body: o.body == null ? undefined : JSON.stringify(o.body) }); }
+        catch { break; }   // still offline: try again later
+        if (res.ok) { await queueDel(o.n); sent++; }
+        else { let m = ""; try { const j = await res.json(); m = j.message || j.hint || ""; } catch { /* ignore */ } await queuePut({ ...o, failed: true, error: (m || "Error " + res.status).slice(0, 300) }); }
+      }
+      await count();
+      if (sent) { toast(pending ? `Saved ${sent} change${sent > 1 ? "s" : ""} made offline. ${pending} still waiting.` : failed || sent === 1 ? `Saved ${sent} change${sent > 1 ? "s" : ""} made offline.` : `All ${sent} changes made offline are now saved.`); if (!document.querySelector(".sheet-wrap")) setTimeout(route, 200); }
+      if (failed) toast(`${failed} change${failed > 1 ? "s" : ""} made offline couldn't be saved. Tap the bar at the top to see ${failed > 1 ? "them" : "it"}.`, true);
+    })().finally(() => { flushing = null; });
+    return flushing;
+  }
+  async function count() { const all = (await queueAll()).filter(o => o.user === who()); pending = all.filter(o => !o.failed).length; failed = all.filter(o => o.failed).length; paint(); }
+  // --- the bar at the top: offline / waiting / couldn't save ---
+  let offline = !navigator.onLine;
+  function setOffline(v) { offline = v; paint(); }
+  function paint() {
+    let bar = document.getElementById("offbar");
+    const show = offline || pending || failed;
+    if (!show) { if (bar) bar.remove(); document.body.classList.remove("has-offbar"); return; }
+    if (!bar) { bar = document.createElement("button"); bar.type = "button"; bar.id = "offbar"; bar.className = "offbar"; bar.onclick = showQueue; document.body.appendChild(bar); }
+    document.body.classList.add("has-offbar");
+    bar.classList.toggle("bad", !!failed && !offline);
+    bar.textContent = offline
+      ? `Offline · showing saved info${pending ? ` · ${pending} change${pending > 1 ? "s" : ""} waiting to save` : " · changes save when you're back"}`
+      : failed ? `${failed} offline change${failed > 1 ? "s" : ""} couldn't be saved · tap to see` : `Saving ${pending} change${pending > 1 ? "s" : ""} made offline…`;
+    document.documentElement.style.setProperty("--offbar-h", bar.offsetHeight + "px");
+  }
+  const NAMES = { attendance: "Attendance", students: "Student", families: "Family", invoices: "Invoice", gradings: "Grading", leads: "Enquiry", classes: "Class", messages: "Message",
+    announcements: "Announcement", guardians: "Parent details", student_profiles: "Student profile", student_skills: "Syllabus progress", class_bookings: "Booking", events: "Event" };
+  async function showQueue() {
+    const all = (await queueAll()).filter(o => o.user === who());
+    if (!all.length) { toast(offline ? "You're offline. Anything you change will save when you're back online." : "Everything's saved."); return; }
+    const verb = { POST: "Added", PATCH: "Changed", DELETE: "Deleted" };
+    sheet("Changes made offline", `<p class="note">${offline ? "These are saved on this device and will be sent as soon as you're back online." : ""}</p>
+      <ul class="offq">${all.map(o => `<li><b>${esc(verb[o.method] || o.method)}: ${esc(NAMES[o.table] || o.table.replace(/_/g, " "))}</b> <span class="muted">${esc(new Date(o.t).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short" }))}</span>
+        ${o.failed ? `<br><span class="bad-t">Couldn't be saved: ${esc(o.error || "")}</span> <button type="button" class="btn ghost small" data-offdrop="${o.n}">Discard</button> <button type="button" class="btn ghost small" data-offretry="${o.n}">Try again</button>` : ""}</li>`).join("")}</ul>`,
+      async () => { if (navigator.onLine) await flush(); }, navigator.onLine ? "Send now" : "OK");
+    document.querySelectorAll("[data-offdrop]").forEach(b => b.onclick = async () => { if (!confirm("Discard this change? It won't be saved.")) return; await queueDel(Number(b.dataset.offdrop)); b.closest("li").remove(); count(); });
+    document.querySelectorAll("[data-offretry]").forEach(b => b.onclick = async () => { const o = all.find(x => x.n === Number(b.dataset.offretry)); if (o) { delete o.failed; delete o.error; await queuePut(o); } document.querySelector(".sheet-wrap")?.remove(); await count(); flush(); });
+  }
+  function start() {
+    window.addEventListener("online", () => { setOffline(false); flush(); });
+    window.addEventListener("offline", () => setOffline(true));
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && navigator.onLine && pending) flush(); });
+    setInterval(() => { if (navigator.onLine && pending) flush(); }, 30000);
+    count().then(() => { if (navigator.onLine && pending) flush(); });
+  }
+  // Offline, an expired login can't be refreshed; keep using the saved one so saved pages still open.
+  function keepSession(client) {
+    const real = client.auth.getSession.bind(client.auth);
+    client.auth.getSession = async () => {
+      const r = await real();
+      if (!r?.data?.session && (r?.error || !navigator.onLine)) { const s = storedSession(); if (s) return { data: { session: s }, error: null }; }
+      return r;
+    };
+  }
+  const clearCache = () => tx("cache", "readwrite", st => st.clear()).catch(() => null);
+  return { fetch: kcFetch, start, keepSession, clearCache, flush, count, waiting: () => pending };
+})();
+
 /* ---------- start ---------- */
 function init() {
   const bad = !cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY || /PASTE_/.test(cfg.SUPABASE_URL + cfg.SUPABASE_ANON_KEY);
@@ -1031,7 +1232,8 @@ function init() {
   // A password reset link lands here with "type=recovery" (or our own ?reset=1). Show "Choose a new password"
   // straight away, even if you were logged out, instead of the login screen.
   recovering = /type=recovery/.test(location.hash + location.search) || /[?&]reset=1/.test(location.search);
-  sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+  sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, { global: { fetch: (...a) => OFF.fetch(...a) } });
+  OFF.keepSession(sb); OFF.start();
   sb.auth.onAuthStateChange((event, session) => {
     const id = session?.user?.id || null;
     if (event === "PASSWORD_RECOVERY") recovering = true;
@@ -1216,7 +1418,7 @@ async function route() {
     console.error(e);
     const offline = !navigator.onLine || /fetch|network/i.test(String(e.message || e));
     root.innerHTML = offline
-      ? `<div class="auth"><h1>You're offline</h1><p class="muted">${esc(APP)} needs an internet connection. Check your Wi-Fi or mobile data, then try again.</p><p style="margin-top:14px"><button class="btn" onclick="location.reload()">Try again</button></p></div>`
+      ? `<div class="auth"><h1>You're offline</h1><p class="muted">This page hasn't been opened on this device yet, so there's nothing saved to show. Pages you've opened before work offline, and changes you make save when you're back online. Check your Wi-Fi or mobile data, then try again.</p><p style="margin-top:10px"><a class="btn ghost" href="#/home">Home</a></p><p style="margin-top:14px"><button class="btn" onclick="location.reload()">Try again</button></p></div>`
       : `<div class="auth"><h1>Something went wrong</h1><p class="muted">${esc(e.message || e)}</p><p style="margin-top:14px"><button class="btn ghost" onclick="location.reload()">Reload</button></p></div>`;
   }
 }
@@ -1560,7 +1762,7 @@ function viewMore() {
       return `<a class="hub" href="#/more/${h.k}"><span class="hub-ic${hh}">${ico(n)}</span><span class="hub-t"><b>${esc(h.t)}</b><small>${esc(h.sub)}</small></span><span class="trow-chev" aria-hidden="true">›</span></a>`; }).join("")}</div>
     <div class="card tlist" style="margin-top:18px">${tRow("sliders h-slate", "#/settings", "All settings", "Every setting on one list, with search")}</div>
     <div class="card tlist"><button type="button" class="trow danger-row" id="more-out"><span class="trow-ic">${ico("out")}</span><span class="trow-t"><b>Sign out</b><small>${esc(ctx.email || "")}</small></span></button></div>
-    <p class="note" style="text-align:center">${esc(APP)} · Build 62 · <a href="#" data-feedback>Send feedback</a></p></div>`;
+    <p class="note" style="text-align:center">${esc(APP)} · Build 63 · <a href="#" data-feedback>Send feedback</a></p></div>`;
   document.getElementById("more-out").onclick = () => { const it = unsaved(); if (it.length) askLeave(it, signOutNow); else signOutNow(); };
   moreBadges(v).catch(() => null);
   const mq = document.getElementById("more-q"), res = document.getElementById("more-res"), main = document.getElementById("more-main");
@@ -1648,7 +1850,7 @@ function viewAuth(mode, msg) {
       <button type="button" role="tab" data-mode="parent" aria-selected="${mode === "parent"}" class="${mode === "parent" ? "on" : ""}">Parents</button></div>
     <div id="auth-body"></div>
     <p id="msg" class="form-msg" role="alert">${esc(msg || "")}</p>
-    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 62</p></div>`;
+    <p class="muted" style="margin-top:24px;font-size:13px">${cfg.PRIVACY_URL ? `<a href="${esc(cfg.PRIVACY_URL)}">Privacy policy</a> · ` : ""}${cfg.SUPPORT_EMAIL ? `<a href="mailto:${esc(cfg.SUPPORT_EMAIL)}">Help</a> · ` : ""}Build 63</p></div>`;
   const body = document.getElementById("auth-body"), m = document.getElementById("msg");
   root.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { try { localStorage.setItem("login-mode", b.dataset.mode); } catch { /* ignore */ } viewAuth(b.dataset.mode); });
 
@@ -4114,7 +4316,7 @@ function feedbackSheet() {
     <p class="note">We'll include which page you were on (${esc((location.hash || "#/home").split("?")[0])}) so we can find it. We may reply to ${esc(ctx?.email || "your email")}.</p>`,
   async f => {
     await q(sb.from("app_feedback").insert({ kind: f.kind.value, message: f.message.value.trim(), school_id: ctx?.school?.id || ctx?.parent?.students?.find(k => k.school?.id)?.school?.id || null, email: ctx?.email || null,
-      role: ctx?.role || (ctx?.school ? "staff" : "parent"), page: (location.hash || "#/home").split("?")[0], build: "62", android: IN_ANDROID_APP, device: navigator.userAgent.slice(0, 300) }));
+      role: ctx?.role || (ctx?.school ? "staff" : "parent"), page: (location.hash || "#/home").split("?")[0], build: "63", android: IN_ANDROID_APP, device: navigator.userAgent.slice(0, 300) }));
     toast("Thanks! Your feedback has been sent.");
   }, "Send");
 }
@@ -7682,7 +7884,7 @@ async function viewSettings(id) {
       <div class="actions" style="margin-top:14px"><button type="button" class="btn ghost" id="out">Sign out</button><button type="button" class="btn danger" id="acc-del">Delete my account</button></div>`, "account"),
     grp("support", "💬", "Help and support", "Contact us, or read the privacy policy", `<p class="note" style="margin-top:0">Questions, problems or ideas? We usually reply within one business day. Tap any <b>?</b> in the app for quick help.</p><p style="margin:0 0 12px"><a class="btn ghost small" href="${VIDEOS_URL}" target="_blank" rel="noopener">▶ Video guides on YouTube</a></p>
       <div class="actions"><button type="button" class="btn" id="fb-btn">Send feedback</button><a class="btn ghost" id="support" href="#">Contact support</a>${owner ? `<a class="btn ghost" href="#/setup">Setup guide</a>` : ""}${cfg.PRIVACY_URL ? `<a class="btn ghost" href="${esc(cfg.PRIVACY_URL)}" target="_blank" rel="noopener">Privacy policy</a>` : ""}</div>
-      <p class="note">${esc(SUPPORT)} · Build 62 · <a href="#" data-feedback>Send feedback</a></p>`));
+      <p class="note">${esc(SUPPORT)} · Build 63 · <a href="#" data-feedback>Send feedback</a></p>`));
 
   if (owner) groups.splice(groups.findIndex(g => g.includes('id="set-online"')) + 1, 0, ...settings14(grp, sub, school));
   { const i = groups.findIndex(g => g.includes('id="set-notify"'));
@@ -8876,6 +9078,9 @@ const videoSeconds = file => new Promise(res => {
 });
 // Sign out even if the network is stuck (an upload that never finished, for example).
 async function signOutNow() {
+  const waiting = await OFF.count().then(() => OFF.waiting()).catch(() => 0);
+  if (waiting && !confirm(`${waiting} change${waiting > 1 ? "s" : ""} you made offline ${waiting > 1 ? "haven't" : "hasn't"} been saved yet. ${navigator.onLine ? "Wait a moment for them to send, or sign" : "Sign"} out anyway? They'll send next time you sign in on this device.`)) return;
+  await OFF.clearCache();   // saved pages stay on the device only while you're signed in
   try { await Promise.race([sb.auth.signOut(), new Promise(r => setTimeout(r, 4000))]); } catch { /* ignore */ }
   try { Object.keys(localStorage).filter(k => /^sb-.*-auth-token/.test(k)).forEach(k => localStorage.removeItem(k)); } catch { /* ignore */ }
   location.hash = "#/home"; location.reload();
